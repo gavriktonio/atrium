@@ -35,6 +35,9 @@ pub enum NotionError {
     },
     #[error("notion rate limited, retry after {retry_after}s")]
     RateLimited { retry_after: u64 },
+    /// The client is read-only and the request would write; nothing was sent.
+    #[error("notion account is read-only: refused {method} {path}")]
+    ReadOnly { method: String, path: String },
     /// No usable response. `maybe_sent` is false only when the request
     /// certainly never reached Notion (connection refused, bad request).
     #[error("notion transport: {message}")]
@@ -65,7 +68,7 @@ impl NotionError {
             NotionError::Transport { maybe_sent, .. } => *maybe_sent,
             NotionError::Api { status, .. } => matches!(status, 500 | 502 | 503 | 504),
             NotionError::Decode { .. } => true,
-            NotionError::RateLimited { .. } => false,
+            NotionError::RateLimited { .. } | NotionError::ReadOnly { .. } => false,
         }
     }
 
@@ -88,6 +91,7 @@ impl From<NotionError> for lifehub_core::Error {
         use lifehub_core::Error;
         match e {
             NotionError::RateLimited { retry_after } => Error::RateLimited(retry_after),
+            e @ NotionError::ReadOnly { .. } => Error::Config(e.to_string()),
             NotionError::Transport { message, .. } => {
                 Error::Unavailable(format!("notion: {message}"))
             }
@@ -178,6 +182,9 @@ pub struct ClientOptions {
     /// Retries after 429/529 and, for repeatable requests, 5xx/transport errors.
     pub max_retries: u32,
     pub timeout: Duration,
+    /// Refuse every request that could write (anything but GET, a data
+    /// source query or a search) before it is sent.
+    pub read_only: bool,
 }
 
 impl Default for ClientOptions {
@@ -187,8 +194,18 @@ impl Default for ClientOptions {
             min_interval: Duration::from_millis(334),
             max_retries: 4,
             timeout: Duration::from_secs(30),
+            read_only: false,
         }
     }
+}
+
+/// Requests a read-only client may send: GETs, data source queries and
+/// searches (POSTs that only read).
+fn is_read_request(method: &Method, path: &str) -> bool {
+    *method == Method::GET
+        || (*method == Method::POST
+            && (path == "/v1/search"
+                || (path.starts_with("/v1/data_sources/") && path.ends_with("/query"))))
 }
 
 /// Whether a failed request may be sent again without side effects.
@@ -252,6 +269,19 @@ impl NotionClient {
         Self::with_options(token, ClientOptions::default())
     }
 
+    /// The same client, refusing every write (see [`ClientOptions::read_only`]).
+    pub fn into_read_only(self) -> Self {
+        let options = ClientOptions {
+            read_only: true,
+            ..self.inner.options.clone()
+        };
+        Self::with_options(self.inner.token.clone(), options)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.inner.options.read_only
+    }
+
     pub fn with_options(token: impl Into<String>, options: ClientOptions) -> Self {
         let http = reqwest::Client::builder()
             .timeout(options.timeout)
@@ -276,6 +306,12 @@ impl NotionClient {
         body: Option<&Value>,
         repeat: Repeat,
     ) -> NResult<T> {
+        if self.inner.options.read_only && !is_read_request(&method, path) {
+            return Err(NotionError::ReadOnly {
+                method: method.to_string(),
+                path: path.to_owned(),
+            });
+        }
         let url = format!(
             "{}{}",
             self.inner.options.base_url.trim_end_matches('/'),
@@ -617,6 +653,7 @@ mod tests {
                 min_interval: Duration::from_millis(1),
                 max_retries: 2,
                 timeout: Duration::from_secs(5),
+                read_only: false,
             },
         )
     }
@@ -840,6 +877,7 @@ mod tests {
                 min_interval: Duration::from_millis(1),
                 max_retries: 0,
                 timeout: Duration::from_secs(5),
+                read_only: false,
             },
         );
         let err = c.retrieve_page("p1").await.unwrap_err();

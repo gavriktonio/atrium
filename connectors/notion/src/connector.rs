@@ -245,6 +245,13 @@ impl NotionConnector {
         project_roots: Vec<String>,
         writable: bool,
     ) {
+        // Read-only accounts get a client that refuses every write request
+        // itself, so even direct `client()` users cannot write.
+        let client = if writable {
+            client
+        } else {
+            client.into_read_only()
+        };
         self.accounts.insert(
             id.to_owned(),
             Account {
@@ -1019,7 +1026,20 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("read-only"), "{err}");
+        // The raw client refuses writes too, while reads still work.
+        let raw = c.client("work").unwrap();
+        assert!(raw.is_read_only());
+        let err = raw.create_page(&json!({})).await.unwrap_err();
+        assert!(matches!(err, NotionError::ReadOnly { .. }), "{err}");
+        let err = raw.update_page("p1", &json!({})).await.unwrap_err();
+        assert!(matches!(err, NotionError::ReadOnly { .. }), "{err}");
         assert!(server.received_requests().await.unwrap().is_empty());
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/data_sources/{DS}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(ds_json(false)))
+            .mount(&server)
+            .await;
+        raw.retrieve_data_source(DS).await.unwrap();
     }
 
     #[test]

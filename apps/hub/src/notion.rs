@@ -35,6 +35,12 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
           );",
 }];
 
+/// Upper bound for one write, including the client's retries and Retry-After
+/// waits. Kept well under [`LEASE`] so an entry is never reclaimed while its
+/// write may still be in progress. A create cut off here leaves its
+/// idempotency key pending, and the next attempt looks for the page first.
+const DISPATCH_DEADLINE: Duration = Duration::from_secs(300);
+
 /// How long one attempt may hold an outbox entry before it can be reclaimed.
 /// Entries are claimed one at a time, right before they are sent, so this
 /// only has to cover one write including the client's own retries.
@@ -421,6 +427,17 @@ impl Hub {
     /// after the rest of the queue has been processed.
     async fn flush(&self, account: &str) -> anyhow::Result<()> {
         let connector = format!("notion:{account}");
+        if self.require_writable(account).is_err() {
+            // Fail everything queued, including writes still backing off,
+            // so nothing is sent if the account is made writable again.
+            let n = self
+                .outbox
+                .cancel_pending(&connector, "notion account is read-only")?;
+            if n > 0 {
+                bail!("failed {n} queued write(s) for read-only notion account {account:?}");
+            }
+            return Ok(());
+        }
         let mut refused = None;
         while let Some(entry) = self.outbox.claim(Some(&connector), 1, LEASE)?.pop() {
             if let Err(e) = self.send(account, &connector, entry).await {
@@ -456,28 +473,38 @@ impl Hub {
             self.outbox.fail(claim, &msg, Retry::Never)?;
             bail!(msg);
         }
-        let result = match &write {
-            Write::Create { draft } => {
-                self.connector
-                    .create_task(draft, &entry.idempotency_key)
-                    .await
-            }
-            Write::Update {
-                task,
-                title,
-                status,
-                priority,
-                due,
-            } => {
-                let patch = TaskPatch {
-                    title: title.clone(),
-                    status: status.clone(),
-                    priority: *priority,
-                    due: due.map(Some),
-                };
-                self.connector.update_task(task, &patch).await
+        let dispatch = async {
+            match &write {
+                Write::Create { draft } => {
+                    self.connector
+                        .create_task(draft, &entry.idempotency_key)
+                        .await
+                }
+                Write::Update {
+                    task,
+                    title,
+                    status,
+                    priority,
+                    due,
+                } => {
+                    let patch = TaskPatch {
+                        title: title.clone(),
+                        status: status.clone(),
+                        priority: *priority,
+                        due: due.map(Some),
+                    };
+                    self.connector.update_task(task, &patch).await
+                }
             }
         };
+        let result = tokio::time::timeout(DISPATCH_DEADLINE, dispatch)
+            .await
+            .unwrap_or_else(|_| {
+                Err(lifehub_core::Error::NeedsReconciliation(format!(
+                    "write did not finish within {}s",
+                    DISPATCH_DEADLINE.as_secs()
+                )))
+            });
         match result {
             Ok(task) => {
                 let detail = json!({ "title": task.title, "url": task.url });
