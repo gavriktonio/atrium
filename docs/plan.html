@@ -203,8 +203,8 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
       <a href="#research">Prior art</a>
     </nav>
     <div class="callout" role="note">
-      <span class="chip wait">Waiting on you</span>
-      <p><strong>Confirm Rust</strong> for the hub and the Mac app, with TypeScript only for the web dashboard (ADR 0006). Once you confirm, M0 starts: install the toolchain, scaffold the workspace, add CI, and set up the <code>lifehub</code> user on the VPS.</p>
+      <span class="chip ok">Rust confirmed</span>
+      <p><strong>The foundation is in place:</strong> a Cargo workspace with the shared types every part uses, a SQLite store, a hub health service and CI. M0–M3 can now run as four parallel tracks, one agent each.</p>
     </div>
   </header>
 
@@ -414,13 +414,13 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
           <li>A <code>lifehub://</code> link lets Raycast, Shortcuts and others trigger it.</li>
         </ul>
       </article>
-      <article class="adr proposed">
-        <div class="top"><span class="num">ADR 0006</span><span class="chip wait">Proposed</span></div>
+      <article class="adr">
+        <div class="top"><span class="num">ADR 0006</span><span class="chip ok">Accepted</span></div>
         <h3>Language and stack</h3>
         <ul>
           <li>Rust for the hub and the Mac app (Tauri 2), TypeScript for the web dashboard.</li>
           <li>Core connectors built in, and new tools as separate plugin programs in any language.</li>
-          <li>Needs your confirmation before M0.</li>
+          <li>Confirmed 2026-11-08.</li>
         </ul>
       </article>
     </div>
@@ -437,7 +437,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
       <div class="ms">
         <div class="id">M0</div>
         <div class="body">
-          <div class="title"><h3>Foundations</h3><span class="chip wait">Next · needs ADR 0006</span></div>
+          <div class="title"><h3>Foundations</h3><span class="chip info">In progress · track A</span></div>
           <ul><li>Workspace skeleton, lint, tests, GitHub CI</li><li>Config with schema validation; encrypted secrets</li><li>Hub service: health check, SQLite, migrations, logs</li><li>VPS: <code>lifehub</code> user, systemd, tailnet bind, nightly backups</li></ul>
         </div>
       </div>
@@ -539,7 +539,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
 
   <section id="rust">
     <div class="section-head">
-      <span class="eyebrow">ADR 0006 · proposed</span>
+      <span class="eyebrow">ADR 0006 · accepted</span>
       <h2>Why Rust fits</h2>
       <p class="lede">Rust for the hub and the Mac app, TypeScript only where UI speed matters. The small footprint suits the crowded VPS, and you already write C++.</p>
     </div>
@@ -565,10 +565,9 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
     <div class="section-head">
       <span class="eyebrow">docs/open-questions.md</span>
       <h2>Still open</h2>
-      <p class="lede">Only the first one blocks work.</p>
+      <p class="lede">None of these block the current work.</p>
     </div>
     <ol class="questions">
-      <li><strong>Confirm Rust</strong> for the hub and the Mac app. <span>Blocks M0.</span></li>
       <li><strong>How consistent are the project sub-databases?</strong> <span>Checked automatically in M1 by reading their schemas.</span></li>
       <li><strong>Where do work meetings without a project go?</strong> <span>The work meetings database, or per-project calendars only.</span></li>
       <li><strong>What can come off the VPS</strong> to free memory and disk? <span>For example, the three dashboards.</span></li>
