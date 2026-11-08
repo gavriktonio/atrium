@@ -9,6 +9,10 @@
 //! every read here goes through [`readable`] and answers with nothing when
 //! the caller can read no account. Writes go through the outbox with the
 //! principal's name as the audited actor.
+//!
+//! The synchronous functions read and write SQLite: async callers run them
+//! through [`db::blocking`]. The async ones do that for their own database
+//! work.
 
 use std::fmt;
 
@@ -24,6 +28,7 @@ use lifehub_store::outbox::Enqueued;
 use uuid::Uuid;
 
 use crate::api::Api;
+use crate::db;
 use crate::knowledge::SearchFilter;
 use crate::notion::Write;
 use crate::registry::{Registry, Target};
@@ -468,34 +473,20 @@ async fn write(
     w: &Write,
     key: &str,
 ) -> Result<WriteResult> {
-    let queued = api
-        .hub
-        .queue(account, action, w, key, &p.name)
-        .map_err(|e| {
-            if api.hub.is_writable(account) {
-                Error::Internal(e)
-            } else {
-                Error::Conflict(e.to_string())
-            }
-        })?;
-    if let Enqueued::Existing(id) = queued {
-        let same = api
-            .hub
-            .outbox()
-            .get(id)
-            .map_err(anyhow::Error::from)?
-            .is_some_and(|e| e.connector == format!("notion:{account}") && e.action == action);
-        if !same {
-            return Err(Error::Conflict(
-                "this idempotency key was already used for another write".into(),
-            ));
-        }
-    }
-    let outbox_id = queued.id();
+    let hub = api.hub.clone();
+    let (account_, action_, w_, key_, actor) = (
+        account.to_owned(),
+        action.to_owned(),
+        w.clone(),
+        key.to_owned(),
+        p.name.clone(),
+    );
+    let outbox_id =
+        db::blocking(move || queue(&hub, &account_, &action_, &w_, &key_, &actor)).await?;
     let (sent, task) = api.send_now(account, outbox_id).await?;
     let task = match (sent.status, task) {
         (_, Some(t)) => Some(item(api, &t)),
-        (WriteStatus::Sent, None) => written(api, outbox_id, w)?,
+        (WriteStatus::Sent, None) => written(api, outbox_id, w).await?,
         _ => None,
     };
     Ok(WriteResult {
@@ -506,24 +497,60 @@ async fn write(
     })
 }
 
+/// Queues `w` for `account` as `actor`; returns the outbox entry. A reused
+/// key must name the same kind of write.
+fn queue(
+    hub: &crate::notion::Hub,
+    account: &str,
+    action: &str,
+    w: &Write,
+    key: &str,
+    actor: &str,
+) -> Result<i64> {
+    let queued = hub.queue(account, action, w, key, actor).map_err(|e| {
+        if hub.is_writable(account) {
+            Error::Internal(e)
+        } else {
+            Error::Conflict(e.to_string())
+        }
+    })?;
+    if let Enqueued::Existing(id) = queued {
+        let same = hub
+            .outbox()
+            .get(id)
+            .map_err(anyhow::Error::from)?
+            .is_some_and(|e| e.connector == format!("notion:{account}") && e.action == action);
+        if !same {
+            return Err(Error::Conflict(
+                "this idempotency key was already used for another write".into(),
+            ));
+        }
+    }
+    Ok(queued.id())
+}
+
 /// The task an earlier send of `outbox_id` wrote, from the audit log and
 /// the cache.
-fn written(api: &Api, outbox_id: i64, w: &Write) -> Result<Option<TaskItem>> {
+async fn written(api: &Api, outbox_id: i64, w: &Write) -> Result<Option<TaskItem>> {
     let container = match w {
         Write::Create { draft } => draft.target.clone(),
         Write::Update { task, .. } => Some(task.container.clone()),
     };
-    let Some((Some(external_id), _)) = api.suggestions.sent(outbox_id)? else {
-        return Ok(None);
-    };
     let Some(container) = container else {
         return Ok(None);
     };
-    let source = SourceRef {
-        container,
-        external_id,
-    };
-    Ok(api.tasks.get(&source)?.map(|t| item(api, &t)))
+    let (suggestions, tasks) = (api.suggestions.clone(), api.tasks.clone());
+    let task = db::blocking(move || -> anyhow::Result<Option<Task>> {
+        let Some((Some(external_id), _)) = suggestions.sent(outbox_id)? else {
+            return Ok(None);
+        };
+        tasks.get(&SourceRef {
+            container,
+            external_id,
+        })
+    })
+    .await?;
+    Ok(task.map(|t| item(api, &t)))
 }
 
 pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Result<WriteResult> {
@@ -593,7 +620,8 @@ pub async fn update_task(
     {
         return bad("nothing to change: give title, status, priority, due or clear_due");
     }
-    if api.tasks.get(&source)?.is_none() {
+    let (tasks, cached) = (api.tasks.clone(), source.clone());
+    if db::blocking(move || tasks.get(&cached)).await?.is_none() {
         return Err(Error::NotFound(format!("no task {r}")));
     }
     let key = write_key(p, req.idempotency_key.as_deref())?;

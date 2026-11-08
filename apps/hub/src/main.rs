@@ -3,6 +3,7 @@
 mod api;
 mod backup;
 mod checks;
+mod db;
 mod events;
 mod knowledge;
 mod mcp;
@@ -138,7 +139,8 @@ async fn refresh_registry(
 ) -> anyhow::Result<Registry> {
     let reg = Registry::read(hub.connector(), accounts, db).await?;
     hub.connector().set_directory(reg.directory());
-    reg.save(db)?;
+    let (saved, store) = (reg.clone(), db.clone());
+    db::blocking(move || saved.save(&store)).await?;
     *current.write().expect("registry lock") = reg.clone();
     tracing::info!(
         projects = reg.projects.len(),

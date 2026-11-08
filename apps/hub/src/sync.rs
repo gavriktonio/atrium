@@ -10,7 +10,8 @@
 //! directory changed since its last full sync (assignees and projects are
 //! resolved through it when a task is read).
 //!
-//! Pages are applied one result page at a time, so memory stays flat.
+//! Pages are applied one result page at a time, so memory stays flat. Cache
+//! writes run off the async runtime ([`crate::db`]).
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -24,6 +25,7 @@ use lifehub_core::connector::{Connector, Cursor, TaskChanges, TaskSource};
 use lifehub_core::model::ContainerRef;
 use lifehub_notion::NotionConnector;
 
+use crate::db;
 use crate::events::Bus;
 use crate::registry::Registry;
 use crate::tasks::Cache;
@@ -213,16 +215,18 @@ pub async fn pass(
             return report;
         }
     };
-    match cache.retain_containers(&source.connector_id(), &containers) {
+    let (store, connector, keep) = (cache.clone(), source.connector_id(), containers.clone());
+    match db::blocking(move || store.retain_containers(&connector, &keep)).await {
         Ok(dropped) => report.dropped = dropped,
         Err(e) => report.error = Some(format!("dropping unmapped containers: {e}")),
     }
     for c in containers {
         let r = sync_container(source, cache, &c, directory, now).await;
-        if let Some(e) = &r.error
-            && let Err(store) = cache.record_error(&c, e, now)
-        {
-            tracing::error!(error = %store, "cannot record a sync error");
+        if let Some(e) = r.error.clone() {
+            let (store, c) = (cache.clone(), c.clone());
+            if let Err(e) = db::blocking(move || store.record_error(&c, &e, now)).await {
+                tracing::error!(error = %e, "cannot record a sync error");
+            }
         }
         report.containers.push(r);
     }
@@ -264,20 +268,23 @@ async fn sync_into(
     now: DateTime<Utc>,
     r: &mut ContainerReport,
 ) -> anyhow::Result<()> {
-    let state = cache.state(c)?;
+    let (store, container) = (cache.clone(), c.clone());
+    let (state, mark) = db::blocking(move || -> anyhow::Result<_> {
+        Ok((store.state(&container)?, store.mark()?))
+    })
+    .await?;
     let cursor = state.as_ref().and_then(|s| s.cursor.clone());
     let full_due = state.as_ref().is_none_or(|s| {
         s.directory.as_deref() != Some(directory)
             || s.last_full_sync_at.is_none_or(|t| now - t >= FULL_RESYNC)
     });
     r.full = cursor.is_none() || full_due;
-    let mark = cache.mark()?;
     let (mut upserted, mut removed, mut changed) = (0, 0, 0);
+    // Called synchronously by the connector between its requests.
     let mut on_batch = |batch: TaskChanges| {
         upserted += batch.upserted.len();
         removed += batch.removed.len();
-        changed += cache
-            .apply(c, &batch, mark)
+        changed += db::in_place(|| cache.apply(c, &batch, mark))
             .map_err(|e| lifehub_core::Error::Unavailable(format!("task cache: {e:#}")))?;
         Ok(())
     };
@@ -286,12 +293,16 @@ async fn sync_into(
     (r.upserted, r.removed, r.changed) = (upserted, removed, changed);
     result?;
     let maps_assignee = source.maps_assignee(c).await?;
+    let (store, container, directory) = (cache.clone(), c.clone(), directory.to_owned());
     if r.full {
-        let gone = cache.finish_full(c, maps_assignee, mark, directory, now)?;
+        let gone = db::blocking(move || {
+            store.finish_full(&container, maps_assignee, mark, &directory, now)
+        })
+        .await?;
         r.removed += gone;
         r.changed += gone;
     } else {
-        cache.finish_incremental(c, maps_assignee, now)?;
+        db::blocking(move || store.finish_incremental(&container, maps_assignee, now)).await?;
     }
     Ok(())
 }

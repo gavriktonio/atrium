@@ -33,6 +33,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::db;
 use crate::registry::Registry;
 
 pub const MIGRATIONS: &[Migration] = &[Migration {
@@ -346,7 +347,7 @@ impl Knowledge {
             if wanted.contains_key(&id) {
                 continue;
             }
-            let account = self.state_account(&id)?.or_else(|| account_of(&id));
+            let account = self.state_account(&id).await?.or_else(|| account_of(&id));
             let gone = account.as_deref().is_none_or(|a| {
                 discovered.iter().any(|d| d == a) || accounts.contains(a) || !source.has_account(a)
             });
@@ -372,7 +373,7 @@ impl Knowledge {
         let edited = info
             .last_edited
             .to_rfc3339_opts(SecondsFormat::Millis, true);
-        if self.is_current(id, &edited, &w.project.id)? {
+        if self.is_current(id, &edited, &w.project.id).await? {
             return Ok(Outcome::Unchanged);
         }
         let rendered = source.render(&w.account, &w.page_id, self.limits).await?;
@@ -404,13 +405,20 @@ impl Knowledge {
                 metadata,
             })
             .await?;
-        self.db.conn()?.execute(
-            "INSERT INTO knowledge_pages (document_id, account, page_id, project, last_edited, render_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(document_id) DO UPDATE SET account = ?2, page_id = ?3, project = ?4,
-                 last_edited = ?5, render_version = ?6, ingested_at = datetime('now')",
-            params![id, w.account, w.page_id, w.project.id, edited, RENDER_VERSION],
-        )?;
+        let (db, id) = (self.db.clone(), id.to_owned());
+        let (account, page_id, project) =
+            (w.account.clone(), w.page_id.clone(), w.project.id.clone());
+        db::blocking(move || -> anyhow::Result<()> {
+            db.conn()?.execute(
+                "INSERT INTO knowledge_pages (document_id, account, page_id, project, last_edited, render_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(document_id) DO UPDATE SET account = ?2, page_id = ?3, project = ?4,
+                     last_edited = ?5, render_version = ?6, ingested_at = datetime('now')",
+                params![id, account, page_id, project, edited, RENDER_VERSION],
+            )?;
+            Ok(())
+        })
+        .await?;
         Ok(Outcome::Upserted {
             truncated: rendered.truncated,
         })
@@ -418,39 +426,53 @@ impl Knowledge {
 
     /// The document exists and was made from this edit of the page, for
     /// this project, by this renderer.
-    fn is_current(&self, id: &str, edited: &str, project: &str) -> anyhow::Result<bool> {
-        let current = self
-            .db
-            .conn()?
-            .query_row(
-                "SELECT 1 FROM knowledge_pages s JOIN kb_documents d ON d.id = s.document_id
-                 WHERE s.document_id = ?1 AND s.last_edited = ?2 AND s.project = ?3
-                   AND s.render_version = ?4",
-                params![id, edited, project, RENDER_VERSION],
-                |_| Ok(()),
-            )
-            .optional()?;
-        Ok(current.is_some())
+    async fn is_current(&self, id: &str, edited: &str, project: &str) -> anyhow::Result<bool> {
+        let (db, id, edited, project) = (
+            self.db.clone(),
+            id.to_owned(),
+            edited.to_owned(),
+            project.to_owned(),
+        );
+        db::blocking(move || {
+            let current = db
+                .conn()?
+                .query_row(
+                    "SELECT 1 FROM knowledge_pages s JOIN kb_documents d ON d.id = s.document_id
+                     WHERE s.document_id = ?1 AND s.last_edited = ?2 AND s.project = ?3
+                       AND s.render_version = ?4",
+                    params![id, edited, project, RENDER_VERSION],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            Ok(current.is_some())
+        })
+        .await
     }
 
-    fn state_account(&self, id: &str) -> anyhow::Result<Option<String>> {
-        Ok(self
-            .db
-            .conn()?
-            .query_row(
-                "SELECT account FROM knowledge_pages WHERE document_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?)
+    async fn state_account(&self, id: &str) -> anyhow::Result<Option<String>> {
+        let (db, id) = (self.db.clone(), id.to_owned());
+        db::blocking(move || {
+            Ok(db
+                .conn()?
+                .query_row(
+                    "SELECT account FROM knowledge_pages WHERE document_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })
+        .await
     }
 
     async fn remove(&self, id: &str) -> anyhow::Result<()> {
         self.ingest_kb.delete(id).await?;
-        self.db
-            .conn()?
-            .execute("DELETE FROM knowledge_pages WHERE document_id = ?1", [id])?;
-        Ok(())
+        let (db, id) = (self.db.clone(), id.to_owned());
+        db::blocking(move || {
+            db.conn()?
+                .execute("DELETE FROM knowledge_pages WHERE document_id = ?1", [id])?;
+            Ok(())
+        })
+        .await
     }
 
     /// One ingest pass over the current registry, then an embedding backfill.

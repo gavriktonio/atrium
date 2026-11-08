@@ -26,6 +26,8 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::db;
+
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "registry/0001_snapshot",
@@ -404,7 +406,9 @@ impl Registry {
                 );
             }
         }
-        let assignees: Vec<Assignee> = load_assignees(db)?
+        let store = db.clone();
+        let assignees: Vec<Assignee> = db::blocking(move || load_assignees(&store))
+            .await?
             .into_iter()
             .filter(|a| reg.targets.iter().any(|t| t.container == a.container))
             .collect();
@@ -437,19 +441,19 @@ async fn scan_assignees(
     let Some(property) = mapper.assignee_people_property() else {
         return Ok(0);
     };
-    let since: Option<String> = db
-        .conn()?
-        .query_row(
-            "SELECT edited_since FROM registry_assignee_scans
-             WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
-            params![
-                container.connector,
-                container.account,
-                container.container_id
-            ],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let (store, c) = (db.clone(), container.clone());
+    let since: Option<String> = db::blocking(move || -> anyhow::Result<_> {
+        Ok(store
+            .conn()?
+            .query_row(
+                "SELECT edited_since FROM registry_assignee_scans
+                 WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
+                params![c.connector, c.account, c.container_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })
+    .await?;
     let mut filter = vec![json!({ "property": property, "people": { "is_not_empty": true } })];
     // Notion keeps edit times to the minute, so the boundary is read again.
     if let Some(since) = &since {
@@ -468,45 +472,53 @@ async fn scan_assignees(
         .await?;
 
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let mut conn = db.conn()?;
-    let tx = conn.transaction()?;
-    for page in &pages {
-        let Some(PropertyValue::People(users)) = page.properties.get(property) else {
-            continue;
-        };
-        for u in users.iter().filter(|u| u.kind.as_deref() != Some("bot")) {
+    // Who is assigned where, and the newest edit seen.
+    let users: Vec<(String, Option<String>)> = pages
+        .iter()
+        .filter_map(|page| match page.properties.get(property) {
+            Some(PropertyValue::People(users)) => Some(users),
+            _ => None,
+        })
+        .flatten()
+        .filter(|u| u.kind.as_deref() != Some("bot"))
+        .map(|u| {
+            let name = u.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            (normalize_id(&u.id), name.map(str::to_owned))
+        })
+        .collect();
+    let latest = pages.iter().map(|p| p.last_edited_time).max();
+    let (store, c) = (db.clone(), container.clone());
+    db::blocking(move || -> anyhow::Result<()> {
+        let mut conn = store.conn()?;
+        let tx = conn.transaction()?;
+        for (user_id, name) in &users {
             tx.execute(
                 "INSERT INTO registry_assignees
                      (connector, account, container_id, user_id, name, last_seen)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (connector, account, container_id, user_id) DO UPDATE
                  SET name = COALESCE(excluded.name, name), last_seen = excluded.last_seen",
+                params![c.connector, c.account, c.container_id, user_id, name, now],
+            )?;
+        }
+        if let Some(latest) = latest {
+            tx.execute(
+                "INSERT INTO registry_assignee_scans (connector, account, container_id, edited_since)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (connector, account, container_id) DO UPDATE
+                 SET edited_since = excluded.edited_since, scanned_at = datetime('now')",
                 params![
-                    container.connector,
-                    container.account,
-                    container.container_id,
-                    normalize_id(&u.id),
-                    u.name.as_deref().map(str::trim).filter(|n| !n.is_empty()),
-                    now
+                    c.connector,
+                    c.account,
+                    c.container_id,
+                    latest.to_rfc3339_opts(SecondsFormat::Millis, true)
                 ],
             )?;
         }
-    }
-    if let Some(latest) = pages.iter().map(|p| p.last_edited_time).max() {
-        tx.execute(
-            "INSERT INTO registry_assignee_scans (connector, account, container_id, edited_since)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (connector, account, container_id) DO UPDATE
-             SET edited_since = excluded.edited_since, scanned_at = datetime('now')",
-            params![
-                container.connector,
-                container.account,
-                container.container_id,
-                latest.to_rfc3339_opts(SecondsFormat::Millis, true)
-            ],
-        )?;
-    }
-    tx.commit()?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await?;
     Ok(pages.len())
 }
 

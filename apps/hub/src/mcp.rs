@@ -9,6 +9,9 @@
 //! the token that sent it. Stateless mode builds a fresh server per request
 //! and keeps no sessions, so nothing is shared between tokens.
 //!
+//! Tools run the synchronous service functions (which read SQLite) through
+//! [`db::blocking`], off the async runtime.
+//!
 //! Refusals (a missing scope, a read-only account, bad input) come back as
 //! tool errors with a message for the model, not as protocol errors.
 //!
@@ -39,6 +42,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::api::Api;
+use crate::db;
 use crate::service;
 use crate::tokens::Principal;
 
@@ -337,6 +341,16 @@ fn json_result<T: serde::Serialize>(r: service::Result<T>) -> CallToolResult {
 }
 
 impl Server {
+    /// Runs a synchronous service function off the async runtime.
+    async fn blocking<T, F>(&self, p: &Principal, f: F) -> T
+    where
+        F: FnOnce(&Api, &Principal) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let (api, p) = (self.api.clone(), p.clone());
+        db::blocking(move || f(&api, &p)).await
+    }
+
     async fn call(
         &self,
         p: &Principal,
@@ -346,7 +360,7 @@ impl Server {
         Ok(match req.name.as_ref() {
             "today" => {
                 args::<NoArgs>(req)?;
-                json_result(service::today(api, p))
+                json_result(self.blocking(p, service::today).await)
             }
             "list_tasks" => {
                 let a: ListTasksArgs = args(req)?;
@@ -360,15 +374,21 @@ impl Server {
                     text: a.text,
                     limit: a.limit,
                 };
-                json_result(service::list_tasks(api, p, q))
+                json_result(
+                    self.blocking(p, move |api, p| service::list_tasks(api, p, q))
+                        .await,
+                )
             }
             "get_task" => {
                 let a: GetTaskArgs = args(req)?;
-                json_result(service::get_task(api, p, &a.task_ref))
+                json_result(
+                    self.blocking(p, move |api, p| service::get_task(api, p, &a.task_ref))
+                        .await,
+                )
             }
             "list_projects" => {
                 args::<NoArgs>(req)?;
-                json_result(service::list_projects(api, p))
+                json_result(self.blocking(p, service::list_projects).await)
             }
             "create_task" => {
                 let a: CreateTaskArgs = args(req)?;
@@ -413,7 +433,8 @@ impl Server {
                 };
                 // The model only needs to know it was recorded.
                 json_result(
-                    service::create_suggestion(api, p, r)
+                    self.blocking(p, move |api, p| service::create_suggestion(api, p, r))
+                        .await
                         .map(|s| serde_json::json!({ "id": s.id, "status": s.status })),
                 )
             }

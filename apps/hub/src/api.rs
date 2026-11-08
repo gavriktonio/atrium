@@ -13,6 +13,10 @@
 //! expired token is 401, a missing scope 403. Accepted suggestions are
 //! written through the outbox, so they are retried and audited like every
 //! other external write, with the principal's name as the actor.
+//!
+//! Handlers and the auth middleware never touch SQLite on the async runtime:
+//! database work, including the synchronous [`crate::service`] functions,
+//! runs through [`db::blocking`].
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -46,6 +50,7 @@ use lifehub_store::outbox::Status;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::db;
 use crate::notion::{self, Sent, Write};
 use crate::registry::Registry;
 use crate::service;
@@ -187,8 +192,9 @@ pub async fn auth(State(api): State<Arc<Api>>, mut req: Request, next: Next) -> 
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim);
-    match token.map(|t| api.authenticate(t)).transpose() {
+        .map(|t| t.trim().to_owned());
+    let store = api.clone();
+    match db::blocking(move || token.map(|t| store.authenticate(&t)).transpose()).await {
         Ok(Some(Some(principal))) => {
             req.extensions_mut().insert(principal);
             next.run(req).await
@@ -252,29 +258,13 @@ impl Api {
 
     /// Where the write for an outbox entry stands now.
     fn outbox_status(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
-        let entry = self.hub.outbox().get(outbox_id)?;
-        Ok(match entry {
-            Some(e) if e.status == Status::Done => AcceptResponse {
-                status: WriteStatus::Sent,
-                url: self.suggestions.sent_url(outbox_id)?,
-                error: None,
-            },
-            Some(e) if e.status == Status::Failed => AcceptResponse {
-                status: WriteStatus::Failed,
-                url: None,
-                error: e.last_error,
-            },
-            Some(e) => AcceptResponse {
-                status: WriteStatus::Queued,
-                url: None,
-                error: e.last_error,
-            },
-            None => AcceptResponse {
-                status: WriteStatus::Failed,
-                url: None,
-                error: Some(format!("outbox entry {outbox_id} is missing")),
-            },
-        })
+        outbox_status(&self.hub, &self.suggestions, outbox_id)
+    }
+
+    /// [`Self::outbox_status`], off the runtime.
+    async fn outbox_status_blocking(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
+        let (hub, suggestions) = (self.hub.clone(), self.suggestions.clone());
+        db::blocking(move || outbox_status(&hub, &suggestions, outbox_id)).await
     }
 
     /// Flushes the account's queue and reports on `outbox_id`, with the
@@ -289,7 +279,7 @@ impl Api {
         let account = account.to_owned();
         let flush = tokio::spawn(async move { hub.flush(&account).await });
         let Ok(Ok(flush)) = tokio::time::timeout(self.send_timeout, flush).await else {
-            return Ok((self.outbox_status(outbox_id)?, None));
+            return Ok((self.outbox_status_blocking(outbox_id).await?, None));
         };
         if let Some(e) = &flush.refused {
             tracing::warn!(error = %e, "flush refused a write");
@@ -320,9 +310,40 @@ impl Api {
                 },
                 None,
             ),
-            None => (self.outbox_status(outbox_id)?, None),
+            None => (self.outbox_status_blocking(outbox_id).await?, None),
         })
     }
+}
+
+/// Where the write for an outbox entry stands now.
+fn outbox_status(
+    hub: &notion::Hub,
+    suggestions: &suggestions::Store,
+    outbox_id: i64,
+) -> anyhow::Result<AcceptResponse> {
+    let entry = hub.outbox().get(outbox_id)?;
+    Ok(match entry {
+        Some(e) if e.status == Status::Done => AcceptResponse {
+            status: WriteStatus::Sent,
+            url: suggestions.sent_url(outbox_id)?,
+            error: None,
+        },
+        Some(e) if e.status == Status::Failed => AcceptResponse {
+            status: WriteStatus::Failed,
+            url: None,
+            error: e.last_error,
+        },
+        Some(e) => AcceptResponse {
+            status: WriteStatus::Queued,
+            url: None,
+            error: e.last_error,
+        },
+        None => AcceptResponse {
+            status: WriteStatus::Failed,
+            url: None,
+            error: Some(format!("outbox entry {outbox_id} is missing")),
+        },
+    })
 }
 
 async fn form_options(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<FormOptions> {
@@ -366,7 +387,8 @@ async fn capture(
 ) -> ApiResult<CaptureResponse> {
     caller.require(&Scope::Capture)?;
     check_capture(&req.capture)?;
-    if let Some(row) = api.suggestions.by_client_id(req.client_id)? {
+    let (store, client_id) = (api.suggestions.clone(), req.client_id);
+    if let Some(row) = db::blocking(move || store.by_client_id(client_id)).await? {
         return Ok(Json(CaptureResponse {
             suggestion: row.suggestion,
             guess_error: row.guess.error,
@@ -424,9 +446,8 @@ async fn capture(
         status: SuggestionStatus::Pending,
         created_at: Utc::now(),
     };
-    let row = api
-        .suggestions
-        .insert(&suggestion, Some(req.client_id), &meta)?;
+    let (store, new) = (api.suggestions.clone(), suggestion.clone());
+    let row = db::blocking(move || store.insert(&new, Some(client_id), &meta)).await?;
     if row.suggestion.id == suggestion.id {
         api.events.emit(HubEvent::SuggestionCreated {
             id: suggestion.id,
@@ -485,12 +506,16 @@ async fn list_suggestions(
             .ok_or_else(|| ApiErr::new(StatusCode::BAD_REQUEST, format!("bad status {s:?}")))?,
     };
     let limit = q.limit.unwrap_or(50).min(500);
-    let reg = api.registry();
-    let visible = |s: &Suggestion| {
-        let account = service::suggestion_account(&reg, s);
-        service::may_see_suggestion(&api, &caller, account.as_deref())
-    };
-    Ok(Json(api.suggestions.list(status, limit, visible)?))
+    let list = db::blocking(move || {
+        let reg = api.registry();
+        let visible = |s: &Suggestion| {
+            let account = service::suggestion_account(&reg, s);
+            service::may_see_suggestion(&api, &caller, account.as_deref())
+        };
+        api.suggestions.list(status, limit, visible)
+    })
+    .await?;
+    Ok(Json(list))
 }
 
 async fn get_suggestion(
@@ -499,7 +524,8 @@ async fn get_suggestion(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Suggestion> {
     caller.require(&Scope::SuggestionsReview)?;
-    Ok(Json(api.visible_row(&caller, id)?.suggestion))
+    let row = db::blocking(move || api.visible_row(&caller, id)).await?;
+    Ok(Json(row.suggestion))
 }
 
 /// Checks a submitted draft against the registry ([`service::check_draft`];
@@ -543,7 +569,35 @@ async fn accept(
     if let Some(target) = &req.draft.target {
         caller.require(&Scope::TasksWrite(Some(target.account.clone())))?;
     }
-    let row = api.visible_row(&caller, id)?;
+    let (store, by) = (api.clone(), caller.clone());
+    let (account, outbox_id) =
+        match db::blocking(move || queue_accepted(&store, &by, id, req.draft)).await? {
+            Accepting::Answered(r) => return Ok(Json(r)),
+            Accepting::Queued { account, outbox_id } => (account, outbox_id),
+        };
+    let (result, _) = api.send_now(&account, outbox_id).await?;
+    let (store, r) = (api.suggestions.clone(), result.clone());
+    db::blocking(move || store.set_result(id, &r)).await?;
+    Ok(Json(result))
+}
+
+/// Where [`queue_accepted`] left an accept.
+enum Accepting {
+    /// Decided before: the answer to give.
+    Answered(AcceptResponse),
+    /// Marked accepted, with its write queued for `account`.
+    Queued { account: String, outbox_id: i64 },
+}
+
+/// The database half of accept: checks the suggestion and the draft,
+/// queues the write and marks the suggestion accepted.
+fn queue_accepted(
+    api: &Api,
+    caller: &Principal,
+    id: Uuid,
+    draft: TaskDraft,
+) -> Result<Accepting, ApiErr> {
+    let row = api.visible_row(caller, id)?;
     match row.suggestion.status {
         SuggestionStatus::Dismissed => {
             return Err(ApiErr::new(
@@ -551,11 +605,13 @@ async fn accept(
                 "the suggestion was dismissed",
             ));
         }
-        SuggestionStatus::Accepted => return Ok(Json(already_accepted(&api, id, &row)?)),
+        SuggestionStatus::Accepted => {
+            return Ok(Accepting::Answered(already_accepted(api, id, &row)?));
+        }
         SuggestionStatus::Pending => {}
     }
 
-    let draft = prepare_draft(&api, &row.suggestion.origin, req.draft)?;
+    let draft = prepare_draft(api, &row.suggestion.origin, draft)?;
     let account = draft
         .target
         .as_ref()
@@ -576,7 +632,7 @@ async fn accept(
         // Decided by a concurrent request in the meantime.
         let row = api.row(id)?;
         return match row.suggestion.status {
-            SuggestionStatus::Accepted => Ok(Json(already_accepted(&api, id, &row)?)),
+            SuggestionStatus::Accepted => Ok(Accepting::Answered(already_accepted(api, id, &row)?)),
             _ => Err(ApiErr::new(
                 StatusCode::CONFLICT,
                 "the suggestion was dismissed",
@@ -588,9 +644,10 @@ async fn accept(
         status: SuggestionStatus::Accepted,
         account: Some(account.clone()),
     });
-    let (result, _) = api.send_now(&account, queued.id()).await?;
-    api.suggestions.set_result(id, &result)?;
-    Ok(Json(result))
+    Ok(Accepting::Queued {
+        account,
+        outbox_id: queued.id(),
+    })
 }
 
 /// Accept is idempotent: a repeat reports where the first one's write stands.
@@ -614,8 +671,14 @@ async fn dismiss(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Suggestion> {
     caller.require(&Scope::SuggestionsReview)?;
+    Ok(Json(
+        db::blocking(move || dismiss_now(&api, &caller, id)).await?,
+    ))
+}
+
+fn dismiss_now(api: &Api, caller: &Principal, id: Uuid) -> Result<Suggestion, ApiErr> {
     // Checked first, so a caller cannot dismiss what it may not see.
-    api.visible_row(&caller, id)?;
+    api.visible_row(caller, id)?;
     if !api.suggestions.dismiss(id, &caller.name)? {
         let row = api.row(id)?;
         if row.suggestion.status == SuggestionStatus::Accepted {
@@ -624,7 +687,7 @@ async fn dismiss(
                 "the suggestion was accepted",
             ));
         }
-        return Ok(Json(row.suggestion));
+        return Ok(row.suggestion);
     }
     let suggestion = api.row(id)?.suggestion;
     api.events.emit(HubEvent::SuggestionUpdated {
@@ -632,13 +695,15 @@ async fn dismiss(
         status: SuggestionStatus::Dismissed,
         account: service::suggestion_account(&api.registry(), &suggestion),
     });
-    Ok(Json(suggestion))
+    Ok(suggestion)
 }
 
 // ---- Tasks, projects, agent suggestions, search: see [`crate::service`] ----
 
 async fn today(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<TodayResponse> {
-    Ok(Json(service::today(&api, &caller)?))
+    Ok(Json(
+        db::blocking(move || service::today(&api, &caller)).await?,
+    ))
 }
 
 async fn list_tasks(
@@ -646,7 +711,10 @@ async fn list_tasks(
     caller: Principal,
     q: Result<Query<TaskListQuery>, QueryRejection>,
 ) -> ApiResult<TaskList> {
-    Ok(Json(service::list_tasks(&api, &caller, q?.0)?))
+    let q = q?.0;
+    Ok(Json(
+        db::blocking(move || service::list_tasks(&api, &caller, q)).await?,
+    ))
 }
 
 async fn get_task(
@@ -654,7 +722,9 @@ async fn get_task(
     caller: Principal,
     Path(task): Path<String>,
 ) -> ApiResult<TaskItem> {
-    Ok(Json(service::get_task(&api, &caller, &task)?))
+    Ok(Json(
+        db::blocking(move || service::get_task(&api, &caller, &task)).await?,
+    ))
 }
 
 async fn create_task(
@@ -680,7 +750,9 @@ async fn list_projects(
     State(api): State<Arc<Api>>,
     caller: Principal,
 ) -> ApiResult<ProjectsResponse> {
-    Ok(Json(service::list_projects(&api, &caller)?))
+    Ok(Json(
+        db::blocking(move || service::list_projects(&api, &caller)).await?,
+    ))
 }
 
 async fn create_suggestion(
@@ -688,7 +760,10 @@ async fn create_suggestion(
     caller: Principal,
     req: Result<Json<CreateSuggestionRequest>, JsonRejection>,
 ) -> ApiResult<Suggestion> {
-    Ok(Json(service::create_suggestion(&api, &caller, req?.0)?))
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::create_suggestion(&api, &caller, req)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -710,7 +785,9 @@ async fn search(
 }
 
 async fn sync_status(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<Vec<SyncStatus>> {
-    Ok(Json(service::sync_status(&api, &caller)?))
+    Ok(Json(
+        db::blocking(move || service::sync_status(&api, &caller)).await?,
+    ))
 }
 
 /// `GET /v1/events`: the events of accounts the caller may read, as SSE,

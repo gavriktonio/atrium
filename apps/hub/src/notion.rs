@@ -21,12 +21,13 @@ use lifehub_notion::idempotency::{IdempotencyStore, KeyState};
 use lifehub_notion::schema::Schema;
 use lifehub_notion::{NotionConnector, NotionOptions};
 use lifehub_store::audit::AuditRecord;
-use lifehub_store::outbox::{Enqueued, Entry, NewEntry, Outbox, Retry, Status};
+use lifehub_store::outbox::{Claim, Enqueued, Entry, NewEntry, Outbox, Retry, Status};
 use lifehub_store::{Db, Migration};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::db;
 use crate::tokens::CLI_ACTOR;
 
 pub const MIGRATIONS: &[Migration] = &[Migration {
@@ -190,7 +191,7 @@ impl IdempotencyStore for SqliteIdempotencyStore {
 }
 
 /// What a queued Notion write does. Stored as the outbox payload.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Write {
     Create {
@@ -637,15 +638,20 @@ impl Hub {
         if self.require_writable(account).is_err() {
             // Fail everything queued, including writes still backing off,
             // so nothing is sent if the account is made writable again.
-            let n = self
-                .outbox
-                .cancel_pending(&connector, "notion account is read-only")?;
+            let (outbox, c) = (self.outbox.clone(), connector.clone());
+            let n = db::blocking(move || outbox.cancel_pending(&c, "notion account is read-only"))
+                .await?;
             if n > 0 {
                 bail!("failed {n} queued write(s) for read-only notion account {account:?}");
             }
             return Ok(());
         }
-        while let Some(entry) = self.outbox.claim(Some(&connector), 1, LEASE)?.pop() {
+        loop {
+            let (outbox, c) = (self.outbox.clone(), connector.clone());
+            let claimed = db::blocking(move || outbox.claim(Some(&c), 1, LEASE)).await?;
+            let Some(entry) = claimed.into_iter().next() else {
+                break;
+            };
             let (outbox_id, action) = (entry.id, entry.action.clone());
             match self.send(account, &connector, entry).await {
                 Ok(sent) => flush.reports.push(SendReport {
@@ -659,6 +665,12 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// Fails a claimed entry, off the runtime ([`db::blocking`]).
+    async fn fail(&self, claim: Claim, error: String, retry: Retry) -> anyhow::Result<Status> {
+        let outbox = self.outbox.clone();
+        Ok(db::blocking(move || outbox.fail(claim, &error, retry)).await?)
     }
 
     async fn send(&self, account: &str, connector: &str, entry: Entry) -> anyhow::Result<Sent> {
@@ -680,14 +692,14 @@ impl Hub {
     ) -> anyhow::Result<Sent> {
         let claim = entry.claim();
         if let Err(e) = self.require_writable(account) {
-            self.outbox.fail(claim, &e.to_string(), Retry::Never)?;
+            self.fail(claim, e.to_string(), Retry::Never).await?;
             return Err(e);
         }
         let Queued { write, actor } = match serde_json::from_value(entry.payload.clone()) {
             Ok(q) => q,
             Err(e) => {
                 let msg = format!("bad payload: {e}");
-                self.outbox.fail(claim, &msg, Retry::Never)?;
+                self.fail(claim, msg.clone(), Retry::Never).await?;
                 return Ok(Sent::GaveUp(msg));
             }
         };
@@ -700,7 +712,7 @@ impl Hub {
         let target_ok = target.is_some_and(|t| t.connector == "notion" && t.account == account);
         if !target_ok {
             let msg = format!("write target {target:?} is not in notion account {account:?}");
-            self.outbox.fail(claim, &msg, Retry::Never)?;
+            self.fail(claim, msg.clone(), Retry::Never).await?;
             bail!(msg);
         }
         let dispatch = async {
@@ -743,26 +755,32 @@ impl Hub {
         match result {
             Ok(task) => {
                 let detail = json!({ "title": task.title, "url": task.url, "actor": actor });
-                self.outbox.complete(
-                    claim,
-                    &AuditRecord {
-                        connector,
-                        action: &entry.action,
-                        target: Some(&task.source.external_id),
-                        detail: Some(&detail),
-                    },
-                )?;
-                if let Some(cache) = &self.tasks
-                    && let Err(e) = cache.upsert(&task)
-                {
-                    // The next sync picks it up anyway.
-                    tracing::warn!(error = %e, "cannot cache the written task");
-                }
+                let (outbox, cache) = (self.outbox.clone(), self.tasks.clone());
+                let (connector, action) = (connector.to_owned(), entry.action.clone());
+                let task = db::blocking(move || -> anyhow::Result<Task> {
+                    outbox.complete(
+                        claim,
+                        &AuditRecord {
+                            connector: &connector,
+                            action: &action,
+                            target: Some(&task.source.external_id),
+                            detail: Some(&detail),
+                        },
+                    )?;
+                    if let Some(cache) = &cache
+                        && let Err(e) = cache.upsert(&task)
+                    {
+                        // The next sync picks it up anyway.
+                        tracing::warn!(error = %e, "cannot cache the written task");
+                    }
+                    Ok(task)
+                })
+                .await?;
                 Ok(Sent::Done(Box::new(task)))
             }
             Err(e) => {
                 let retry = retry_for(&e);
-                let status = self.outbox.fail(claim, &e.to_string(), retry)?;
+                let status = self.fail(claim, e.to_string(), retry).await?;
                 Ok(match status {
                     Status::Pending => Sent::WillRetry(e.to_string()),
                     _ => Sent::GaveUp(e.to_string()),
