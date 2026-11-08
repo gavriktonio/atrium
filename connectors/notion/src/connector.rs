@@ -731,6 +731,66 @@ impl NotionConnector {
         Ok(full)
     }
 
+    /// [`TaskSource::task_changes`] one result page (up to 100 Notion pages)
+    /// at a time, so a full sync of a large data source never holds all of
+    /// it in memory. `on_batch` gets each batch, whose `cursor` is the newest
+    /// `last_edited_time` seen so far (pages come oldest edit first, so it
+    /// is safe to store after each batch). Returns the final cursor.
+    pub async fn task_changes_paged(
+        &self,
+        container: &ContainerRef,
+        cursor: Option<&Cursor>,
+        on_batch: &mut (dyn FnMut(TaskChanges) -> Result<()> + Send),
+    ) -> Result<Cursor> {
+        let since = cursor
+            .map(|c| {
+                DateTime::parse_from_rfc3339(c)
+                    .map(|t| t.with_timezone(&Utc))
+                    .map_err(|e| Error::connector(CONNECTOR_ID, format!("bad cursor {c:?}: {e}")))
+            })
+            .transpose()?;
+        let mapper = self.mapper(container).await?;
+        let q = Query {
+            filter: since.map(|t| {
+                let from = t - ChronoDuration::seconds(self.options.sync_overlap_secs);
+                json!({ "timestamp": "last_edited_time", "last_edited_time": { "on_or_after": timestamp(from) } })
+            }),
+            sorts: vec![json!({ "timestamp": "last_edited_time", "direction": "ascending" })],
+            page_size: Some(100),
+        };
+        let client = self.client(&container.account)?;
+        let ds = &mapper.schema().data_source_id;
+        let dir = self.directory();
+        let mut newest = since;
+        let mut next: Option<String> = None;
+        loop {
+            let list = client.query_data_source(ds, &q, next.as_deref()).await?;
+            let mut upserted = Vec::new();
+            let mut removed = Vec::new();
+            for page in list.results {
+                newest = newest.max(Some(page.last_edited_time));
+                if page.is_trashed() {
+                    removed.push(SourceRef {
+                        container: mapper.container().clone(),
+                        external_id: normalize_id(&page.id),
+                    });
+                } else {
+                    let page = self.complete(client, page).await?;
+                    upserted.push(mapper.to_task(&page, &dir)?);
+                }
+            }
+            on_batch(TaskChanges {
+                upserted,
+                removed,
+                cursor: timestamp(newest.unwrap_or(DateTime::UNIX_EPOCH)),
+            })?;
+            match (list.has_more, list.next_cursor) {
+                (true, Some(c)) => next = Some(c),
+                _ => return Ok(timestamp(newest.unwrap_or(DateTime::UNIX_EPOCH))),
+            }
+        }
+    }
+
     fn mapped_containers(&self) -> Vec<ContainerRef> {
         self.mappings
             .keys()
@@ -819,47 +879,19 @@ impl TaskSource for NotionConnector {
         container: &ContainerRef,
         cursor: Option<&Cursor>,
     ) -> Result<TaskChanges> {
-        let since = cursor
-            .map(|c| {
-                DateTime::parse_from_rfc3339(c)
-                    .map(|t| t.with_timezone(&Utc))
-                    .map_err(|e| Error::connector(CONNECTOR_ID, format!("bad cursor {c:?}: {e}")))
-            })
-            .transpose()?;
-        let mapper = self.mapper(container).await?;
-        let q = Query {
-            filter: since.map(|t| {
-                let from = t - ChronoDuration::seconds(self.options.sync_overlap_secs);
-                json!({ "timestamp": "last_edited_time", "last_edited_time": { "on_or_after": timestamp(from) } })
-            }),
-            sorts: vec![json!({ "timestamp": "last_edited_time", "direction": "ascending" })],
-            page_size: Some(100),
+        let mut all = TaskChanges {
+            upserted: Vec::new(),
+            removed: Vec::new(),
+            cursor: Cursor::new(),
         };
-        let client = self.client(&container.account)?;
-        let pages = client
-            .query_data_source_all(&mapper.schema().data_source_id, &q)
+        all.cursor = self
+            .task_changes_paged(container, cursor, &mut |batch| {
+                all.upserted.extend(batch.upserted);
+                all.removed.extend(batch.removed);
+                Ok(())
+            })
             .await?;
-        let pages = self.complete_all(client, pages).await?;
-        let dir = self.directory();
-        let mut newest = since;
-        let mut upserted = Vec::new();
-        let mut removed = Vec::new();
-        for page in &pages {
-            newest = newest.max(Some(page.last_edited_time));
-            if page.is_trashed() {
-                removed.push(SourceRef {
-                    container: mapper.container().clone(),
-                    external_id: normalize_id(&page.id),
-                });
-            } else {
-                upserted.push(mapper.to_task(page, &dir)?);
-            }
-        }
-        Ok(TaskChanges {
-            upserted,
-            removed,
-            cursor: timestamp(newest.unwrap_or(DateTime::UNIX_EPOCH)),
-        })
+        Ok(all)
     }
 }
 

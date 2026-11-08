@@ -55,6 +55,9 @@ pub struct Api {
     pub guess_timeout: Duration,
     /// How long accept waits for the write before answering "queued".
     pub send_timeout: Duration,
+    /// Local copy of every mapped task, kept fresh by [`crate::sync`].
+    #[allow(dead_code, reason = "read by the task routes added in M4")]
+    pub tasks: crate::tasks::Cache,
 }
 
 pub fn routes(api: Arc<Api>) -> Router {
@@ -685,7 +688,7 @@ mod tests {
         let ai = with_ai.then(|| Arc::new(MockProvider::fixed("ollama", guess_answer()).local()));
         let api = Arc::new(Api {
             hub,
-            suggestions: suggestions::Store::new(db),
+            suggestions: suggestions::Store::new(db.clone()),
             registry: Arc::new(RwLock::new(reg)),
             ai: ai.clone().map(|m| {
                 Arc::new(lifehub_ai::Router::new(vec![
@@ -697,6 +700,7 @@ mod tests {
             timezone: Tz::UTC,
             guess_timeout: Duration::from_secs(5),
             send_timeout: Duration::from_secs(10),
+            tasks: crate::tasks::Cache::new(db),
         });
         Setup {
             server,

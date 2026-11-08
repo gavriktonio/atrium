@@ -6,6 +6,8 @@ mod checks;
 mod notion;
 mod registry;
 mod suggestions;
+mod sync;
+mod tasks;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -64,6 +66,9 @@ enum Command {
     /// Read projects, writable task databases and people from Notion, save
     /// them for the API and print them.
     Registry,
+    /// Sync and read the local task cache.
+    #[command(subcommand)]
+    Tasks(tasks::TasksCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -97,6 +102,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(notion::MIGRATIONS)?;
     db.migrate(registry::MIGRATIONS)?;
     db.migrate(suggestions::MIGRATIONS)?;
+    db.migrate(tasks::MIGRATIONS)?;
     Ok(())
 }
 
@@ -144,7 +150,10 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
         anyhow::bail!("the API token in {token_env} is shorter than 16 characters");
     }
     let timezone = checks::timezone(config).map_err(anyhow::Error::msg)?;
-    let hub = Arc::new(notion::Hub::open(config.clone(), config_path, db.clone())?);
+    let tasks = tasks::Cache::new(db.clone());
+    let hub = Arc::new(
+        notion::Hub::open(config.clone(), config_path, db.clone())?.with_task_cache(tasks.clone()),
+    );
     let saved = Registry::load(db)?.unwrap_or_default();
     hub.connector().set_directory(saved.directory());
     let registry = Arc::new(RwLock::new(saved));
@@ -163,7 +172,9 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
         timezone,
         guess_timeout: Duration::from_secs(90),
         send_timeout: Duration::from_secs(20),
+        tasks: tasks.clone(),
     });
+    let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone()));
 
     let accounts = accounts(config);
     let refresher = {
@@ -183,7 +194,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
             hub.flush_all(false).await;
         }
     });
-    Ok(Some((api, vec![refresher, flusher])))
+    Ok(Some((api, vec![refresher, flusher, syncer])))
 }
 
 fn db_path(config: &Config) -> PathBuf {
@@ -359,6 +370,13 @@ async fn main() -> anyhow::Result<ExitCode> {
             let hub = notion::Hub::open(config, &args.config, db.clone())?;
             let reg = refresh_registry(&hub, &accounts, &db, &RwLock::default()).await?;
             print_registry(&reg);
+        }
+        Some(Command::Tasks(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            tasks::run(cmd, config, &args.config, db).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
