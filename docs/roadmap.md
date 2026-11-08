@@ -21,9 +21,10 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 ## M0: Foundations
 - [x] Confirm the stack (ADR 0006): Rust
 - [x] Workspace skeleton: lint/format/test, CI on GitHub, `AGENTS.md`, core contracts
-- [ ] Config (YAML + schema validation) and secrets (sops/age), with no secrets in the repo
-- [ ] Hub service: health endpoint, SQLite + migrations, structured logs
-- [ ] VPS: `lifehub` Unix user, systemd unit, tailnet-only bind, nightly SQLite backup, deploy script
+- [x] Config (YAML + schema validation, `--check-config`) and secrets (EnvironmentFile from sops/age on the Mac), with no secrets in the repo
+- [x] Hub service: health endpoint, SQLite + migrations, structured logs, graceful shutdown, outbox + audit log
+- [x] VPS: `lifehub` Unix user, systemd unit, tailnet-only bind, nightly SQLite backup, deploy script ([deploy.md](deploy.md); provisioning not yet run)
+- [x] Release builds: static musl binary from CI on tags
 
 ## M1: Notion connectivity
 - [ ] Thin Notion client for API 2025-09-03 (data sources), with multiple workspaces/tokens and rate limiting

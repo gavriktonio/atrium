@@ -8,3 +8,6 @@ secrets/
 config/local.yaml
 data/
 target/
+hub.env
+*.sops
+*.sops.*

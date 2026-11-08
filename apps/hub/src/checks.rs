@@ -1,0 +1,128 @@
+//! Config validation for `--check-config` and startup.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+
+use lifehub_core::config::Config;
+
+/// Tailscale assigns IPv4 addresses from the CGNAT range 100.64.0.0/10.
+fn is_tailnet_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
+}
+
+/// Tailscale IPv6 addresses live in fd7a:115c:a1e0::/48.
+fn is_tailnet_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+}
+
+/// The hub may only listen on loopback or a tailnet address, never on a
+/// wildcard or public address.
+pub fn validate_bind(addr: SocketAddr) -> Result<(), String> {
+    let ip = addr.ip();
+    let ok = ip.is_loopback()
+        || match ip {
+            IpAddr::V4(v4) => is_tailnet_v4(v4),
+            IpAddr::V6(v6) => is_tailnet_v6(v6),
+        };
+    if ok {
+        Ok(())
+    } else if ip.is_unspecified() {
+        Err(format!(
+            "hub.bind {addr} listens on every interface; use the tailnet IP or loopback"
+        ))
+    } else {
+        Err(format!(
+            "hub.bind {addr} is neither loopback nor a tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48)"
+        ))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Checks a loaded config. Missing secrets are errors here; at startup the
+/// caller downgrades them to warnings, since no connector needs them yet.
+pub fn check(config: &Config, config_path: &Path) -> Report {
+    let mut report = Report::default();
+    if let Err(e) = validate_bind(config.hub.bind) {
+        report.errors.push(e);
+    }
+    for name in config.secret_env_vars() {
+        match std::env::var(name) {
+            Ok(v) if !v.trim().is_empty() => {}
+            Ok(_) => report
+                .errors
+                .push(format!("secret env var {name} is empty")),
+            Err(_) => report
+                .errors
+                .push(format!("secret env var {name} is not set")),
+        }
+    }
+    let config_dir = config_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(&config.hub.config_dir);
+    if !config_dir.is_dir() {
+        report.warnings.push(format!(
+            "hub.config_dir {} does not exist",
+            config_dir.display()
+        ));
+    }
+    if config.hub.data_dir.is_relative() {
+        report.warnings.push(format!(
+            "hub.data_dir {} is relative; use an absolute path in production",
+            config.hub.data_dir.display()
+        ));
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bind(s: &str) -> Result<(), String> {
+        validate_bind(s.parse().unwrap())
+    }
+
+    #[test]
+    fn allows_loopback_and_tailnet() {
+        assert!(bind("127.0.0.1:7410").is_ok());
+        assert!(bind("[::1]:7410").is_ok());
+        assert!(bind("100.64.0.1:7410").is_ok());
+        assert!(bind("100.127.255.254:7410").is_ok());
+        assert!(bind("[fd7a:115c:a1e0::1]:7410").is_ok());
+    }
+
+    #[test]
+    fn rejects_wildcard_and_other_addresses() {
+        assert!(
+            bind("0.0.0.0:7410")
+                .unwrap_err()
+                .contains("every interface")
+        );
+        assert!(bind("[::]:7410").is_err());
+        assert!(bind("100.128.0.1:7410").is_err());
+        assert!(bind("100.63.255.255:7410").is_err());
+        assert!(bind("192.168.1.10:7410").is_err());
+        assert!(bind("203.0.113.5:7410").is_err());
+    }
+
+    #[test]
+    fn reports_missing_secrets_and_bad_bind() {
+        let config = Config::from_yaml(
+            "hub: { bind: '0.0.0.0:7410', data_dir: /var/lib/lifehub }\n\
+             notion: [{ id: personal, token_env: LIFEHUB_TEST_SURELY_UNSET_TOKEN }]",
+        )
+        .unwrap();
+        let report = check(&config, Path::new("/nonexistent/hub.yaml"));
+        assert_eq!(report.errors.len(), 2, "{report:?}");
+        assert!(report.errors[1].contains("LIFEHUB_TEST_SURELY_UNSET_TOKEN"));
+        assert_eq!(report.warnings.len(), 1, "{report:?}");
+    }
+}
