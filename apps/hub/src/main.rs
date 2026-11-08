@@ -3,6 +3,7 @@
 mod api;
 mod backup;
 mod checks;
+mod knowledge;
 mod notion;
 mod registry;
 mod suggestions;
@@ -64,6 +65,9 @@ enum Command {
     /// Read projects, writable task databases and people from Notion, save
     /// them for the API and print them.
     Registry,
+    /// Knowledge base: ingest Notion project pages, search, stats.
+    #[command(subcommand)]
+    Kb(knowledge::KbCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -97,6 +101,8 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(notion::MIGRATIONS)?;
     db.migrate(registry::MIGRATIONS)?;
     db.migrate(suggestions::MIGRATIONS)?;
+    db.migrate(lifehub_kb::MIGRATIONS)?;
+    db.migrate(knowledge::MIGRATIONS)?;
     Ok(())
 }
 
@@ -152,12 +158,20 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
         .ai
         .as_ref()
         .map(|c| Arc::new(lifehub_ai::Router::from_config(c)));
+    let knowledge = match knowledge::Knowledge::open(db.clone(), config) {
+        Ok(k) => Some(Arc::new(k)),
+        Err(e) => {
+            tracing::warn!(error = %e, "knowledge base unavailable");
+            None
+        }
+    };
 
     let api = Arc::new(api::Api {
         hub: hub.clone(),
         suggestions: suggestions::Store::new(db.clone()),
         registry: registry.clone(),
         ai,
+        knowledge: knowledge.clone(),
         token: token.trim().to_owned(),
         me: config.hub.me.clone(),
         timezone,
@@ -165,6 +179,10 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
         send_timeout: Duration::from_secs(20),
     });
 
+    let mut jobs = Vec::new();
+    if let Some(k) = knowledge {
+        jobs.push(k.spawn(hub.clone(), registry.clone()));
+    }
     let accounts = accounts(config);
     let refresher = {
         let (hub, db) = (hub.clone(), db.clone());
@@ -183,7 +201,8 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
             hub.flush_all(false).await;
         }
     });
-    Ok(Some((api, vec![refresher, flusher])))
+    jobs.extend([refresher, flusher]);
+    Ok(Some((api, jobs)))
 }
 
 fn db_path(config: &Config) -> PathBuf {
@@ -359,6 +378,15 @@ async fn main() -> anyhow::Result<ExitCode> {
             let hub = notion::Hub::open(config, &args.config, db.clone())?;
             let reg = refresh_registry(&hub, &accounts, &db, &RwLock::default()).await?;
             print_registry(&reg);
+        }
+        Some(Command::Kb(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            knowledge::Knowledge::open(db, &config)?
+                .run(cmd, &config, &args.config)
+                .await?;
         }
     }
     Ok(ExitCode::SUCCESS)
