@@ -164,7 +164,7 @@ pub fn draft_mapping(account: &str, schema: &Schema) -> String {
             schema,
             &taken,
             |k| matches!(k, K::Select { .. }),
-            &["project", "area"],
+            &["project", "проект"],
         )
     }) {
         Some(p) if matches!(p.kind, K::Relation { .. }) => {

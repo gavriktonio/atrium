@@ -1,9 +1,9 @@
 # Notion structure (as introspected)
 
 Answers [open question 2](open-questions.md). This summary was produced on
-2026-11-08 with `notion-dev introspect personal`, using read-only calls only.
-Names are generalised and no page content is included. The work workspace
-has not been introspected yet: no work integration token was available.
+2026-11-08 with `notion-dev introspect <account>`, using read-only calls
+only. Names are generalised, except the two work projects named in the
+roadmap context (XR-IT, VOPUS), and no page content is included.
 
 ## Personal workspace
 
@@ -42,38 +42,71 @@ are in use at the same time.
 
 The other databases are trackers, not tasks or calendars: orders, email
 triage, time tracking (three databases, synced from Toggl), finances and
-wish lists. Several of them have a date and a status or checkbox, so the
-first heuristics took some of them for tasks or calendars. **There are no
-meeting or calendar databases in the personal workspace.**
+wish lists. **There are no meeting or calendar databases in the personal
+workspace.**
+
+## Work workspace
+
+The integration can see 12 data sources under three top-level pages:
+`XR-IT HOME`, `VOPUS HOME` and an `XR-IT DVP Home` for a use case. There
+is no projects database. Each project is simply the top-level page, and
+its databases sit **anywhere below it**: on sub-pages ("Research
+Diaries", "Archive"), and inside toggles and columns.
+
+- **Task databases (3 live):**
+  - XR-IT has two: a development-planning database (about 275 rows, 19
+    properties) and a small, currently empty `TODOs` database on a UX
+    sub-page.
+  - VOPUS has a development-planning database (about 170 rows, 14
+    properties).
+  - The two planning databases come from the same template (epics,
+    dependencies, start/due dates, type, tags). They differ in status
+    options, emoji priority options on VOPUS, and an XR-IT-only `Area`
+    select (a feature area, not a project). VOPUS's people property name
+    has a typo (`Assgined to`).
+  - All task databases have a `people` assignee, `status`, `select`
+    priority and a `Due Date`.
+- **Archived boards:** two older task boards (Unity, Unreal) sit on an
+  `Archive` sub-page. Discovery leaves them out.
+- **Calendars (4):**
+  - **TRL Calendar** lives under VOPUS. It has a `Project` multi-select
+    (XR-IT | VOPUS), a `Type` (Meeting | Holiday | Deadline), people and a
+    date range. **This is where work meetings go, for both projects.**
+  - A VOPUS high-level timeline and VOPUS research diaries, both with date
+    ranges.
+  - A one-off people schedule under the DVP use case.
+- **Other:** credentials, rendering tracking and asset requirements.
 
 ## How consistent is it?
 
-- Task databases created from the same template are consistent. The
-  central database differs in every property name except `Status`
-  (`Task` vs `Name`, `Due Date` vs none, select options).
-- So per-database mapping files are needed, as planned. `notion-dev
-  draft-mapping` drafts usable ones for all three task databases. The only
-  thing missing is assignees on the central database, which has no people
-  property.
-- "Project" means two things: a top-level page and a projects-database row.
-  Discovery merges a page and a row with the same title. The row is used as
-  the project's page, because the central database's relation points at it.
-  The project's own task database comes first and is the default target for
-  new tasks.
+- Databases created from the same template are consistent. That covers the
+  personal per-project task lists and the two work planning databases.
+  Across templates, every property name except `Status` and `Priority` can
+  differ (`Task` vs `Name`; `Due Date` vs none; `Assign` / `Assigned to` /
+  `Assgined to`). So per-database mapping files are needed, as planned.
+  `notion-dev draft-mapping` drafts usable ones for all six task
+  databases.
+- "Project" means two things: a top-level page (both workspaces) and a
+  projects-database row (personal only). Discovery treats the **top-most
+  page above a database** as its project. A projects-database row is also
+  a project, and a page and a row with the same title are merged. The row
+  is used as the project's page, because task relations point at it.
+- Meetings: in the work workspace they go to one calendar shared by both
+  projects, tagged by a `Project` multi-select. They don't go to separate
+  per-project calendars. This also answers open question 3.
 
 ## Consequences for the connector
 
-- Discovery handles both layouts. It finds projects databases through task
-  relations, descends into container sub-pages ("Task list", "Meetings"),
-  and leaves out databases whose names match ignore keywords (orders,
-  email, finance, time tracking, wish lists). All of this is configurable in
-  `ClassifyOptions`.
-- Status inference trusts the Notion status *group* over words in the
-  option name. "Must be done soon" sits in the To-do group, so it maps to
-  `todo`, not `done`.
+- Discovery climbs from each data source through blocks and sub-pages to
+  the top page. It finds projects databases through task relations, leaves
+  out archive pages and trackers (orders, email, finance, time tracking,
+  wish lists), and trusts Notion status groups over option-name words. All
+  of this is configurable in `ClassifyOptions`.
+- Follow-up: attach a shared calendar to every project named in its
+  `Project` select or multi-select. Today, TRL Calendar is attached only to
+  VOPUS, the page it lives under.
 - None of the task databases has a lifehub key property, so idempotent
   creates use the page-body marker. Adding a hidden `lifehub_id` rich-text
-  property to each task database would make retries cheaper (one query
-  instead of a body scan).
-- Still open: where work meetings go, which needs the work workspace, and
-  whether the central database should get a people property.
+  property to each task database would make retries cheaper.
+- The people directory needs each person's Notion user id per workspace.
+  The work task databases have real assignees.

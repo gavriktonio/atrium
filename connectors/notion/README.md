@@ -10,7 +10,7 @@ where databases contain data sources and queries go to
 | `api` | Typed pages, data sources, databases, blocks, property values and property schemas. Property types it doesn't know become `Other` instead of failing. |
 | `schema` | Data source introspection: properties, types and select/status options with their groups. |
 | `engine` | `TaskMapper` applies a `config/mappings/*.yaml` mapping in both directions. See its module docs for the rules. |
-| `discovery` | Finds project pages and projects databases, then their databases and data sources, and classifies each as tasks, calendar, projects or other. |
+| `discovery` | Finds projects (the top-most page above a database, or a row of a projects database) and their data sources, and classifies each as tasks, calendar, projects or other. |
 | `connector` | `NotionConnector` implements `Connector`, `TaskSource`, `TaskSink` and `ProjectDiscovery`. |
 | `draft` | Deterministic mapping YAML skeletons for the mapping wizard. |
 
@@ -27,7 +27,7 @@ classify:
   overrides:                         # data source or database id → tasks | calendar | projects | other
     "1f2e...": calendar
   ignore_keywords: ["wish", "order", "email", "income", "time tracking"]
-  container_page_keywords: ["task list", "tasks", "meetings"]
+  archive_keywords: ["archive"]       # databases under pages named like this are left out
   sample_rows: 10
 ```
 

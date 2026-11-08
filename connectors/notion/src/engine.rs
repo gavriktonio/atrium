@@ -316,7 +316,8 @@ pub fn infer_priority(option: &str) -> Option<Priority> {
         "p3" | "p4" => return Some(Priority::Low),
         _ => {}
     }
-    if has(&["urgent", "critical", "highest", "asap", "blocker", "🔥"]) {
+    // Words win over emoji: "🔥High" is high, a bare "🔥" is urgent.
+    if has(&["urgent", "critical", "highest", "asap", "blocker"]) {
         Some(Priority::Urgent)
     } else if has(&["high", "important"]) {
         Some(Priority::High)
@@ -324,6 +325,8 @@ pub fn infer_priority(option: &str) -> Option<Priority> {
         Some(Priority::Medium)
     } else if has(&["low", "someday", "minor", "trivial"]) {
         Some(Priority::Low)
+    } else if has(&["🔥"]) {
+        Some(Priority::Urgent)
     } else {
         None
     }
@@ -1381,6 +1384,8 @@ fields:
         );
         assert_eq!(infer_priority("🔥 Highest"), Some(Priority::Urgent));
         assert_eq!(infer_priority("High"), Some(Priority::High));
+        assert_eq!(infer_priority("🔥High"), Some(Priority::High));
+        assert_eq!(infer_priority("🔥"), Some(Priority::Urgent));
         assert_eq!(infer_priority("Normal"), Some(Priority::Medium));
         assert_eq!(infer_priority("p3"), Some(Priority::Low));
         assert_eq!(infer_priority("Sprint 7"), None);

@@ -316,6 +316,17 @@ impl NotionClient {
         .await
     }
 
+    pub async fn retrieve_block(&self, id: &str) -> NResult<Block> {
+        self.send(
+            Method::GET,
+            &format!("/v1/blocks/{id}"),
+            &[],
+            None,
+            Repeat::Safe,
+        )
+        .await
+    }
+
     pub async fn retrieve_page(&self, id: &str) -> NResult<Page> {
         self.send(
             Method::GET,

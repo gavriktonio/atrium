@@ -610,6 +610,8 @@ pub struct Block {
     pub kind: String,
     #[serde(default)]
     pub has_children: bool,
+    #[serde(default)]
+    pub parent: Option<Parent>,
     #[serde(flatten)]
     pub rest: BTreeMap<String, Value>,
 }

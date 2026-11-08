@@ -2,13 +2,12 @@
 //! classified as task or calendar containers.
 //!
 //! Two layouts are supported, and can be mixed:
-//! - **Project pages.** With `project_roots`, every child page of a root is
-//!   a project, and the databases found under it are its containers. That
-//!   includes databases inside columns, toggles and other container blocks,
-//!   and inside sub-pages named like a container (`Task list`, `Meetings`).
-//!   Without roots, a search lists every data source shared with the
-//!   integration, and the page that holds a data source's database is its
-//!   project. A container sub-page is skipped in favour of its parent page.
+//! - **Project pages.** A project is the top-most page above a database,
+//!   however deep the database sits (sub-pages, columns, toggles). With
+//!   `project_roots`, every child page of a root is a project and the crawl
+//!   goes down from it. Without roots, a search lists every data source
+//!   shared with the integration and climbs from each one to its top page.
+//!   Databases under a page named like an archive are left out.
 //! - **A projects database.** When a task data source has a relation named
 //!   like `Project`, its target is a projects registry: every row is a
 //!   project, and the task data source is a shared task container of each
@@ -17,7 +16,7 @@
 //! Classification is a score over the schema, the name and a few sample
 //! rows; [`ClassifyOptions`] can change keywords or pin a data source's kind.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use lifehub_core::Result;
 use lifehub_core::model::{ContainerRef, Project, SourceRef};
@@ -51,14 +50,13 @@ pub struct ClassifyOptions {
     /// Lower-case substrings of a data source name that rule it out
     /// (shopping lists, finance, time tracking, ...).
     pub ignore_keywords: Vec<String>,
-    /// Lower-case substrings of a sub-page title that mark it as a container
-    /// of a project's databases rather than a project itself.
-    pub container_page_keywords: Vec<String>,
+    /// Lower-case substrings of a page title whose databases are left out.
+    pub archive_keywords: Vec<String>,
     /// Lower-case substrings of a relation name that point at projects.
     pub project_relation_keywords: Vec<String>,
     /// Rows sampled to see whether dates carry times or ranges (0 = none).
     pub sample_rows: u32,
-    /// How deep to look for databases inside container blocks of a project page.
+    /// How deep to look for databases below a project page (pages and blocks).
     pub max_block_depth: u32,
 }
 
@@ -102,18 +100,10 @@ impl Default for ClassifyOptions {
                 "time entr",
                 "summar",
             ]),
-            container_page_keywords: words(&[
-                "task list",
-                "tasks",
-                "todo",
-                "to-do",
-                "calendar",
-                "meetings",
-                "задачи",
-            ]),
+            archive_keywords: words(&["archive"]),
             project_relation_keywords: words(&["project", "проект"]),
             sample_rows: 10,
-            max_block_depth: 3,
+            max_block_depth: 4,
         }
     }
 }
@@ -475,8 +465,8 @@ impl Discoverer<'_> {
         Ok(out)
     }
 
-    /// Database ids under a page, descending into container blocks and
-    /// container sub-pages, but not into other sub-pages.
+    /// Database ids under a page, descending into sub-pages and container
+    /// blocks, but not into archive pages.
     async fn databases_under(&self, block_id: &str, depth: u32) -> Result<Vec<String>> {
         let mut out = Vec::new();
         let mut stack: Vec<(String, u32)> = vec![(block_id.to_owned(), depth)];
@@ -488,7 +478,7 @@ impl Discoverer<'_> {
                     "child_page" => {
                         let title = b.child_title().unwrap_or_default();
                         if depth < self.opts.max_block_depth
-                            && matches_any(title, &self.opts.container_page_keywords)
+                            && !matches_any(title, &self.opts.archive_keywords)
                         {
                             stack.push((b.id.clone(), depth + 1));
                         }
@@ -557,9 +547,64 @@ impl Discoverer<'_> {
         })
     }
 
+    /// Pages from a database's parent up to the top-most page, nearest
+    /// first. Blocks (columns, toggles) are passed through. The climb stops
+    /// at the workspace, at a database row (which is then the last page), at
+    /// a page the integration cannot read, or after 12 steps.
+    async fn ancestors(
+        &self,
+        start: &Parent,
+        cache: &mut HashMap<String, Page>,
+    ) -> Result<Vec<Page>> {
+        let mut out = Vec::new();
+        let mut next = start.clone();
+        for _ in 0..12 {
+            match next {
+                Parent::PageId { page_id } => {
+                    let id = normalize_id(&page_id);
+                    let page = match cache.get(&id) {
+                        Some(p) => p.clone(),
+                        None => match self.client.retrieve_page(&id).await {
+                            Ok(p) => {
+                                cache.insert(id, p.clone());
+                                p
+                            }
+                            Err(NotionError::Api {
+                                status: 404 | 403, ..
+                            }) => break,
+                            Err(e) => return Err(e.into()),
+                        },
+                    };
+                    next = page.parent.clone();
+                    let is_row = matches!(
+                        next,
+                        Parent::DataSourceId { .. } | Parent::DatabaseId { .. }
+                    );
+                    out.push(page);
+                    if is_row {
+                        break;
+                    }
+                }
+                Parent::BlockId { block_id } => match self.client.retrieve_block(&block_id).await {
+                    Ok(b) => match b.parent {
+                        Some(p) => next = p,
+                        None => break,
+                    },
+                    Err(NotionError::Api {
+                        status: 404 | 403, ..
+                    }) => break,
+                    Err(e) => return Err(e.into()),
+                },
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
     async fn discover_by_search(&self) -> Result<Discovery> {
         let mut out = Discovery::default();
-        let mut by_page: BTreeMap<String, Vec<DiscoveredContainer>> = BTreeMap::new();
+        let mut cache: HashMap<String, Page> = HashMap::new();
+        let mut by_top: BTreeMap<String, Vec<DiscoveredContainer>> = BTreeMap::new();
         for r in self.client.search_all(None, Some("data_source")).await? {
             let SearchResult::DataSource(ds) = r else {
                 continue;
@@ -567,37 +612,53 @@ impl Discoverer<'_> {
             if ds.in_trash {
                 continue;
             }
-            let c = self.classify_data_source(&ds).await?;
-            match ds.database_parent.as_ref().and_then(Parent::page_id) {
-                Some(page) => by_page.entry(normalize_id(page)).or_default().push(c),
+            let mut c = self.classify_data_source(&ds).await?;
+            let chain = match &ds.database_parent {
+                Some(parent) => self.ancestors(parent, &mut cache).await?,
+                None => Vec::new(),
+            };
+            if let Some(archive) = chain
+                .iter()
+                .map(Page::title)
+                .find(|t| matches_any(t, &self.opts.archive_keywords))
+            {
+                c.classification.kind = ContainerKind::Other;
+                c.classification
+                    .reasons
+                    .push(format!("under archive page {archive:?}"));
+            }
+            match chain.last() {
+                Some(top) => by_top.entry(normalize_id(&top.id)).or_default().push(c),
                 None => out.unattached.push(c),
             }
         }
-        for (page_id, containers) in by_page {
-            let mut page = self.client.retrieve_page(&page_id).await?;
-            // "Apollo / Task list / [Tasks]": the project is the parent page.
-            if matches_any(&page.title(), &self.opts.container_page_keywords)
-                && let Some(parent) = page.parent.page_id()
-            {
-                page = self.client.retrieve_page(parent).await?;
-            }
-            let page_id = normalize_id(&page.id);
-            match out.projects.iter_mut().find(|p| p.page_id == page_id) {
-                Some(p) => p.containers.extend(containers),
-                None => out.projects.push(DiscoveredProject {
-                    title: page.title(),
-                    url: page.url.clone(),
-                    page_id,
-                    root: None,
-                    containers,
-                    registry: None,
-                    row_id: None,
-                    shared_task_containers: Vec::new(),
-                }),
-            }
+        for (page_id, containers) in by_top {
+            let page = &cache[&page_id];
+            out.projects.push(DiscoveredProject {
+                title: page.title(),
+                url: page.url.clone(),
+                page_id,
+                root: None,
+                containers,
+                registry: None,
+                row_id: None,
+                shared_task_containers: Vec::new(),
+            });
         }
         Ok(out)
     }
+}
+
+/// Project id from a page title: its slug without a trailing `home` or
+/// `hub` (`"VOPUS HOME"` → `vopus`).
+pub fn project_slug(title: &str) -> String {
+    let slug = slugify(title);
+    for suffix in ["-home", "-hub"] {
+        if let Some(stem) = slug.strip_suffix(suffix) {
+            return stem.to_owned();
+        }
+    }
+    slug
 }
 
 /// Lower-case ASCII slug for a project id, e.g. `"Apollo – Q4"` → `apollo-q4`.
@@ -641,7 +702,7 @@ impl Discovery {
             if tasks.is_empty() && calendars.is_empty() {
                 continue;
             }
-            let mut id = slugify(&p.title);
+            let mut id = project_slug(&p.title);
             if id.is_empty() || used.contains(&id) {
                 let short: String = p.page_id.chars().filter(|c| *c != '-').take(8).collect();
                 id = if id.is_empty() {
@@ -779,6 +840,8 @@ mod tests {
         assert_eq!(slugify("Apollo – Q4 Launch!"), "apollo-q4-launch");
         assert_eq!(slugify("  Дом  "), "дом");
         assert_eq!(slugify("🚀"), "");
+        assert_eq!(project_slug("XR-IT HOME"), "xr-it");
+        assert_eq!(project_slug("Home"), "home");
     }
 
     #[test]
@@ -862,8 +925,15 @@ mod tests {
             format!("/v1/blocks/{proj}/children"),
             list(json!([
                 { "object": "block", "id": col, "type": "column_list", "has_children": true, "column_list": {} },
-                block("eeeeeeee-0000-4000-8000-000000000000", "child_page", "Sub page", true)
+                // Archive pages are not crawled (no mock: a request would fail the test).
+                block("eeeeeeee-0000-4000-8000-000000000000", "child_page", "Archive", true),
+                block("ffffffff-0000-4000-8000-000000000000", "child_page", "Notes", true)
             ])),
+        )
+        .await;
+        mount(
+            "/v1/blocks/ffffffff-0000-4000-8000-000000000000/children".into(),
+            list(json!([])),
         )
         .await;
         mount(
@@ -951,10 +1021,12 @@ mod tests {
         })
     }
 
-    /// Search mode, with both layouts: a shared task database related to a
-    /// projects database, and a project page holding "Task list / Tasks".
+    /// Search mode, with all layouts seen in real workspaces: a shared task
+    /// database related to a projects database, a project page holding
+    /// "Task list / Tasks", a calendar in a toggle on a sub-page, and an
+    /// archived board.
     #[tokio::test]
-    async fn search_links_registry_and_climbs_container_pages() {
+    async fn search_links_registry_and_climbs_to_top_pages() {
         let server = MockServer::start().await;
         let hub = "11111111-0000-4000-8000-000000000000";
         let registry_ds = "22222222-0000-4000-8000-000000000000";
@@ -964,6 +1036,12 @@ mod tests {
         let own_ds = "66666666-0000-4000-8000-000000000000";
         let row_a = "77777777-0000-4000-8000-000000000000";
         let row_b = "88888888-0000-4000-8000-000000000000";
+        let vopus = "99999999-0000-4000-8000-000000000000";
+        let diaries = "aaaaaaaa-0000-4000-8000-000000000000";
+        let toggle = "bbbbbbbb-0000-4000-8000-000000000000";
+        let archive = "cccccccc-0000-4000-8000-000000000000";
+        let meetings_ds = "dddddddd-0000-4000-8000-000000000000";
+        let old_ds = "eeeeeeee-0000-4000-8000-000000000000";
         let ds = |id: &str, name: &str, page: &str, props: Value| {
             json!({
                 "object": "data_source", "id": id, "title": [{ "plain_text": name }],
@@ -984,6 +1062,17 @@ mod tests {
             }
             p
         };
+        let mut meetings = ds(
+            meetings_ds,
+            "Meetings",
+            diaries,
+            json!({
+                "Title": { "id": "title", "name": "Title", "type": "title", "title": {} },
+                "When": { "id": "w", "name": "When", "type": "date", "date": {} },
+                "Attendees": { "id": "a", "name": "Attendees", "type": "people", "people": {} }
+            }),
+        );
+        meetings["database_parent"] = json!({ "type": "block_id", "block_id": toggle });
         Mock::given(method("POST"))
             .and(path("/v1/search"))
             .respond_with(list(json!([
@@ -997,6 +1086,8 @@ mod tests {
                     })
                 ),
                 ds(own_ds, "Tasks", task_list, task_props(None)),
+                meetings,
+                ds(old_ds, "Unity board", archive, task_props(None)),
             ])))
             .mount(&server)
             .await;
@@ -1037,6 +1128,21 @@ mod tests {
                 "Apollo",
                 json!({ "type": "workspace", "workspace": true }),
             ),
+            (
+                vopus,
+                "VOPUS HOME",
+                json!({ "type": "workspace", "workspace": true }),
+            ),
+            (
+                diaries,
+                "Research diaries",
+                json!({ "type": "page_id", "page_id": vopus }),
+            ),
+            (
+                archive,
+                "Archive",
+                json!({ "type": "page_id", "page_id": vopus }),
+            ),
         ] {
             Mock::given(method("GET"))
                 .and(path(format!("/v1/pages/{id}")))
@@ -1044,6 +1150,15 @@ mod tests {
                 .mount(&server)
                 .await;
         }
+
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/blocks/{toggle}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "block", "id": toggle, "type": "toggle", "has_children": true,
+                "parent": { "type": "page_id", "page_id": diaries }, "toggle": {}
+            })))
+            .mount(&server)
+            .await;
 
         let client = client(&server);
         let opts = ClassifyOptions::default();
@@ -1063,6 +1178,8 @@ mod tests {
         };
         assert_eq!(kind_of(registry_ds), ContainerKind::Projects);
         assert_eq!(kind_of(shared_ds), ContainerKind::Tasks);
+        assert_eq!(kind_of(meetings_ds), ContainerKind::Calendar);
+        assert_eq!(kind_of(old_ds), ContainerKind::Other);
 
         let projects = d.to_projects("personal");
         let names: Vec<_> = projects
@@ -1072,11 +1189,14 @@ mod tests {
         // "Task Manager" only holds the shared database, so it is not a
         // project. The page "Apollo" and the registry row "Apollo" merge:
         // own task list first, then the shared one; the row is the page,
-        // since relations point at it.
-        assert_eq!(names, [("apollo", 2), ("garden", 1)]);
+        // since relations point at it. "VOPUS HOME" gets the calendar from
+        // two levels down, its archived board is left out, and "home" is
+        // dropped from its id.
+        assert_eq!(names, [("apollo", 2), ("vopus", 0), ("garden", 1)]);
         assert_eq!(projects[0].task_containers[0].container_id, own_ds);
         assert_eq!(projects[0].task_containers[1].container_id, shared_ds);
         assert_eq!(projects[0].page.as_ref().unwrap().external_id, row_b);
-        assert_eq!(projects[1].page.as_ref().unwrap().external_id, row_a);
+        assert_eq!(projects[1].calendar_containers[0].container_id, meetings_ds);
+        assert_eq!(projects[2].page.as_ref().unwrap().external_id, row_a);
     }
 }
