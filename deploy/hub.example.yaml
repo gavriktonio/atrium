@@ -1,0 +1,27 @@
+# Production hub config: /etc/lifehub/hub.yaml (root:lifehub 0640).
+# deploy/provision.sh writes it once, replacing @BIND_IP@ with the VPS
+# tailnet IPv4 (`tailscale ip -4`), or 127.0.0.1 if Tailscale is not up.
+# It never overwrites an existing file. No secrets here: *_env fields name
+# variables in /etc/lifehub/hub.env.
+hub:
+  # Tailnet IP or loopback only. The hub refuses 0.0.0.0 and public addresses.
+  bind: "@BIND_IP@:7410"
+  data_dir: /var/lib/lifehub
+  # mappings/ and projects.yaml live next to this file, in /etc/lifehub.
+  config_dir: .
+
+# Add accounts once their tokens are in hub.env, then check with
+# `lifehub-install-release check` (see docs/deploy.md).
+notion: []
+#  - id: personal
+#    token_env: LIFEHUB_NOTION_PERSONAL_TOKEN
+#    project_roots: []
+#  - id: work
+#    token_env: LIFEHUB_NOTION_WORK_TOKEN
+#    project_roots: []
+
+# ai:
+#   ollama_url: http://antons-macbook-pro:11434
+#   ollama_model: qwen3.8:27b-dflash2-nvfp4
+#   openai_model: gpt-6-luna
+#   openai_key_env: LIFEHUB_OPENAI_API_KEY

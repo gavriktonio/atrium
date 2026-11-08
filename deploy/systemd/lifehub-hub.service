@@ -1,0 +1,69 @@
+# lifehub hub. Installed to /etc/systemd/system by deploy/provision.sh.
+# Check the sandbox with: systemd-analyze security lifehub-hub
+[Unit]
+Description=lifehub hub
+Documentation=https://github.com/gavriktonio/lifehub/blob/main/docs/deploy.md
+# The hub binds to the tailnet IP, which exists only once tailscaled is up.
+# If it is not up yet, the bind fails and Restart= retries.
+Wants=network-online.target
+After=network-online.target tailscaled.service
+StartLimitIntervalSec=0
+# Skip quietly until the first release is deployed.
+ConditionPathExists=/opt/lifehub/current/lifehub-hub
+
+[Service]
+Type=exec
+User=lifehub
+Group=lifehub
+WorkingDirectory=/var/lib/lifehub
+Environment=LIFEHUB_CONFIG=/etc/lifehub/hub.yaml
+Environment=LIFEHUB_LOG_FORMAT=json
+Environment=RUST_LOG=info
+# Secrets (root:root 0600). Read by systemd as root before dropping privileges.
+EnvironmentFile=-/etc/lifehub/hub.env
+ExecStart=/opt/lifehub/current/lifehub-hub
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+UMask=0027
+
+# Resources: the VPS is small and shared with Hermes.
+MemoryHigh=200M
+MemoryMax=256M
+MemorySwapMax=0
+TasksMax=64
+CPUQuota=100%
+Nice=5
+
+# Sandboxing
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/lifehub
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
