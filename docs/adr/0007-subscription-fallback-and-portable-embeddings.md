@@ -9,6 +9,23 @@ Status: Accepted (2026-11-08). Amends [0003](0003-ai-policy.md).
   in an empty temp dir). It must be logged in with "Sign in with ChatGPT"
   for the user running the hub. We do not lift its tokens or call private
   endpoints.
+- Captured text and knowledge-base snippets are untrusted (prompt
+  injection). `codex exec` is an agent with tools, and `-s read-only` only
+  blocks writes, not reads. So the provider:
+  - switches off every tool feature (`features.shell_tool`, `unified_exec`,
+    `code_mode_host`, `view_image`, apps, plugins, browser/computer use,
+    multi-agent, ...), web search and skills, and ignores user config and
+    rules. Codex has no documented "no tools" switch. These flags were
+    checked with `codex features list` on codex-cli 0.166, and the exec tool
+    then fails closed;
+  - passes the system prompt as `developer_instructions` and wraps the user
+    content in an `<untrusted_input>` block;
+  - reads the `--json` event stream and discards the answer if any tool
+    item (command, file change, MCP or web call) appears.
+  An ignored live test (`live_injection_cannot_read_files`) checks this
+  against the real CLI. Remaining risk: new Codex versions can add tools or
+  rename flags, so re-run that test after updating Codex. If it ever fails,
+  switch `ai.cloud` to `openai`, which has no tools.
 - The OpenAI API provider (Responses API, strict JSON schema) stays
   available as `ai.cloud: openai` for when an API key is preferred.
 - Costs: each Codex call starts a process (a few seconds of overhead) and

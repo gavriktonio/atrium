@@ -115,12 +115,34 @@ fn tail(text: &str, tokens: usize) -> &str {
     }
 }
 
-/// Splits text that is too long on its own: by sentences, then by words.
+/// Cuts a single word that is longer than `max` tokens into pieces, at
+/// UTF-8 character boundaries.
+fn split_word(word: &str, max: usize) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut count = 0;
+    for (i, _) in word.char_indices() {
+        if count == max * 4 {
+            pieces.push(&word[start..i]);
+            start = i;
+            count = 0;
+        }
+        count += 1;
+    }
+    pieces.push(&word[start..]);
+    pieces
+}
+
+/// Splits text that is too long on its own into pieces of at most `max`
+/// tokens: by sentences where possible, then by words, then inside words.
 fn split_long(text: &str, max: usize) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut buf = String::new();
-    for word in text.split_inclusive(char::is_whitespace) {
-        if estimate_tokens(&buf) + estimate_tokens(word) > max && !buf.is_empty() {
+    let words = text
+        .split_inclusive(char::is_whitespace)
+        .flat_map(|w| split_word(w, max));
+    for word in words {
+        if !buf.is_empty() && estimate_tokens(&buf) + estimate_tokens(word) > max {
             // Prefer cutting after the last sentence end in the buffer.
             let cut = buf
                 .rmatch_indices(". ")
@@ -130,45 +152,63 @@ fn split_long(text: &str, max: usize) -> Vec<String> {
             let rest = buf.split_off(cut);
             pieces.push(std::mem::take(&mut buf).trim().to_string());
             buf = rest;
+            if !buf.is_empty() && estimate_tokens(&buf) + estimate_tokens(word) > max {
+                pieces.push(std::mem::take(&mut buf).trim().to_string());
+            }
         }
         buf.push_str(word);
     }
     if !buf.trim().is_empty() {
         pieces.push(buf.trim().to_string());
     }
+    pieces.retain(|p| !p.is_empty());
     pieces
 }
 
-/// Splits one section into pieces of about `target` tokens with overlap.
+const SEPARATOR: &str = "\n\n";
+
+/// Splits one section into pieces of about `target` tokens with overlap,
+/// never more than `max` tokens including the overlap.
 fn split_section(s: &Section, cfg: &ChunkConfig) -> Vec<Chunk> {
     let mut units: Vec<String> = Vec::new();
     for para in s
         .text
-        .split("\n\n")
+        .split(SEPARATOR)
         .map(str::trim)
         .filter(|p| !p.is_empty())
     {
         if estimate_tokens(para) > cfg.max_tokens {
-            units.extend(split_long(para, cfg.target_tokens));
+            units.extend(split_long(para, cfg.target_tokens.min(cfg.max_tokens)));
         } else {
             units.push(para.to_string());
         }
     }
+    let joined = |a: &str, b: &str| {
+        if a.is_empty() {
+            b.to_string()
+        } else {
+            format!("{a}{SEPARATOR}{b}")
+        }
+    };
     let mut out: Vec<Chunk> = Vec::new();
     let mut buf = String::new();
     for unit in units {
-        if !buf.is_empty() && estimate_tokens(&buf) + estimate_tokens(&unit) > cfg.target_tokens {
-            let overlap = tail(&buf, cfg.overlap_tokens).to_string();
+        if !buf.is_empty() && estimate_tokens(&joined(&buf, &unit)) > cfg.target_tokens {
+            // Overlap only as much as still fits under max with the next unit.
+            let room = cfg
+                .max_tokens
+                .saturating_sub(estimate_tokens(&unit) + estimate_tokens(SEPARATOR) + 1);
+            let mut overlap = tail(&buf, cfg.overlap_tokens.min(room)).to_string();
+            if room == 0 || estimate_tokens(&joined(&overlap, &unit)) > cfg.max_tokens {
+                overlap.clear();
+            }
             out.push(Chunk {
                 heading: s.heading.clone(),
                 text: std::mem::take(&mut buf),
             });
             buf = overlap;
         }
-        if !buf.is_empty() {
-            buf.push_str("\n\n");
-        }
-        buf.push_str(&unit);
+        buf = joined(&buf, &unit);
     }
     if !buf.trim().is_empty() {
         out.push(Chunk {
@@ -273,6 +313,58 @@ mod tests {
         let c = chunk_markdown(&body, &ChunkConfig::default());
         assert!(c.len() >= 4);
         assert!(c.iter().all(|ch| estimate_tokens(&ch.text) <= 800));
+    }
+
+    /// Max size holds whatever the paragraph sizes, with overlap.
+    #[test]
+    fn max_is_enforced_with_overlap() {
+        let cfg = ChunkConfig::default();
+        for unit_words in (40..=900).step_by(37) {
+            for big in [unit_words, 790, 799] {
+                let paras = [
+                    para("aa", unit_words),
+                    para("bb", big),
+                    para("cc", unit_words / 2 + 1),
+                ];
+                let body = format!("# S\n\n{}", paras.join("\n\n").repeat(3));
+                for c in chunk_markdown(&body, &cfg) {
+                    let t = estimate_tokens(&c.text);
+                    assert!(
+                        t <= cfg.max_tokens,
+                        "{t} tokens (unit {unit_words}, big {big})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unbroken_strings_are_split_at_char_boundaries() {
+        let cfg = ChunkConfig::default();
+        for body in [
+            "x".repeat(10_000),
+            "ä".repeat(10_000),
+            "日本".repeat(4_000),
+            format!("a {} b", "€".repeat(7_000)),
+        ] {
+            let chunks = chunk_markdown(&body, &cfg);
+            assert!(chunks.len() >= 3);
+            for c in &chunks {
+                assert!(
+                    estimate_tokens(&c.text) <= cfg.max_tokens,
+                    "{}",
+                    estimate_tokens(&c.text)
+                );
+            }
+            let total: usize = chunks
+                .iter()
+                .map(|c| c.text.chars().filter(|ch| !ch.is_whitespace()).count())
+                .sum();
+            assert!(
+                total >= body.chars().filter(|ch| !ch.is_whitespace()).count(),
+                "nothing is lost"
+            );
+        }
     }
 
     #[test]

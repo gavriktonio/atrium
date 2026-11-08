@@ -24,4 +24,6 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
+# `functions` lets a test provoke an extension init failure.
+rusqlite = { version = "0.41.1", features = ["bundled", "functions"] }
 tempfile = "3.27.0"

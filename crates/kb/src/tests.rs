@@ -229,3 +229,200 @@ async fn ingests_a_markdown_folder() {
         .unwrap();
     assert_eq!(r.deleted, 1);
 }
+
+/// Blocks `embed` calls whose texts contain `word` until released.
+struct GatedEmbedder {
+    inner: MockEmbedder,
+    word: String,
+    entered: tokio::sync::Notify,
+    gate: tokio::sync::Semaphore,
+}
+
+impl GatedEmbedder {
+    fn new(word: &str) -> Self {
+        Self {
+            inner: MockEmbedder::new(64),
+            word: word.into(),
+            entered: tokio::sync::Notify::new(),
+            gate: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl lifehub_ai::Embedder for GatedEmbedder {
+    fn space(&self) -> &str {
+        self.inner.space()
+    }
+    fn dimensions(&self) -> usize {
+        self.inner.dimensions()
+    }
+    async fn embed(&self, texts: &[String]) -> lifehub_core::Result<Vec<Vec<f32>>> {
+        if texts.iter().any(|t| t.contains(&self.word)) {
+            self.entered.notify_one();
+            self.gate.acquire().await.unwrap().forget();
+        }
+        self.inner.embed(texts).await
+    }
+}
+
+/// The stored vector of the document's only chunk, and the chunk's id.
+fn stored_vector(kb: &Kb, doc_id: &str) -> (i64, Option<Vec<u8>>) {
+    let conn = kb.db().conn().unwrap();
+    let chunk_id: i64 = conn
+        .query_row(
+            "SELECT id FROM kb_chunks WHERE document_id = ?1",
+            [doc_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let v = conn
+        .query_row(
+            "SELECT embedding FROM kb_vec_1 WHERE chunk_id = ?1",
+            [chunk_id],
+            |r| r.get(0),
+        )
+        .ok();
+    (chunk_id, v)
+}
+
+fn expected_vector(e: &MockEmbedder, title: &str, body: &str) -> Vec<u8> {
+    crate::vector_bytes(&e.vector(&crate::embed_text(title, "", body)))
+}
+
+#[tokio::test]
+async fn slow_embedding_of_replaced_text_is_discarded() {
+    let embedder = Arc::new(GatedEmbedder::new("alpha"));
+    let kb = Kb::open(Db::open_in_memory().unwrap(), Some(embedder.clone())).unwrap();
+
+    // Upsert v1 and stall inside the embedder.
+    let first = {
+        let kb = kb.clone();
+        tokio::spawn(async move {
+            kb.upsert(doc("d1", "notes", None, "Doc", "alpha text"))
+                .await
+        })
+    };
+    embedder.entered.notified().await;
+    let (old_id, _) = stored_vector(&kb, "d1");
+
+    // Replace it with v2 while v1's embedding is in flight; v2 reuses the id.
+    kb.upsert(doc("d1", "notes", None, "Doc", "beta text"))
+        .await
+        .unwrap();
+    let (new_id, v) = stored_vector(&kb, "d1");
+    assert_eq!(old_id, new_id, "the test relies on chunk id reuse");
+    let want = expected_vector(&embedder.inner, "Doc", "beta text");
+    assert_eq!(v.as_deref(), Some(want.as_slice()));
+
+    // v1's embedding finishes late and must not overwrite v2's vector.
+    embedder.gate.add_permits(1);
+    first.await.unwrap().unwrap();
+    let (_, v) = stored_vector(&kb, "d1");
+    assert_eq!(v.as_deref(), Some(want.as_slice()));
+    let cached: i64 = kb
+        .db()
+        .conn()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM kb_embeddings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(cached, 1, "the stale vector is not cached");
+}
+
+#[tokio::test]
+async fn backfill_racing_an_upsert_keeps_the_new_vector() {
+    let embedder = Arc::new(GatedEmbedder::new("alpha"));
+    let db = Db::open_in_memory().unwrap();
+    // Store v1 without vectors (keyword-only), then backfill with the gated embedder.
+    Kb::open(db.clone(), None)
+        .unwrap()
+        .upsert(doc("d1", "notes", None, "Doc", "alpha text"))
+        .await
+        .unwrap();
+    let kb = Kb::open(db, Some(embedder.clone())).unwrap();
+    let backfill = {
+        let kb = kb.clone();
+        tokio::spawn(async move { kb.backfill_embeddings().await })
+    };
+    embedder.entered.notified().await;
+
+    kb.upsert(doc("d1", "notes", None, "Doc", "beta text"))
+        .await
+        .unwrap();
+    embedder.gate.add_permits(1);
+    assert_eq!(
+        backfill.await.unwrap().unwrap(),
+        0,
+        "nothing stale is stored"
+    );
+
+    let (_, v) = stored_vector(&kb, "d1");
+    let want = expected_vector(&embedder.inner, "Doc", "beta text");
+    assert_eq!(v.as_deref(), Some(want.as_slice()));
+}
+
+#[tokio::test]
+async fn excluded_sources_cannot_crowd_out_vector_results() {
+    let (kb, embedder) = kb();
+    // 40 chat messages match the query best, more than the KNN candidate pool.
+    for i in 0..40 {
+        kb.upsert(doc(
+            &format!("chat:{i}"),
+            "chat",
+            None,
+            "Standup",
+            "shader cache rollout plan",
+        ))
+        .await
+        .unwrap();
+    }
+    kb.upsert(doc(
+        "email:1",
+        "email",
+        None,
+        "Re: rollout",
+        "shader cache rollout notes from finance",
+    ))
+    .await
+    .unwrap();
+    kb.upsert(doc(
+        "notion:1",
+        "notion",
+        Some("pix"),
+        "Rollout",
+        "shader cache rollout timeline and owners",
+    ))
+    .await
+    .unwrap();
+
+    let sources = vec!["email".to_string(), "notion".to_string()];
+    {
+        let query = crate::vector_bytes(&embedder.vector("shader cache rollout plan"));
+        let table = "kb_vec_1";
+        let conn = kb.db().conn().unwrap();
+        let ids = crate::vector_ranked(&conn, table, &query, None, &sources, 20).unwrap();
+        let docs: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                conn.query_row(
+                    "SELECT document_id FROM kb_chunks WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(docs.len(), 2, "{docs:?}");
+        assert!(docs.contains(&"email:1".to_string()) && docs.contains(&"notion:1".to_string()));
+
+        // Project and source filters together.
+        let ids = crate::vector_ranked(&conn, table, &query, Some("pix"), &sources, 20).unwrap();
+        assert_eq!(ids.len(), 1);
+    }
+
+    // Through the public search too.
+    let mut q = q("shader cache rollout plan");
+    q.sources = sources;
+    let hits = kb.search(&q).await.unwrap();
+    assert_eq!(hits.len(), 2);
+}

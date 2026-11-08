@@ -247,7 +247,9 @@ impl Kb {
                         .optional()
                         .map_err(store_err)?;
                     match cached {
-                        Some(bytes) => insert_vector(&tx, &tbl, p.chunk_id, &bytes)?,
+                        Some(bytes) => {
+                            insert_vector(&tx, &tbl, p.chunk_id, &p.hash, &bytes)?;
+                        }
                         None => missing.push(p),
                     }
                 }
@@ -273,24 +275,27 @@ impl Kb {
             .zip(vectors)
             .map(|((h, _), v)| (h, vector_bytes(&v)))
             .collect();
-        let n = pending.len();
         self.blocking(move |conn| {
             let tx = conn.transaction().map_err(store_err)?;
             for (hash, bytes) in &by_hash {
+                // Cache only text some chunk still has; the rest is stale.
                 tx.execute(
-                    "INSERT OR REPLACE INTO kb_embeddings (space, content_hash, vector) VALUES (?1, ?2, ?3)",
+                    "INSERT OR REPLACE INTO kb_embeddings (space, content_hash, vector)
+                     SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM kb_chunks WHERE content_hash = ?2)",
                     params![space_id, hash, bytes],
                 )
                 .map_err(store_err)?;
             }
+            let mut stored = 0;
             for p in &pending {
-                insert_vector(&tx, &table, p.chunk_id, &by_hash[&p.hash])?;
+                if insert_vector(&tx, &table, p.chunk_id, &p.hash, &by_hash[&p.hash])? {
+                    stored += 1;
+                }
             }
             tx.commit().map_err(store_err)?;
-            Ok(())
+            Ok(stored)
         })
-        .await?;
-        Ok(n)
+        .await
     }
 
     fn fts_query(text: &str) -> Option<String> {
@@ -346,19 +351,29 @@ fn ensure_space(conn: &Connection, space: &str, dims: usize) -> Result<String> {
     Ok(table)
 }
 
-fn insert_vector(conn: &Connection, table: &str, chunk_id: i64, bytes: &[u8]) -> Result<()> {
-    // The chunk may have been replaced while the embedder was running.
+/// Stores the vector for `chunk_id` if that chunk still holds the text the
+/// vector was computed from. Chunk ids are reused after a replacement, so a
+/// slow embedding of old text must not land on a new chunk; it is dropped.
+fn insert_vector(
+    conn: &Connection,
+    table: &str,
+    chunk_id: i64,
+    content_hash: &str,
+    bytes: &[u8],
+) -> Result<bool> {
     let meta: Option<(String, String)> = conn
         .query_row(
             "SELECT COALESCE(d.project, ''), d.source FROM kb_chunks c
-             JOIN kb_documents d ON d.id = c.document_id WHERE c.id = ?1",
-            [chunk_id],
+             JOIN kb_documents d ON d.id = c.document_id
+             WHERE c.id = ?1 AND c.content_hash = ?2",
+            params![chunk_id, content_hash],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(store_err)?;
     let Some((project, source)) = meta else {
-        return Ok(());
+        tracing::debug!(chunk_id, "kb: discarding stale embedding");
+        return Ok(false);
     };
     conn.execute(
         &format!("DELETE FROM {table} WHERE chunk_id = ?1"),
@@ -372,7 +387,53 @@ fn insert_vector(conn: &Connection, table: &str, chunk_id: i64, bytes: &[u8]) ->
         params![chunk_id, bytes, project, source],
     )
     .map_err(store_err)?;
-    Ok(())
+    Ok(true)
+}
+
+/// Nearest chunks to the query vector, best first, at most `candidates`.
+///
+/// Filters run inside the KNN (vec0 metadata columns), so they apply before
+/// the top-k cut: with several sources there is one KNN per source and the
+/// results are merged by distance.
+fn vector_ranked(
+    conn: &Connection,
+    table: &str,
+    query: &[u8],
+    project: Option<&str>,
+    sources: &[String],
+    candidates: usize,
+) -> Result<Vec<i64>> {
+    let per_source: Vec<Option<&str>> = if sources.is_empty() {
+        vec![None]
+    } else {
+        sources.iter().map(|s| Some(s.as_str())).collect()
+    };
+    let mut found: Vec<(f64, i64)> = Vec::new();
+    for source in per_source {
+        let mut sql = format!(
+            "SELECT v.distance, v.chunk_id FROM {table} v
+             WHERE v.embedding MATCH ? AND k = {candidates}"
+        );
+        let mut params: Vec<rusqlite::types::Value> = vec![query.to_vec().into()];
+        if let Some(p) = project {
+            sql.push_str(" AND v.project = ?");
+            params.push(p.to_string().into());
+        }
+        if let Some(s) = source {
+            sql.push_str(" AND v.source = ?");
+            params.push(s.to_string().into());
+        }
+        let mut stmt = conn.prepare(&sql).map_err(store_err)?;
+        let rows = stmt
+            .query_map(params_from_iter(params), |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(store_err)?
+            .collect::<rusqlite::Result<Vec<(f64, i64)>>>()
+            .map_err(store_err)?;
+        found.extend(rows.into_iter().filter(|(d, _)| *d <= MAX_VECTOR_DISTANCE));
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    found.truncate(candidates);
+    Ok(found.into_iter().map(|(_, id)| id).collect())
 }
 
 /// Removes a document's chunks from FTS, every vec0 table and the chunk table.
@@ -504,7 +565,9 @@ impl KnowledgeBase for Kb {
                             .optional()
                             .map_err(store_err)?;
                         match cached {
-                            Some(bytes) => insert_vector(&tx, table, chunk_id, &bytes)?,
+                            Some(bytes) => {
+                                insert_vector(&tx, table, chunk_id, &content_hash, &bytes)?;
+                            }
                             None => pending.push(PendingEmbedding {
                                 chunk_id,
                                 hash: content_hash,
@@ -605,29 +668,8 @@ impl KnowledgeBase for Kb {
             }
 
             if let Some((table, bytes)) = &query_vec {
-                // Push single-value filters into the KNN; check the rest after the join.
-                let mut knn_filter = String::new();
-                let mut knn_params: Vec<rusqlite::types::Value> = vec![bytes.clone().into()];
-                if let Some(p) = &project {
-                    knn_filter.push_str(" AND v.project = ?");
-                    knn_params.push(p.clone().into());
-                }
-                if sources.len() == 1 {
-                    knn_filter.push_str(" AND v.source = ?");
-                    knn_params.push(sources[0].clone().into());
-                }
-                let sql = format!(
-                    "SELECT v.chunk_id FROM {table} v
-                     WHERE v.embedding MATCH ? AND k = {candidates}{knn_filter}
-                       AND v.distance <= {MAX_VECTOR_DISTANCE}
-                     ORDER BY v.distance"
-                );
-                let mut stmt = conn.prepare(&sql).map_err(store_err)?;
-                let ids: Vec<i64> = stmt
-                    .query_map(params_from_iter(knn_params), |r| r.get(0))
-                    .map_err(store_err)?
-                    .collect::<rusqlite::Result<_>>()
-                    .map_err(store_err)?;
+                let ids =
+                    vector_ranked(conn, table, bytes, project.as_deref(), &sources, candidates)?;
                 let mut check = conn
                     .prepare(&format!(
                         "SELECT 1 FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
