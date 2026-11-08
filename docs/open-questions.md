@@ -39,6 +39,15 @@ Answers go inline. Decisions that come out of them become ADRs.
 13. Do you need phone access beyond the PWA over Tailscale (e.g. Android
     share-sheet → "add as task")?
 
+10a. Hermes already runs a Notion Tasks webhook relay and a Toggl → Notion
+     sync. Should lifehub take these over, or leave them in Hermes and
+     consume their output?
+10b. Hermes sends everything to OpenAI (`redact_pii: false`). If Hermes
+     gets lifehub's MCP, everything it reads goes to the cloud. Should
+     Hermes's token exclude work data?
+10c. The VPS has 2 vCPU and 3.6 GiB RAM, shared with Hermes. Are you OK
+     upgrading it if the hub and the knowledge index need more?
+
 ## Project
 14. First vertical slice: meetings → Notion + tasks, the Today dashboard, or
     capture anywhere?

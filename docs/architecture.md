@@ -106,8 +106,11 @@ with config/UI later.
 - Jobs use structured output (JSON schema), prompt templates versioned in
   the repo, and a small eval set (real past examples) to catch regressions
   when prompts or models change.
-- Embeddings for the knowledge index should run on the VPS CPU (small
-  embedding model), so search works when the Mac is asleep.
+- Embeddings for the knowledge index should work when the Mac is asleep.
+  The VPS has only 2 vCPU and about 3.6 GiB RAM, already shared with Hermes,
+  so either use a tiny CPU embedding model there, embed on the Mac and store
+  the vectors on the VPS, or upgrade the VPS. The hub itself (Node + SQLite)
+  should stay under about 200 MB RSS.
 
 ### Context and knowledge
 - **Project registry** (`config/projects.yaml`): every project with aliases,

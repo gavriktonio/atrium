@@ -44,6 +44,26 @@ Hermes, sqlite-vec.
   graph), Khoj. Start with FTS5 + sqlite-vec inside the hub, and revisit if
   graph-style queries prove necessary.
 
+## Existing Hermes deployment (from the Hermes Setup repo + live VPS, 2026-11-08)
+- `second-brain` is a private distribution of Nous `hermes-agent`. Gateways
+  run under systemd and tools in Docker sandboxes. A second instance,
+  `Izabella`, runs alongside it with separate homes. Caddy serves dashboards
+  restricted to the tailnet.
+- **VPS resources are tight**: Ubuntu 24.04, 2 vCPU, about 3.6 GiB RAM,
+  28 GB disk free, with two gateways and three dashboards already running.
+- Model: `openai-codex` / `gpt-6-sol` via ChatGPT OAuth, with no fallback
+  configured and `privacy.redact_pii: false`. Anything Hermes reads goes to
+  the cloud.
+- Already running: a Notion Tasks v2 → Hermes webhook relay (verifies Notion
+  signatures), Google Workspace tooling (Gmail/Calendar/Drive/Tasks), and a
+  half-hourly Toggl → Notion sync cron.
+- Discord: a single-user `DISCORD_ALLOWED_USERS` allowlist, but
+  `require_mention: false`, no channel restriction and not DM-only. Replies
+  in a shared channel are visible to everyone there.
+- Interfaces: a bearer-token self-invoke API (`POST /v1/runs`, loopback
+  :8765) whose token grants broad agent power. Hermes can consume MCP
+  servers (none configured yet).
+
 ## Sources
 - https://developers.notion.com/docs/upgrade-guide-2025-09-03
 - https://www.morgen.so/guides/using-morgen-with-notion-after-database-changes
