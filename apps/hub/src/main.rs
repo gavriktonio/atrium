@@ -3,6 +3,7 @@
 mod api;
 mod backup;
 mod checks;
+mod knowledge;
 mod notion;
 mod registry;
 mod suggestions;
@@ -73,6 +74,9 @@ enum Command {
     /// Sync and read the local task cache.
     #[command(subcommand)]
     Tasks(tasks::TasksCommand),
+    /// Knowledge base: ingest Notion project pages, search, stats.
+    #[command(subcommand)]
+    Kb(knowledge::KbCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -108,6 +112,8 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(suggestions::MIGRATIONS)?;
     db.migrate(tokens::MIGRATIONS)?;
     db.migrate(tasks::MIGRATIONS)?;
+    db.migrate(lifehub_kb::MIGRATIONS)?;
+    db.migrate(knowledge::MIGRATIONS)?;
     Ok(())
 }
 
@@ -178,12 +184,20 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         .ai
         .as_ref()
         .map(|c| Arc::new(lifehub_ai::Router::from_config(c)));
+    let knowledge = match knowledge::Knowledge::open(db.clone(), config) {
+        Ok(k) => Some(Arc::new(k)),
+        Err(e) => {
+            tracing::warn!(error = %e, "knowledge base unavailable");
+            None
+        }
+    };
 
     let api = Arc::new(api::Api {
         hub: hub.clone(),
         suggestions: suggestions::Store::new(db.clone()),
         registry: registry.clone(),
         ai,
+        knowledge: knowledge.clone(),
         token,
         tokens,
         me: config.hub.me.clone(),
@@ -194,6 +208,10 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
     });
     let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone()));
 
+    let mut jobs = Vec::new();
+    if let Some(k) = knowledge {
+        jobs.push(k.spawn(hub.clone(), registry.clone()));
+    }
     let accounts = accounts(config);
     let refresher = {
         let (hub, db) = (hub.clone(), db.clone());
@@ -212,7 +230,8 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
             hub.flush_all(false).await;
         }
     });
-    Ok((api, vec![refresher, flusher, syncer]))
+    jobs.extend([refresher, flusher, syncer]);
+    Ok((api, jobs))
 }
 
 fn db_path(config: &Config) -> PathBuf {
@@ -399,6 +418,15 @@ async fn main() -> anyhow::Result<ExitCode> {
             let db = Db::open(&db_path(&config))?;
             migrate(&db)?;
             tasks::run(cmd, config, &args.config, db).await?;
+        }
+        Some(Command::Kb(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            knowledge::Knowledge::open(db, &config)?
+                .run(cmd, &config, &args.config)
+                .await?;
         }
     }
     Ok(ExitCode::SUCCESS)

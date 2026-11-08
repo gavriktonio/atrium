@@ -52,6 +52,12 @@ pub struct Api {
     pub suggestions: suggestions::Store,
     pub registry: Arc<RwLock<Registry>>,
     pub ai: Option<Arc<lifehub_ai::Router>>,
+    /// Search over the knowledge base (Notion project pages, ...).
+    #[expect(
+        dead_code,
+        reason = "read by the search routes and MCP tool, not wired yet"
+    )]
+    pub knowledge: Option<Arc<crate::knowledge::Knowledge>>,
     /// The legacy token from `hub.api_token_env`, if set.
     pub token: Option<String>,
     pub tokens: tokens::Store,
@@ -725,7 +731,8 @@ mod tests {
         .unwrap();
         let db = Db::open_in_memory().unwrap();
         crate::migrate(&db).unwrap();
-        let hub = Arc::new(notion::Hub::with_connector(config, connector, db.clone()).unwrap());
+        let hub =
+            Arc::new(notion::Hub::with_connector(config.clone(), connector, db.clone()).unwrap());
 
         let reg = Registry {
             projects: vec![Project {
@@ -776,6 +783,7 @@ mod tests {
         hub.connector().set_directory(reg.directory());
 
         let ai = with_ai.then(|| Arc::new(MockProvider::fixed("ollama", guess_answer()).local()));
+        let knowledge = Arc::new(crate::knowledge::Knowledge::open(db.clone(), &config).unwrap());
         let api = Arc::new(Api {
             hub,
             suggestions: suggestions::Store::new(db.clone()),
@@ -785,6 +793,7 @@ mod tests {
                     m as Arc<dyn lifehub_ai::LlmProvider>,
                 ]))
             }),
+            knowledge: Some(knowledge),
             token: Some(TOKEN.into()),
             tokens: tokens::Store::new(db.clone()),
             me: Some("anton".into()),
@@ -1026,6 +1035,7 @@ mod tests {
             suggestions: s.api.suggestions.clone(),
             registry: s.api.registry.clone(),
             ai: None,
+            knowledge: None,
             token: None,
             tokens: s.api.tokens.clone(),
             me: None,

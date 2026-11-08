@@ -2752,6 +2752,7 @@ dependencies = [
  "http-body-util",
  "lifehub-ai",
  "lifehub-core",
+ "lifehub-kb",
  "lifehub-notion",
  "lifehub-store",
  "rusqlite",
