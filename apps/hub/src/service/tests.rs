@@ -858,6 +858,121 @@ async fn agent_suggestions_wait_for_review_and_are_idempotent() {
 }
 
 #[tokio::test]
+async fn suggestions_are_only_reviewable_by_tokens_that_may_read_their_account() {
+    let s = setup().await;
+    let work_events = s.token("work-events", &["events", "tasks:read:work"]);
+    let res = open_events(&s, &work_events).await;
+    let mut ids = Vec::new();
+    for req in [
+        json!({ "title": "Personal", "project": "home", "body": "gutter" }),
+        // No writable database: the account comes from the project.
+        json!({ "title": "Work", "project": "harbor", "body": "berth contract" }),
+        // Neither: could be about any account.
+        json!({ "title": "Unplaced", "body": "something" }),
+    ] {
+        let (status, body) = s.call("POST", "/v1/suggestions", TOKEN, Some(req)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        ids.push(body["id"].as_str().unwrap().to_owned());
+    }
+    let (personal, work, unplaced) = (&ids[0], &ids[1], &ids[2]);
+    // The project's account is on the work suggestion's event.
+    let got = sse_events(res.into_body(), 1).await;
+    assert_eq!(got[0].0, "suggestion.created");
+    assert_eq!(got[0].1["id"], work.as_str());
+    assert_eq!(got[0].1["account"], "work");
+
+    let reviewer = s.token(
+        "reviewer",
+        &[
+            "suggestions:review",
+            "tasks:read:personal",
+            "tasks:write:personal",
+            "events",
+        ],
+    );
+    let (status, list) = s.call("GET", "/v1/suggestions", &reviewer, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let listed: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, [personal.as_str()]);
+    // `limit` counts visible suggestions only.
+    let (_, list) = s
+        .call("GET", "/v1/suggestions?limit=1", &reviewer, None)
+        .await;
+    assert_eq!(list[0]["id"], personal.as_str());
+
+    for id in [work, unplaced] {
+        let (status, body) = s
+            .call("GET", &format!("/v1/suggestions/{id}"), &reviewer, None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.to_string().contains("no suggestion"), "{body}");
+        let (status, _) = s
+            .call(
+                "POST",
+                &format!("/v1/suggestions/{id}/dismiss"),
+                &reviewer,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let accept = json!({ "draft": {
+            "title": "Moved to personal",
+            "target": s.personal,
+        }});
+        let (status, _) = s
+            .call(
+                "POST",
+                &format!("/v1/suggestions/{id}/accept"),
+                &reviewer,
+                Some(accept),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    assert!(s.api.hub.outbox().counts().unwrap().is_empty());
+    let (status, body) = s
+        .call(
+            "GET",
+            &format!("/v1/suggestions/{personal}"),
+            &reviewer,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["action"]["body"], "gutter");
+
+    // Reading every account shows all three, still pending.
+    let all = s.token("all", &["suggestions:review", "tasks:read"]);
+    let (_, list) = s.call("GET", "/v1/suggestions", &all, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    for id in [work, unplaced] {
+        let (status, body) = s
+            .call("GET", &format!("/v1/suggestions/{id}"), &all, None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "pending");
+    }
+
+    // Suggestion events follow the same rule.
+    let res = open_events(&s, &reviewer).await;
+    for account in [None, Some("work"), Some("personal")] {
+        s.api.events.emit(HubEvent::SuggestionUpdated {
+            id: uuid::Uuid::new_v4(),
+            status: lifehub_core::suggestion::SuggestionStatus::Dismissed,
+            account: account.map(Into::into),
+        });
+    }
+    let got = sse_events(res.into_body(), 1).await;
+    assert_eq!(got[0].0, "suggestion.updated");
+    assert_eq!(got[0].1["account"], "personal");
+}
+
+#[tokio::test]
 async fn mcp_tools_run_as_the_calling_token() {
     let s = setup().await;
     let agent = s.token(

@@ -136,12 +136,51 @@ fn me(api: &Api, reg: &Registry) -> Option<PersonId> {
     api.me.as_deref().and_then(|m| reg.resolve_me(m))
 }
 
+/// Whether the caller may read every configured account (`*`, or an
+/// account-wide `tasks:read`).
+fn reads_every_account(api: &Api, p: &Principal) -> bool {
+    api.hub
+        .accounts()
+        .iter()
+        .all(|a| p.allows(&Scope::TasksRead(Some(a.id.clone()))))
+}
+
+/// The account a suggestion belongs to: its draft's database's, or else
+/// its project's (through the registry). None when neither resolves.
+pub fn suggestion_account(reg: &Registry, s: &Suggestion) -> Option<String> {
+    let Action::CreateTask(d) = &s.action;
+    d.target
+        .as_ref()
+        .map(|t| t.account.clone())
+        .or_else(|| d.project.as_deref().and_then(|p| reg.project_account(p)))
+}
+
+/// Whether the caller may see a suggestion of `account` (from
+/// [`suggestion_account`]) and its events. Reviewing needs
+/// `suggestions:review` on top; this is the account half, the same rule as
+/// for tasks: read access to the suggestion's account. A suggestion whose
+/// account cannot be resolved (no database and no known project, e.g. a
+/// capture the model could not place) may be about any account, so only a
+/// caller that can read every configured account sees it.
+pub fn may_see_suggestion(api: &Api, p: &Principal, account: Option<&str>) -> bool {
+    match account {
+        Some(a) => p.allows(&Scope::TasksRead(Some(a.to_owned()))),
+        None => reads_every_account(api, p),
+    }
+}
+
 /// Whether the caller may see `event`: events of an account need read
-/// access to it.
-pub fn visible(p: &Principal, event: &HubEvent) -> bool {
-    event
-        .account()
-        .is_none_or(|a| p.allows(&Scope::TasksRead(Some(a.to_owned()))))
+/// access to it, and suggestion events follow [`may_see_suggestion`].
+pub fn visible(api: &Api, p: &Principal, event: &HubEvent) -> bool {
+    match event {
+        HubEvent::SuggestionCreated { account, .. }
+        | HubEvent::SuggestionUpdated { account, .. } => {
+            may_see_suggestion(api, p, account.as_deref())
+        }
+        _ => event
+            .account()
+            .is_none_or(|a| p.allows(&Scope::TasksRead(Some(a.to_owned())))),
+    }
 }
 
 /// Open tasks due today (in `hub.timezone`) or earlier that are the user's.
@@ -602,7 +641,6 @@ pub fn create_suggestion(
         }
         Some(k) => Some(format!("agent:{}:{k}", p.name)),
     };
-    let account = draft.target.as_ref().map(|t| t.account.clone());
     let suggestion = Suggestion {
         id: Uuid::new_v4(),
         action: Action::CreateTask(draft),
@@ -619,7 +657,7 @@ pub fn create_suggestion(
     if row.suggestion.id == suggestion.id {
         api.events.emit(HubEvent::SuggestionCreated {
             id: suggestion.id,
-            account,
+            account: suggestion_account(&reg, &suggestion),
         });
     }
     Ok(row.suggestion)

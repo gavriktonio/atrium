@@ -173,25 +173,29 @@ impl Store {
         raw.map(|(status, raw)| decode(&status, raw)).transpose()
     }
 
-    /// Newest first.
-    pub fn list(&self, status: SuggestionStatus, limit: usize) -> anyhow::Result<Vec<Suggestion>> {
+    /// Newest first: the first `limit` suggestions with `status` that `keep`
+    /// accepts (e.g. those the caller may see).
+    pub fn list(
+        &self,
+        status: SuggestionStatus,
+        limit: usize,
+        keep: impl Fn(&Suggestion) -> bool,
+    ) -> anyhow::Result<Vec<Suggestion>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT body FROM suggestions WHERE status = ?1 ORDER BY created_at DESC LIMIT ?2",
-        )?;
-        let bodies = stmt
-            .query_map(params![status_str(status), limit as i64], |r| {
-                r.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        bodies
-            .iter()
-            .map(|b| {
-                let mut s: Suggestion = serde_json::from_str(b)?;
-                s.status = status;
-                Ok(s)
-            })
-            .collect()
+        let mut stmt = conn
+            .prepare("SELECT body FROM suggestions WHERE status = ?1 ORDER BY created_at DESC")?;
+        let mut rows = stmt.query([status_str(status)])?;
+        let mut out = Vec::new();
+        while out.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let mut s: Suggestion = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            s.status = status;
+            if keep(&s) {
+                out.push(s);
+            }
+        }
+        Ok(out)
     }
 
     /// Marks a pending suggestion accepted by `by` with the submitted draft
@@ -334,7 +338,12 @@ mod tests {
             .insert(&suggestion(), Some(cid), &GuessMeta::default())
             .unwrap();
         assert_eq!(a.suggestion.id, b.suggestion.id);
-        assert_eq!(st.list(SuggestionStatus::Pending, 10).unwrap().len(), 1);
+        assert_eq!(
+            st.list(SuggestionStatus::Pending, 10, |_| true)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

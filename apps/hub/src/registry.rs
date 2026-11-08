@@ -109,6 +109,23 @@ impl Registry {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    /// The account a project lives in: its page's, else its task
+    /// databases' (writable or read-only).
+    pub fn project_account(&self, id: &str) -> Option<String> {
+        let p = self.project(id)?;
+        p.page
+            .as_ref()
+            .map(|s| &s.container)
+            .or_else(|| p.task_containers.first())
+            .or_else(|| {
+                self.read_only
+                    .iter()
+                    .find(|t| t.project_id.as_deref() == Some(id))
+                    .map(|t| &t.container)
+            })
+            .map(|c| c.account.clone())
+    }
+
     pub fn person(&self, id: &str) -> Option<&Person> {
         self.people.iter().find(|p| p.id == id)
     }

@@ -233,6 +233,21 @@ impl Api {
             .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, format!("no suggestion {id}")))
     }
 
+    /// The suggestion, if the caller may see it ([`service::may_see_suggestion`]);
+    /// 404 otherwise, as if it did not exist.
+    fn visible_row(&self, caller: &Principal, id: Uuid) -> Result<suggestions::Row, ApiErr> {
+        let row = self.row(id)?;
+        let account = service::suggestion_account(&self.registry(), &row.suggestion);
+        if service::may_see_suggestion(self, caller, account.as_deref()) {
+            Ok(row)
+        } else {
+            Err(ApiErr::new(
+                StatusCode::NOT_FOUND,
+                format!("no suggestion {id}"),
+            ))
+        }
+    }
+
     /// Where the write for an outbox entry stands now.
     fn outbox_status(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
         let entry = self.hub.outbox().get(outbox_id)?;
@@ -413,7 +428,7 @@ async fn capture(
     if row.suggestion.id == suggestion.id {
         api.events.emit(HubEvent::SuggestionCreated {
             id: suggestion.id,
-            account: draft_account(&row.suggestion),
+            account: service::suggestion_account(&api.registry(), &row.suggestion),
         });
     }
     Ok(Json(CaptureResponse {
@@ -468,7 +483,12 @@ async fn list_suggestions(
             .ok_or_else(|| ApiErr::new(StatusCode::BAD_REQUEST, format!("bad status {s:?}")))?,
     };
     let limit = q.limit.unwrap_or(50).min(500);
-    Ok(Json(api.suggestions.list(status, limit)?))
+    let reg = api.registry();
+    let visible = |s: &Suggestion| {
+        let account = service::suggestion_account(&reg, s);
+        service::may_see_suggestion(&api, &caller, account.as_deref())
+    };
+    Ok(Json(api.suggestions.list(status, limit, visible)?))
 }
 
 async fn get_suggestion(
@@ -477,13 +497,7 @@ async fn get_suggestion(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Suggestion> {
     caller.require(&Scope::SuggestionsReview)?;
-    Ok(Json(api.row(id)?.suggestion))
-}
-
-/// The account of a suggestion's draft database, for its events.
-fn draft_account(s: &Suggestion) -> Option<String> {
-    let Action::CreateTask(d) = &s.action;
-    d.target.as_ref().map(|t| t.account.clone())
+    Ok(Json(api.visible_row(&caller, id)?.suggestion))
 }
 
 /// Checks a submitted draft against the registry ([`service::check_draft`];
@@ -527,7 +541,7 @@ async fn accept(
     if let Some(target) = &req.draft.target {
         caller.require(&Scope::TasksWrite(Some(target.account.clone())))?;
     }
-    let row = api.row(id)?;
+    let row = api.visible_row(&caller, id)?;
     match row.suggestion.status {
         SuggestionStatus::Dismissed => {
             return Err(ApiErr::new(
@@ -598,6 +612,8 @@ async fn dismiss(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Suggestion> {
     caller.require(&Scope::SuggestionsReview)?;
+    // Checked first, so a caller cannot dismiss what it may not see.
+    api.visible_row(&caller, id)?;
     if !api.suggestions.dismiss(id, &caller.name)? {
         let row = api.row(id)?;
         if row.suggestion.status == SuggestionStatus::Accepted {
@@ -612,7 +628,7 @@ async fn dismiss(
     api.events.emit(HubEvent::SuggestionUpdated {
         id,
         status: SuggestionStatus::Dismissed,
-        account: draft_account(&suggestion),
+        account: service::suggestion_account(&api.registry(), &suggestion),
     });
     Ok(Json(suggestion))
 }
@@ -703,16 +719,16 @@ async fn events(
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiErr> {
     caller.require(&Scope::Events)?;
     let stream = futures_util::stream::unfold(
-        (api.events.subscribe(), caller),
-        |(mut sub, caller)| async move {
+        (api.events.subscribe(), api, caller),
+        |(mut sub, api, caller)| async move {
             loop {
                 let event = sub.next().await?;
-                if service::visible(&caller, &event) {
+                if service::visible(&api, &caller, &event) {
                     let sse = Event::default()
                         .event(event.name())
                         .json_data(&event)
                         .unwrap_or_default();
-                    return Some((Ok(sse), (sub, caller)));
+                    return Some((Ok(sse), (sub, api, caller)));
                 }
             }
         },
@@ -1117,7 +1133,9 @@ mod tests {
             );
         }
 
-        let review = s.token("review", &["suggestions:review"]);
+        // The capture has no database: only a token that can read every
+        // account may review it.
+        let review = s.token("review", &["suggestions:review", "tasks:read"]);
         let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&review), None).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, body) = call(
@@ -1183,7 +1201,10 @@ mod tests {
         assert_eq!(s.pages_created().await, 0);
         assert!(s.api.hub.outbox().counts().unwrap().is_empty());
 
-        let hermes = s.token("hermes", &["suggestions:review", "tasks:write:work"]);
+        let hermes = s.token(
+            "hermes",
+            &["suggestions:review", "tasks:read", "tasks:write:work"],
+        );
         let (status, body) = call(s.app(), "POST", &uri, Some(&hermes), Some(accept)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["status"], "sent");
