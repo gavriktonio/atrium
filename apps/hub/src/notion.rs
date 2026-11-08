@@ -432,6 +432,18 @@ impl Hub {
                 return Ok(());
             }
         };
+        // The target must be in the same (writable) account the entry was
+        // queued under; never trust the payload alone.
+        let target = match &write {
+            Write::Create { draft } => draft.target.as_ref(),
+            Write::Update { task, .. } => Some(&task.container),
+        };
+        let target_ok = target.is_some_and(|t| t.connector == "notion" && t.account == account);
+        if !target_ok {
+            let msg = format!("write target {target:?} is not in notion account {account:?}");
+            self.outbox.fail(claim, &msg, Retry::Never)?;
+            bail!(msg);
+        }
         let result = match &write {
             Write::Create { draft } => {
                 self.connector
@@ -578,6 +590,35 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("read-only"), "{err}");
         assert!(hub.outbox.counts().unwrap().is_empty(), "nothing queued");
+    }
+
+    #[tokio::test]
+    async fn a_payload_targeting_another_account_is_never_sent() {
+        let db = Db::open_in_memory().unwrap();
+        let hub = Hub::open(config(true), Path::new("config/example.yaml"), db).unwrap();
+        // Queued under the writable account, but aimed at the read-only one.
+        let payload = serde_json::to_value(Write::Create {
+            draft: TaskDraft {
+                title: "x".into(),
+                target: Some(
+                    hub.connector
+                        .container("work", "00000000000000000000000000000000"),
+                ),
+                ..TaskDraft::default()
+            },
+        })
+        .unwrap();
+        hub.outbox
+            .enqueue(&NewEntry {
+                idempotency_key: "k3",
+                connector: "notion:personal",
+                action: "task.create",
+                payload: &payload,
+            })
+            .unwrap();
+        let err = hub.flush("personal").await.unwrap_err();
+        assert!(err.to_string().contains("not in notion account"), "{err}");
+        assert_eq!(hub.outbox.counts().unwrap(), vec![(Status::Failed, 1)]);
     }
 
     #[tokio::test]
