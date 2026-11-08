@@ -83,12 +83,18 @@ impl Store {
 
     /// The suggestion already made for a client's capture id, if any.
     pub fn by_client_id(&self, client_id: Uuid) -> anyhow::Result<Option<Row>> {
+        self.by_key(&client_id.to_string())
+    }
+
+    /// The suggestion stored under a client key: a capture id, or an
+    /// agent's `agent:<principal>:<key>`.
+    fn by_key(&self, key: &str) -> anyhow::Result<Option<Row>> {
         let id: Option<String> = self
             .db
             .conn()?
             .query_row(
                 "SELECT id FROM suggestions WHERE client_id = ?1",
-                [client_id.to_string()],
+                [key],
                 |r| r.get(0),
             )
             .optional()?;
@@ -106,8 +112,21 @@ impl Store {
         client_id: Option<Uuid>,
         guess: &GuessMeta,
     ) -> anyhow::Result<Row> {
+        self.insert_keyed(s, client_id.map(|c| c.to_string()).as_deref(), guess)
+    }
+
+    /// Like [`Self::insert`], with any string key (agents' idempotency
+    /// keys, namespaced by the caller so they never match a capture id).
+    /// When the key already had a suggestion, that one is returned (with
+    /// another id than `s`).
+    pub fn insert_keyed(
+        &self,
+        s: &Suggestion,
+        client_id: Option<&str>,
+        guess: &GuessMeta,
+    ) -> anyhow::Result<Row> {
         if let Some(cid) = client_id
-            && let Some(row) = self.by_client_id(cid)?
+            && let Some(row) = self.by_key(cid)?
         {
             return Ok(row);
         }
@@ -118,7 +137,7 @@ impl Store {
              ON CONFLICT (client_id) DO NOTHING",
             params![
                 s.id.to_string(),
-                client_id.map(|c| c.to_string()),
+                client_id,
                 status_str(s.status),
                 serde_json::to_string(s)?,
                 serde_json::to_string(guess)?,
@@ -131,7 +150,7 @@ impl Store {
         {
             // A concurrent request for the same capture won.
             return self
-                .by_client_id(cid)?
+                .by_key(cid)?
                 .ok_or_else(|| anyhow::anyhow!("suggestion for client id {cid} vanished"));
         }
         Ok(Row {
@@ -236,19 +255,28 @@ impl Store {
 
     /// The task URL recorded in the audit log when an outbox entry was sent.
     pub fn sent_url(&self, outbox_id: i64) -> anyhow::Result<Option<String>> {
-        let detail: Option<Option<String>> = self
+        Ok(self.sent(outbox_id)?.and_then(|(_, url)| url))
+    }
+
+    /// The external id and URL of the task an outbox entry wrote, from the
+    /// audit log.
+    pub fn sent(&self, outbox_id: i64) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
+        let row: Option<(Option<String>, Option<String>)> = self
             .db
             .conn()?
             .query_row(
-                "SELECT detail FROM audit_log WHERE outbox_id = ?1 ORDER BY id DESC LIMIT 1",
+                "SELECT target, detail FROM audit_log WHERE outbox_id = ?1
+                 ORDER BY id DESC LIMIT 1",
                 [outbox_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(detail
-            .flatten()
-            .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
-            .and_then(|d| d["url"].as_str().map(str::to_owned)))
+        Ok(row.map(|(target, detail)| {
+            let url = detail
+                .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+                .and_then(|d| d["url"].as_str().map(str::to_owned));
+            (target, url)
+        }))
     }
 }
 

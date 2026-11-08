@@ -12,16 +12,42 @@
 //! | `POST /v1/suggestions/{id}/accept` | [`AcceptRequest`] | [`AcceptResponse`] |
 //! | `POST /v1/suggestions/{id}/dismiss` | | [`Suggestion`] |
 //! | `POST /v1/debug/llm-input` | [`LlmInputRequest`] | [`LlmInput`] |
+//! | `GET /v1/today` | | [`TodayResponse`] |
+//! | `GET /v1/tasks?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&limit=` | | [`TaskList`] |
+//! | `GET /v1/tasks/{ref}` | | [`TaskItem`] |
+//! | `POST /v1/tasks` | [`CreateTaskRequest`] | [`WriteResult`] |
+//! | `PATCH /v1/tasks/{ref}` | [`UpdateTaskRequest`] | [`WriteResult`] |
+//! | `GET /v1/projects` | | [`ProjectsResponse`] |
+//! | `POST /v1/suggestions` | [`CreateSuggestionRequest`] | [`Suggestion`] |
+//! | `GET /v1/search?q=&project=&limit=` | | [`SearchResponse`] |
+//! | `GET /v1/sync-status` | | sync state per task database (diagnostics) |
+//! | `GET /v1/events` | | Server-Sent Events, one [`HubEvent`] per message |
+//! | `POST /mcp` | MCP (Streamable HTTP, stateless) | |
 //!
-//! Errors come back as a non-2xx status with an [`ApiError`] body.
+//! Scopes: `capture` for form options, captures and the debug input;
+//! `suggestions:review` for listing, accepting and dismissing suggestions;
+//! `tasks:read[:<account>]` for today, tasks, projects and sync status
+//! (results only cover readable accounts); `tasks:write:<account>` for task
+//! writes; `suggestions:write` for `POST /v1/suggestions`; `search` for
+//! search; `events` for the event stream.
+//!
+//! Tasks are named by a ref string, `<connector>:<account>:<database>:<id>`
+//! (see [`task_ref`]), and task databases by `<connector>:<account>:<database>`
+//! (see [`database_ref`]). Pass them back unchanged.
+//!
+//! Errors come back as a non-2xx status with an [`ApiError`] body: 400 bad
+//! input, 401 bad token, 403 missing scope, 404 unknown, 409 a read-only
+//! account or a database the hub cannot write to.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::capture::CapturePayload;
-use crate::model::{ContainerRef, PersonId, ProjectId, TaskDraft};
-use crate::suggestion::Suggestion;
+use crate::model::{
+    AccountId, ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
+};
+use crate::suggestion::{Suggestion, SuggestionStatus};
 
 /// What the capture form can offer: only targets the hub can write to
 /// (a mapped data source in a writable account).
@@ -129,4 +155,366 @@ pub struct AcceptResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiError {
     pub error: String,
+}
+
+// ---- Tasks, projects, suggestions and search (M4) ----
+
+/// A ref part: non-empty, no `:`, `/`, whitespace or control characters.
+fn ref_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s
+            .chars()
+            .any(|c| c == ':' || c == '/' || c.is_whitespace() || c.is_control())
+}
+
+/// A task's ref: `<connector>:<account>:<database>:<id>`, e.g.
+/// `notion:personal:d5000000-...:c0000000-...`.
+pub fn task_ref(s: &SourceRef) -> String {
+    format!("{}:{}", database_ref(&s.container), s.external_id)
+}
+
+/// Parses a [`task_ref`]. None if it is not one.
+pub fn parse_task_ref(r: &str) -> Option<SourceRef> {
+    let (db, id) = r.trim().rsplit_once(':')?;
+    let container = parse_database_ref(db)?;
+    ref_part(id).then(|| SourceRef {
+        container,
+        external_id: id.to_owned(),
+    })
+}
+
+/// A task database's ref: `<connector>:<account>:<database>`.
+pub fn database_ref(c: &ContainerRef) -> String {
+    format!("{}:{}:{}", c.connector, c.account, c.container_id)
+}
+
+/// Parses a [`database_ref`]. None if it is not one.
+pub fn parse_database_ref(r: &str) -> Option<ContainerRef> {
+    let mut parts = r.trim().split(':');
+    let (connector, account, id) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || ![connector, account, id].into_iter().all(ref_part) {
+        return None;
+    }
+    Some(ContainerRef {
+        connector: connector.to_owned(),
+        account: account.to_owned(),
+        container_id: id.to_owned(),
+    })
+}
+
+/// A task as the task routes and MCP tools return it: the fields that
+/// matter, without the source's passthrough properties.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskItem {
+    /// See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.
+    #[serde(rename = "ref")]
+    pub task_ref: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<Priority>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<NaiveDate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignees: Vec<PersonId>,
+    pub account: AccountId,
+    /// Whether the hub may write to the task's account.
+    pub writable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl TaskItem {
+    pub fn new(t: &Task, writable: bool) -> Self {
+        Self {
+            task_ref: task_ref(&t.source),
+            title: t.title.clone(),
+            status: t.status.clone(),
+            priority: t.priority,
+            due: t.due,
+            project: t.project.clone(),
+            assignees: t.assignees.clone(),
+            account: t.source.container.account.clone(),
+            writable,
+            url: t.url.clone(),
+            updated_at: t.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TodayResponse {
+    /// Today in the hub's time zone.
+    pub date: NaiveDate,
+    /// IANA name, e.g. `Europe/Berlin`.
+    pub timezone: String,
+    /// The user's person id; None when `hub.me` is not set or not found,
+    /// and then the tasks are everyone's.
+    pub me: Option<PersonId>,
+    /// Open tasks due today or earlier, overdue first.
+    pub tasks: Vec<TaskItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Filters for `GET /v1/tasks`. Every field narrows the result; dates are
+/// inclusive.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskListQuery {
+    pub account: Option<AccountId>,
+    pub project: Option<ProjectId>,
+    /// A person id, or `me`.
+    pub assignee: Option<String>,
+    pub due_on_or_before: Option<NaiveDate>,
+    pub due_on_or_after: Option<NaiveDate>,
+    /// Done and cancelled tasks are left out unless set.
+    pub include_done: bool,
+    /// Case-insensitive part of the title.
+    pub text: Option<String>,
+    /// Default 50, at most 200.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskList {
+    /// By due date (undated last), then most recently edited.
+    pub tasks: Vec<TaskItem>,
+    /// More tasks matched than `limit`.
+    pub truncated: bool,
+}
+
+/// A task database in [`ProjectsResponse`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseInfo {
+    /// See [`database_ref`]. Pass it as `database` when creating a task.
+    #[serde(rename = "ref")]
+    pub db_ref: String,
+    pub name: String,
+    pub account: AccountId,
+    pub project: Option<ProjectId>,
+    /// Whether tasks can be created here (mapped, in a writable account).
+    pub writable: bool,
+    /// Who can be assigned a task here (writable databases only).
+    #[serde(default)]
+    pub people: Vec<PersonId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub id: ProjectId,
+    pub name: String,
+    pub account: Option<AccountId>,
+    /// Refs of the project's task databases, the default first.
+    pub databases: Vec<String>,
+    /// Who can be assigned a task in every writable database of the project.
+    #[serde(default)]
+    pub people: Vec<PersonId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectsResponse {
+    pub projects: Vec<ProjectInfo>,
+    /// Every task database the caller may read, including ones outside a
+    /// project.
+    pub databases: Vec<DatabaseInfo>,
+    pub people: Vec<PersonOption>,
+    pub me: Option<PersonId>,
+}
+
+/// A new task, written through the outbox.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreateTaskRequest {
+    pub title: String,
+    /// A database ref from [`ProjectsResponse`]. Either this or `project`.
+    pub database: Option<String>,
+    /// A project id: the task goes to its default database.
+    pub project: Option<ProjectId>,
+    pub status: Option<TaskStatus>,
+    pub priority: Option<Priority>,
+    pub due: Option<NaiveDate>,
+    pub assignees: Vec<PersonId>,
+    /// Page body (Markdown).
+    pub body: Option<String>,
+    /// Where the task came from (a PR, an issue, a document).
+    pub source_link: Option<String>,
+    /// Retrying with the same key never creates a second task. Generated
+    /// when absent.
+    pub idempotency_key: Option<String>,
+}
+
+/// Changes to a task. Absent fields stay as they are.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateTaskRequest {
+    pub title: Option<String>,
+    pub status: Option<TaskStatus>,
+    pub priority: Option<Priority>,
+    pub due: Option<NaiveDate>,
+    /// Removes the due date (`due` must then be absent).
+    pub clear_due: bool,
+    pub idempotency_key: Option<String>,
+}
+
+/// The outcome of a task write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WriteResult {
+    pub status: WriteStatus,
+    /// The task as written, once sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskItem>,
+    /// The outbox entry; while queued, the hub keeps retrying it.
+    pub outbox_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A task proposed for the user to accept later. Fields as in
+/// [`CreateTaskRequest`]; `database` and `project` are optional here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreateSuggestionRequest {
+    pub title: String,
+    pub database: Option<String>,
+    pub project: Option<ProjectId>,
+    pub priority: Option<Priority>,
+    pub due: Option<NaiveDate>,
+    pub assignees: Vec<PersonId>,
+    pub body: Option<String>,
+    pub source_link: Option<String>,
+    /// Sending the same key again returns the suggestion already made.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub title: String,
+    pub url: Option<String>,
+    pub project: Option<ProjectId>,
+    pub account: Option<AccountId>,
+    /// Heading path of the matching section, e.g. `Plan > Risks`.
+    pub heading: String,
+    pub snippet: String,
+    /// The whole matching section.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResponse {
+    /// Best first.
+    pub hits: Vec<SearchHit>,
+}
+
+/// One message on `GET /v1/events` (the SSE `event:` is [`HubEvent::name`],
+/// `data:` this as JSON). Events carry ids, not content: fetch what you need.
+/// A token sees an event with an `account` only if it may read that account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum HubEvent {
+    #[serde(rename = "suggestion.created")]
+    SuggestionCreated {
+        id: Uuid,
+        /// The account of the draft's database, if it has one.
+        account: Option<AccountId>,
+    },
+    /// Accepted or dismissed.
+    #[serde(rename = "suggestion.updated")]
+    SuggestionUpdated {
+        id: Uuid,
+        status: SuggestionStatus,
+        account: Option<AccountId>,
+    },
+    /// A task was written by the hub, or a sync pass changed tasks in a
+    /// database (then `task` is None).
+    #[serde(rename = "task.changed")]
+    TaskChanged {
+        account: AccountId,
+        database: String,
+        task: Option<String>,
+    },
+    /// An outbox write is done (`sent`) or gave up (`failed`).
+    #[serde(rename = "write.finished")]
+    WriteFinished {
+        outbox_id: i64,
+        account: AccountId,
+        status: WriteStatus,
+        task: Option<String>,
+    },
+    /// Events were missed (a slow reader): reload what you show.
+    #[serde(rename = "resync")]
+    Resync,
+}
+
+impl HubEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::SuggestionCreated { .. } => "suggestion.created",
+            Self::SuggestionUpdated { .. } => "suggestion.updated",
+            Self::TaskChanged { .. } => "task.changed",
+            Self::WriteFinished { .. } => "write.finished",
+            Self::Resync => "resync",
+        }
+    }
+
+    pub fn account(&self) -> Option<&str> {
+        match self {
+            Self::SuggestionCreated { account, .. } | Self::SuggestionUpdated { account, .. } => {
+                account.as_deref()
+            }
+            Self::TaskChanged { account, .. } | Self::WriteFinished { account, .. } => {
+                Some(account)
+            }
+            Self::Resync => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refs_round_trip_and_reject_junk() {
+        let s = SourceRef {
+            container: ContainerRef {
+                connector: "notion".into(),
+                account: "personal".into(),
+                container_id: "d5000000-0000-4000-8000-000000000001".into(),
+            },
+            external_id: "c0000000-0000-4000-8000-000000000001".into(),
+        };
+        let r = task_ref(&s);
+        assert_eq!(
+            r,
+            "notion:personal:d5000000-0000-4000-8000-000000000001:c0000000-0000-4000-8000-000000000001"
+        );
+        assert_eq!(parse_task_ref(&r), Some(s.clone()));
+        assert_eq!(
+            parse_database_ref(&database_ref(&s.container)),
+            Some(s.container)
+        );
+        for bad in ["", "a:b:c", "a:b:c:d:e", "a::c:d", "a:b:c:d/e", "a:b c:c:d"] {
+            assert_eq!(parse_task_ref(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_database_ref("a:b:c:d"), None);
+    }
+
+    #[test]
+    fn events_are_tagged_by_name() {
+        let e = HubEvent::TaskChanged {
+            account: "work".into(),
+            database: "notion:work:x".into(),
+            task: None,
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["type"], e.name());
+        assert_eq!(e.account(), Some("work"));
+        assert_eq!(serde_json::from_value::<HubEvent>(v).unwrap(), e);
+    }
 }

@@ -146,8 +146,9 @@ fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
 
 /// Writes one task. A row only moves forward in time: an older copy (e.g.
 /// a sync page fetched before the hub's own write) does not replace a newer
-/// one, but still gets the new `seq`, since the task was seen.
-fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<()> {
+/// one, but still gets the new `seq`, since the task was seen. Returns
+/// whether the task's content changed (new, or different).
+fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<bool> {
     let s = &task.source;
     let c = &s.container;
     conn.execute(
@@ -155,7 +156,7 @@ fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<()> {
          WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
         params![c.connector, c.account, c.container_id, s.external_id, seq],
     )?;
-    conn.execute(
+    let changed = conn.execute(
         "INSERT INTO tasks (connector, account, container_id, external_id, title, title_lower,
                             status, priority, due, project, assignees, url, updated_at, task, seq)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -164,7 +165,8 @@ fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<()> {
              status = excluded.status, priority = excluded.priority, due = excluded.due,
              project = excluded.project, assignees = excluded.assignees, url = excluded.url,
              updated_at = excluded.updated_at, task = excluded.task, seq = excluded.seq
-         WHERE excluded.updated_at >= tasks.updated_at",
+         WHERE excluded.updated_at > tasks.updated_at
+            OR (excluded.updated_at = tasks.updated_at AND excluded.task IS NOT tasks.task)",
         params![
             c.connector,
             c.account,
@@ -183,7 +185,7 @@ fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<()> {
             seq,
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 fn ensure_state(conn: &Connection, c: &ContainerRef) -> rusqlite::Result<usize> {
@@ -243,8 +245,9 @@ impl Cache {
     }
 
     /// Applies one batch of changes to `container` in one transaction:
-    /// upserts, removals and the new cursor.
-    pub fn apply(&self, container: &ContainerRef, changes: &TaskChanges) -> anyhow::Result<()> {
+    /// upserts, removals and the new cursor. Returns how many cached tasks
+    /// actually changed (added, edited or removed).
+    pub fn apply(&self, container: &ContainerRef, changes: &TaskChanges) -> anyhow::Result<usize> {
         let outside = changes
             .upserted
             .iter()
@@ -257,11 +260,12 @@ impl Cache {
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
         let seq = next_seq(&tx)?;
+        let mut changed = 0;
         for task in &changes.upserted {
-            upsert_row(&tx, task, seq)?;
+            changed += usize::from(upsert_row(&tx, task, seq)?);
         }
         for s in &changes.removed {
-            tx.execute(
+            changed += tx.execute(
                 "DELETE FROM tasks
                  WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
                 params![
@@ -284,7 +288,7 @@ impl Cache {
             ],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(changed)
     }
 
     /// Writes one task, e.g. right after the hub created or updated it, so

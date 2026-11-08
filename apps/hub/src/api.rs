@@ -1,6 +1,10 @@
 //! HTTP API under `/v1` (contracts in [`lifehub_core::api`]): the capture
-//! flow's form options, captures → suggestions, accept/dismiss, and the
-//! rendered model input for debugging captures.
+//! flow's form options, captures → suggestions, accept/dismiss, the
+//! rendered model input for debugging captures, tasks, projects, agent
+//! suggestions, search, sync status and the event stream; and the MCP
+//! server at `/mcp` ([`crate::mcp`]). Task, project, suggestion-writing and
+//! search handlers are thin wrappers over [`crate::service`], as are the
+//! MCP tools.
 //!
 //! Every route needs a bearer token: a per-client token from
 //! [`crate::tokens`], or the legacy one named by `hub.api_token_env` (scope
@@ -13,23 +17,30 @@
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use std::convert::Infallible;
+
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use chrono_tz::Tz;
+use futures_util::Stream;
 use lifehub_ai::jobs::guess_task_properties::{body_with_capture, prepare};
 use lifehub_ai::jobs::{GuessInput, guess_task_properties};
 use lifehub_core::api::{
-    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse, FormOptions,
-    LlmInput, LlmInputRequest, WriteStatus,
+    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
+    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
+    UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use lifehub_core::capture::CapturePayload;
-use lifehub_core::model::TaskDraft;
+use lifehub_core::model::{Task, TaskDraft};
 use lifehub_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
 use lifehub_store::outbox::Status;
 use serde::Deserialize;
@@ -37,15 +48,18 @@ use uuid::Uuid;
 
 use crate::notion::{self, Sent, Write};
 use crate::registry::Registry;
+use crate::service;
 use crate::suggestions::{self, GuessMeta};
+use crate::tasks::SyncStatus;
 use crate::tokens::{self, Forbidden, Principal, Scope};
 
 /// Longest accepted selection and context, in characters. The edge app
 /// trims well below this; anything bigger is a bug or abuse.
 const MAX_SELECTION: usize = 20_000;
 const MAX_CONTEXT: usize = 10_000;
-const MAX_TITLE: usize = 2_000;
 const MAX_NOTES: usize = 20_000;
+/// How often an idle event stream gets a keep-alive comment.
+const EVENTS_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 pub struct Api {
     pub hub: Arc<notion::Hub>,
@@ -53,10 +67,6 @@ pub struct Api {
     pub registry: Arc<RwLock<Registry>>,
     pub ai: Option<Arc<lifehub_ai::Router>>,
     /// Search over the knowledge base (Notion project pages, ...).
-    #[expect(
-        dead_code,
-        reason = "read by the search routes and MCP tool, not wired yet"
-    )]
     pub knowledge: Option<Arc<crate::knowledge::Knowledge>>,
     /// The legacy token from `hub.api_token_env`, if set.
     pub token: Option<String>,
@@ -70,19 +80,31 @@ pub struct Api {
     /// How long accept waits for the write before answering "queued".
     pub send_timeout: Duration,
     /// Local copy of every mapped task, kept fresh by [`crate::sync`].
-    #[allow(dead_code, reason = "read by the task routes added in M4")]
     pub tasks: crate::tasks::Cache,
+    /// Live events for `GET /v1/events`.
+    pub events: crate::events::Bus,
 }
 
 pub fn routes(api: Arc<Api>) -> Router {
     Router::new()
         .route("/v1/form-options", get(form_options))
         .route("/v1/captures", post(capture))
-        .route("/v1/suggestions", get(list_suggestions))
+        .route(
+            "/v1/suggestions",
+            get(list_suggestions).post(create_suggestion),
+        )
         .route("/v1/suggestions/{id}", get(get_suggestion))
         .route("/v1/suggestions/{id}/accept", post(accept))
         .route("/v1/suggestions/{id}/dismiss", post(dismiss))
         .route("/v1/debug/llm-input", post(llm_input))
+        .route("/v1/today", get(today))
+        .route("/v1/tasks", get(list_tasks).post(create_task))
+        .route("/v1/tasks/{ref}", get(get_task).patch(update_task))
+        .route("/v1/projects", get(list_projects))
+        .route("/v1/search", get(search))
+        .route("/v1/sync-status", get(sync_status))
+        .route("/v1/events", get(events))
+        .route_service("/mcp", crate::mcp::service(api.clone()))
         .route_layer(middleware::from_fn_with_state(api.clone(), auth))
         .with_state(api)
 }
@@ -104,6 +126,36 @@ impl IntoResponse for ApiErr {
 impl From<Forbidden> for ApiErr {
     fn from(e: Forbidden) -> Self {
         Self(StatusCode::FORBIDDEN, e.to_string())
+    }
+}
+
+impl From<service::Error> for ApiErr {
+    fn from(e: service::Error) -> Self {
+        use service::Error as E;
+        let status = match &e {
+            E::BadInput(_) => StatusCode::BAD_REQUEST,
+            E::Forbidden(_) => StatusCode::FORBIDDEN,
+            E::NotFound(_) => StatusCode::NOT_FOUND,
+            E::Conflict(_) => StatusCode::CONFLICT,
+            E::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            E::Internal(e) => {
+                tracing::error!(error = %e, "api error");
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        Self(status, e.to_string())
+    }
+}
+
+impl From<QueryRejection> for ApiErr {
+    fn from(e: QueryRejection) -> Self {
+        Self(StatusCode::BAD_REQUEST, e.body_text())
+    }
+}
+
+impl From<JsonRejection> for ApiErr {
+    fn from(e: JsonRejection) -> Self {
+        Self(StatusCode::BAD_REQUEST, e.body_text())
     }
 }
 
@@ -171,7 +223,7 @@ impl Api {
         self.tokens.authenticate(token)
     }
 
-    fn registry(&self) -> Registry {
+    pub(crate) fn registry(&self) -> Registry {
         self.registry.read().expect("registry lock").clone()
     }
 
@@ -208,36 +260,50 @@ impl Api {
         })
     }
 
-    /// Flushes the account's queue and reports on `outbox_id`. The flush runs
-    /// as its own task, so a slow write carries on after the timeout.
-    async fn send_now(&self, account: &str, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
+    /// Flushes the account's queue and reports on `outbox_id`, with the
+    /// task written if this flush sent it. The flush runs as its own task,
+    /// so a slow write carries on after the timeout.
+    pub(crate) async fn send_now(
+        &self,
+        account: &str,
+        outbox_id: i64,
+    ) -> anyhow::Result<(AcceptResponse, Option<Task>)> {
         let hub = self.hub.clone();
         let account = account.to_owned();
         let flush = tokio::spawn(async move { hub.flush(&account).await });
         let Ok(Ok(flush)) = tokio::time::timeout(self.send_timeout, flush).await else {
-            return self.outbox_status(outbox_id);
+            return Ok((self.outbox_status(outbox_id)?, None));
         };
         if let Some(e) = &flush.refused {
             tracing::warn!(error = %e, "flush refused a write");
         }
         let report = flush.reports.into_iter().find(|r| r.outbox_id == outbox_id);
         Ok(match report.map(|r| r.sent) {
-            Some(Sent::Done(task)) => AcceptResponse {
-                status: WriteStatus::Sent,
-                url: task.url,
-                error: None,
-            },
-            Some(Sent::WillRetry(e)) => AcceptResponse {
-                status: WriteStatus::Queued,
-                url: None,
-                error: Some(e),
-            },
-            Some(Sent::GaveUp(e)) => AcceptResponse {
-                status: WriteStatus::Failed,
-                url: None,
-                error: Some(e),
-            },
-            None => self.outbox_status(outbox_id)?,
+            Some(Sent::Done(task)) => (
+                AcceptResponse {
+                    status: WriteStatus::Sent,
+                    url: task.url.clone(),
+                    error: None,
+                },
+                Some(*task),
+            ),
+            Some(Sent::WillRetry(e)) => (
+                AcceptResponse {
+                    status: WriteStatus::Queued,
+                    url: None,
+                    error: Some(e),
+                },
+                None,
+            ),
+            Some(Sent::GaveUp(e)) => (
+                AcceptResponse {
+                    status: WriteStatus::Failed,
+                    url: None,
+                    error: Some(e),
+                },
+                None,
+            ),
+            None => (self.outbox_status(outbox_id)?, None),
         })
     }
 }
@@ -344,6 +410,12 @@ async fn capture(
     let row = api
         .suggestions
         .insert(&suggestion, Some(req.client_id), &meta)?;
+    if row.suggestion.id == suggestion.id {
+        api.events.emit(HubEvent::SuggestionCreated {
+            id: suggestion.id,
+            account: draft_account(&row.suggestion),
+        });
+    }
     Ok(Json(CaptureResponse {
         suggestion: row.suggestion,
         guess_error: row.guess.error,
@@ -408,51 +480,30 @@ async fn get_suggestion(
     Ok(Json(api.row(id)?.suggestion))
 }
 
-/// Checks a submitted draft against the registry, adds the capture below
-/// the notes in the body and fills in the source link.
-fn prepare_draft(
-    reg: &Registry,
-    origin: &Origin,
-    mut draft: TaskDraft,
-) -> Result<TaskDraft, ApiErr> {
-    let bad = |msg: String| ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, msg);
-    draft.title = draft.title.trim().to_owned();
-    if draft.title.is_empty() {
-        return Err(bad("the title is empty".into()));
-    }
-    if draft.title.chars().count() > MAX_TITLE {
-        return Err(bad(format!("the title is over {MAX_TITLE} characters")));
-    }
+/// The account of a suggestion's draft database, for its events.
+fn draft_account(s: &Suggestion) -> Option<String> {
+    let Action::CreateTask(d) = &s.action;
+    d.target.as_ref().map(|t| t.account.clone())
+}
+
+/// Checks a submitted draft against the registry ([`service::check_draft`];
+/// 409 for a read-only account, 422 otherwise), adds the capture below the
+/// notes in the body and fills in the source link.
+fn prepare_draft(api: &Api, origin: &Origin, draft: TaskDraft) -> Result<TaskDraft, ApiErr> {
+    let mut draft =
+        service::check_draft(api, &api.registry(), draft, true).map_err(|e| match e {
+            service::Error::BadInput(m) => ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, m),
+            e => ApiErr::from(e),
+        })?;
     if draft
         .body
         .as_ref()
         .is_some_and(|b| b.chars().count() > MAX_NOTES)
     {
-        return Err(bad(format!("the notes are over {MAX_NOTES} characters")));
-    }
-    let Some(target) = &draft.target else {
-        return Err(bad("choose a task database".into()));
-    };
-    let Some(target) = reg.target(target) else {
-        return Err(bad(format!(
-            "{}:{}/{} is not a writable, mapped task database",
-            target.connector, target.account, target.container_id
-        )));
-    };
-    if let Some(p) = &draft.project
-        && reg.project(p).is_none()
-    {
-        return Err(bad(format!("unknown project {p:?}")));
-    }
-    if let Some(p) = draft.assignees.iter().find(|p| reg.person(p).is_none()) {
-        return Err(bad(format!("unknown person {p:?}")));
-    }
-    if let Some(p) = draft.assignees.iter().find(|p| !target.people.contains(p)) {
-        let name = reg.person(p).map_or(p.as_str(), |p| p.name.as_str());
-        return Err(bad(format!(
-            "{name} cannot be assigned tasks in {}",
-            target.name
-        )));
+        return Err(ApiErr::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("the notes are over {MAX_NOTES} characters"),
+        ));
     }
     if let Origin::Capture(c) = origin {
         if !c.selection.trim().is_empty() {
@@ -488,7 +539,7 @@ async fn accept(
         SuggestionStatus::Pending => {}
     }
 
-    let draft = prepare_draft(&api.registry(), &row.suggestion.origin, req.draft)?;
+    let draft = prepare_draft(&api, &row.suggestion.origin, req.draft)?;
     let account = draft
         .target
         .as_ref()
@@ -516,7 +567,12 @@ async fn accept(
             )),
         };
     }
-    let result = api.send_now(&account, queued.id()).await?;
+    api.events.emit(HubEvent::SuggestionUpdated {
+        id,
+        status: SuggestionStatus::Accepted,
+        account: Some(account.clone()),
+    });
+    let (result, _) = api.send_now(&account, queued.id()).await?;
     api.suggestions.set_result(id, &result)?;
     Ok(Json(result))
 }
@@ -550,8 +606,118 @@ async fn dismiss(
                 "the suggestion was accepted",
             ));
         }
+        return Ok(Json(row.suggestion));
     }
-    Ok(Json(api.row(id)?.suggestion))
+    let suggestion = api.row(id)?.suggestion;
+    api.events.emit(HubEvent::SuggestionUpdated {
+        id,
+        status: SuggestionStatus::Dismissed,
+        account: draft_account(&suggestion),
+    });
+    Ok(Json(suggestion))
+}
+
+// ---- Tasks, projects, agent suggestions, search: see [`crate::service`] ----
+
+async fn today(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<TodayResponse> {
+    Ok(Json(service::today(&api, &caller)?))
+}
+
+async fn list_tasks(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<TaskListQuery>, QueryRejection>,
+) -> ApiResult<TaskList> {
+    Ok(Json(service::list_tasks(&api, &caller, q?.0)?))
+}
+
+async fn get_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(task): Path<String>,
+) -> ApiResult<TaskItem> {
+    Ok(Json(service::get_task(&api, &caller, &task)?))
+}
+
+async fn create_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    req: Result<Json<CreateTaskRequest>, JsonRejection>,
+) -> ApiResult<WriteResult> {
+    Ok(Json(service::create_task(&api, &caller, req?.0).await?))
+}
+
+async fn update_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(task): Path<String>,
+    req: Result<Json<UpdateTaskRequest>, JsonRejection>,
+) -> ApiResult<WriteResult> {
+    Ok(Json(
+        service::update_task(&api, &caller, &task, req?.0).await?,
+    ))
+}
+
+async fn list_projects(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+) -> ApiResult<ProjectsResponse> {
+    Ok(Json(service::list_projects(&api, &caller)?))
+}
+
+async fn create_suggestion(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    req: Result<Json<CreateSuggestionRequest>, JsonRejection>,
+) -> ApiResult<Suggestion> {
+    Ok(Json(service::create_suggestion(&api, &caller, req?.0)?))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    project: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn search(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<SearchQuery>, QueryRejection>,
+) -> ApiResult<SearchResponse> {
+    let Query(q) = q?;
+    Ok(Json(
+        service::search(&api, &caller, &q.q, q.project, q.limit).await?,
+    ))
+}
+
+async fn sync_status(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<Vec<SyncStatus>> {
+    Ok(Json(service::sync_status(&api, &caller)?))
+}
+
+/// `GET /v1/events`: the events of accounts the caller may read, as SSE,
+/// with keep-alive comments. Ends when the hub shuts down.
+async fn events(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiErr> {
+    caller.require(&Scope::Events)?;
+    let stream = futures_util::stream::unfold(
+        (api.events.subscribe(), caller),
+        |(mut sub, caller)| async move {
+            loop {
+                let event = sub.next().await?;
+                if service::visible(&caller, &event) {
+                    let sse = Event::default()
+                        .event(event.name())
+                        .json_data(&event)
+                        .unwrap_or_default();
+                    return Some((Ok(sse), (sub, caller)));
+                }
+            }
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(EVENTS_KEEP_ALIVE)))
 }
 
 #[cfg(test)]
@@ -777,7 +943,9 @@ mod tests {
                 name: "Tasks".into(),
                 project: Some("PixEngine".into()),
                 people: vec!["anton".into()],
+                project_id: Some("pixengine".into()),
             }],
+            read_only: vec![],
             refreshed_at: Some(Utc::now()),
         };
         hub.connector().set_directory(reg.directory());
@@ -801,6 +969,7 @@ mod tests {
             guess_timeout: Duration::from_secs(5),
             send_timeout: Duration::from_secs(10),
             tasks: crate::tasks::Cache::new(db.clone()),
+            events: crate::events::Bus::default(),
         });
         Setup {
             server,
@@ -1043,6 +1212,7 @@ mod tests {
             guess_timeout: Duration::from_secs(5),
             send_timeout: Duration::from_secs(10),
             tasks: s.api.tasks.clone(),
+            events: s.api.events.clone(),
         });
         for token in [None, Some(TOKEN), Some("")] {
             let (status, _) =

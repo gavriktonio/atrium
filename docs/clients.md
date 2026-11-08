@@ -107,21 +107,79 @@ ln -s "$PWD/integrations/skills/lifehub" ~/.codex/skills/lifehub
 
 ## MCP tools
 
-| Tool | Scope | What it does |
-|---|---|---|
-| `today` | `tasks:read` | Your open tasks due today or overdue, across every account |
-| `list_tasks` | `tasks:read` | Tasks filtered by account, project, assignee, due date, status, text |
-| `list_projects` | `tasks:read` | Projects with their task databases and assignable people, to pick a target |
-| `create_task` | `tasks:write:<account>` | Creates a task through the outbox; returns its Notion link, or "queued" |
-| `update_task` | `tasks:write:<account>` | Changes title, status, priority or due date of a task |
-| `create_suggestion` | `suggestions:write` | Proposes a task for you to accept later, instead of writing it |
-| `search_context` | `search` | Searches the knowledge base (Notion project pages for now) |
+The server is stateless (no MCP sessions) and answers with JSON. Its
+instructions tell agents what lifehub is, that `today` gives today's date
+and time zone, and that some accounts are read-only.
 
-Results only include accounts the token may read. Writes to read-only
-accounts (the work Notion) are refused whatever the token says.
+| Tool | Scope | Arguments | What it does |
+|---|---|---|---|
+| `today` | `tasks:read` | none | Your open tasks due today or overdue, across every account the token may read, plus today's date, the time zone and your person id |
+| `list_tasks` | `tasks:read` | `account`, `project`, `assignee` (person id or `me`), `due_on_or_before`, `due_on_or_after`, `include_done`, `text`, `limit` (default 50, max 200) | Tasks matching the filters, soonest due first; `truncated` says more matched |
+| `get_task` | `tasks:read:<account>` | `ref` | One task |
+| `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref` and `writable`) and assignable people |
+| `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status`, `priority`, `due`, `assignees`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
+| `update_task` | `tasks:write:<account>` | `ref`, `title`, `status`, `priority`, `due`, `clear_due`, `idempotency_key` | Changes a task |
+| `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
+| `search_context` | `search` | `query`, `project`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
+
+- Dates are `YYYY-MM-DD`. Statuses: `todo`, `in_progress`, `blocked`,
+  `done`, `cancelled`. Priorities: `urgent`, `high`, `medium`, `low`.
+- A task's `ref` is `<connector>:<account>:<database>:<id>`, e.g.
+  `notion:personal:d5000000-…:c0000000-…`; a database's is
+  `<connector>:<account>:<database>`. Pass them back unchanged.
+- `create_task` and `update_task` answer `sent` (with the task), `queued`
+  (with the outbox id; the hub keeps retrying) or `failed` (with an error).
+  They wait up to 20 s for Notion. Retrying with the same `idempotency_key`
+  never writes twice; without one, every call is a new write.
+- Results only include accounts the token may read; `tasks:read` without an
+  account covers all of them. Some accounts are read-only in the hub config
+  (`writable: false`): writes there are refused whatever the token says, and
+  `list_projects` marks their databases `writable: false`.
+- Refusals (a missing scope, a read-only account, bad arguments) come back
+  as tool errors with a message, not as protocol errors.
 
 ## REST
 The same operations are under `/v1` for the edge app and the dashboard. The
 request and response types live in `crates/core/src/api.rs`, which lists
-every route. `GET /v1/events` is a Server-Sent Events stream (`events`
-scope).
+every route.
+
+| Route | Scope | Body / query | Answer |
+|---|---|---|---|
+| `GET /v1/today` | `tasks:read` | | `TodayResponse` |
+| `GET /v1/tasks` | `tasks:read` | `?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&limit=` | `TaskList` |
+| `GET /v1/tasks/{ref}` | `tasks:read:<account>` | | `TaskItem` |
+| `POST /v1/tasks` | `tasks:write:<account>` | `CreateTaskRequest` | `WriteResult` |
+| `PATCH /v1/tasks/{ref}` | `tasks:write:<account>` | `UpdateTaskRequest` | `WriteResult` |
+| `GET /v1/projects` | `tasks:read` | | `ProjectsResponse` |
+| `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` |
+| `GET /v1/search` | `search` | `?q=&project=&limit=` | `SearchResponse` |
+| `GET /v1/sync-status` | `tasks:read` | | sync state per task database |
+| `GET /v1/events` | `events` | | Server-Sent Events |
+
+Errors are `{"error": "..."}` with 400 (bad input), 401 (bad token), 403
+(missing scope), 404 (unknown task), 409 (read-only account or a database
+the hub cannot write to) or 503 (knowledge base unavailable).
+
+```sh
+curl -fsS -H "Authorization: Bearer $LIFEHUB_TOKEN" http://hermes-live:7410/v1/today
+curl -fsS -H "Authorization: Bearer $LIFEHUB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title":"Renew the passport","project":"home","due":"2026-12-01"}' \
+  http://hermes-live:7410/v1/tasks
+```
+
+### Events
+`GET /v1/events` streams one SSE message per event; `event:` is the type
+and `data:` the JSON. Events carry ids, not content, and a token only gets
+events of accounts it may read (events without an account go to every
+`events` token):
+
+| Event | Data |
+|---|---|
+| `suggestion.created` | `id`, `account` (of the draft's database, or null) |
+| `suggestion.updated` | `id`, `status` (`accepted`/`dismissed`), `account` |
+| `task.changed` | `account`, `database` (ref), `task` (ref, or null when a sync pass changed the database) |
+| `write.finished` | `outbox_id`, `account`, `status` (`sent`/`failed`), `task` (ref) |
+| `resync` | none: events were missed, reload what you show |
+
+Idle streams get a keep-alive comment every 15 s. A token revoked while a
+stream is open keeps that stream until it reconnects.

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use chrono::{DateTime, SecondsFormat, Utc};
 use lifehub_core::api::{FormOptions, PersonOption, ProjectOption, TargetOption};
-use lifehub_core::model::{ContainerRef, Identity, Person, PersonId, Project};
+use lifehub_core::model::{ContainerRef, Identity, Person, PersonId, Project, ProjectId};
 use lifehub_notion::api::{PropertyValue, User};
 use lifehub_notion::client::Query;
 use lifehub_notion::discovery::{ContainerKind, DiscoveredContainer, slugify};
@@ -64,15 +64,20 @@ struct Assignee {
     user: User,
 }
 
-/// A task database the hub can write to: mapped, in a writable account.
+/// A mapped task database. In [`Registry::targets`] the hub can write to
+/// it; in [`Registry::read_only`] it is in a read-only account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Target {
     pub container: ContainerRef,
     pub name: String,
+    /// The project's name, for labels.
     pub project: Option<String>,
     /// Who a task here can be assigned to.
     #[serde(default)]
     pub people: Vec<PersonId>,
+    /// The id of the project the database belongs to.
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,6 +86,10 @@ pub struct Registry {
     pub projects: Vec<Project>,
     pub people: Vec<Person>,
     pub targets: Vec<Target>,
+    /// Mapped task databases in read-only accounts (readable, never
+    /// written).
+    #[serde(default)]
+    pub read_only: Vec<Target>,
     pub refreshed_at: Option<DateTime<Utc>>,
 }
 
@@ -293,24 +302,29 @@ impl Registry {
                 }
             }
 
-            // Only mapped databases in writable accounts can take a task.
-            if *writable {
-                for id in &task_dbs {
-                    let container = connector.container(account, id);
-                    match connector.mapper(&container).await {
-                        Ok(mapper) => {
-                            mappers.push((container.clone(), mapper));
-                            let (name, project) =
-                                names.get(id).cloned().unwrap_or_else(|| (id.clone(), None));
-                            reg.targets.push(Target {
-                                container,
-                                name,
-                                project,
-                                people: Vec::new(),
-                            });
+            // Only mapped databases in writable accounts can take a task;
+            // those in read-only accounts are listed for reading.
+            for id in &task_dbs {
+                let container = connector.container(account, id);
+                match connector.mapper(&container).await {
+                    Ok(mapper) => {
+                        let (name, project) =
+                            names.get(id).cloned().unwrap_or_else(|| (id.clone(), None));
+                        let target = Target {
+                            container: container.clone(),
+                            name,
+                            project,
+                            people: Vec::new(),
+                            project_id: None,
+                        };
+                        if *writable {
+                            mappers.push((container, mapper));
+                            reg.targets.push(target);
+                        } else {
+                            reg.read_only.push(target);
                         }
-                        Err(e) => tracing::debug!(account, id, error = %e, "not a target"),
                     }
+                    Err(e) => tracing::debug!(account, id, error = %e, "not mapped"),
                 }
             }
             reg.projects.extend(projects);
@@ -328,10 +342,6 @@ impl Registry {
             anyhow::bail!("every notion account failed discovery");
         }
 
-        for p in &mut reg.projects {
-            p.task_containers
-                .retain(|c| reg.targets.iter().any(|t| &t.container == c));
-        }
         // Project ids are unique per account; make them unique overall.
         let mut seen: Vec<String> = Vec::new();
         for p in &mut reg.projects {
@@ -344,6 +354,17 @@ impl Registry {
                 p.id = format!("{}-{account}", p.id);
             }
             seen.push(p.id.clone());
+        }
+        for t in reg.targets.iter_mut().chain(&mut reg.read_only) {
+            t.project_id = reg
+                .projects
+                .iter()
+                .find(|p| p.task_containers.contains(&t.container))
+                .map(|p| p.id.clone());
+        }
+        for p in &mut reg.projects {
+            p.task_containers
+                .retain(|c| reg.targets.iter().any(|t| &t.container == c));
         }
 
         for (container, mapper) in &mappers {
@@ -602,6 +623,7 @@ mod tests {
             name: container.container_id.clone(),
             project: None,
             people: Vec::new(),
+            project_id: None,
         };
         let project = |id: &str, targets: Vec<ContainerRef>| Project {
             id: id.into(),

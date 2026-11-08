@@ -19,10 +19,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use lifehub_core::api::{HubEvent, database_ref};
 use lifehub_core::connector::{Connector, Cursor, TaskChanges, TaskSource};
 use lifehub_core::model::ContainerRef;
 use lifehub_notion::NotionConnector;
 
+use crate::events::Bus;
 use crate::registry::Registry;
 use crate::tasks::Cache;
 
@@ -107,6 +109,8 @@ pub struct ContainerReport {
     pub upserted: usize,
     /// Trashed pages, plus pages a full sync no longer found.
     pub removed: usize,
+    /// Cached tasks that actually changed (added, edited or removed).
+    pub changed: usize,
     pub error: Option<String>,
 }
 
@@ -172,6 +176,23 @@ impl PassReport {
             tracing::info!(account = %c.account, container = %c.container_id, "dropped unmapped container");
         }
     }
+
+    /// One `task.changed` per database whose cached tasks changed.
+    pub fn changed_events(&self) -> Vec<HubEvent> {
+        let changed = self
+            .containers
+            .iter()
+            .filter(|r| r.error.is_none() && r.changed > 0)
+            .map(|r| &r.container);
+        changed
+            .chain(&self.dropped)
+            .map(|c| HubEvent::TaskChanged {
+                account: c.account.clone(),
+                database: database_ref(c),
+                task: None,
+            })
+            .collect()
+    }
 }
 
 /// One sync pass over every container of `source`. Never fails: errors are
@@ -220,6 +241,7 @@ async fn sync_container(
         full: false,
         upserted: 0,
         removed: 0,
+        changed: 0,
         error: None,
     };
     if let Err(e) = sync_into(source, cache, c, directory, now, &mut r).await {
@@ -250,39 +272,49 @@ async fn sync_into(
     });
     r.full = cursor.is_none() || full_due;
     let mark = cache.mark()?;
-    let (mut upserted, mut removed) = (0, 0);
+    let (mut upserted, mut removed, mut changed) = (0, 0, 0);
     let mut on_batch = |batch: TaskChanges| {
         upserted += batch.upserted.len();
         removed += batch.removed.len();
-        cache
+        changed += cache
             .apply(c, &batch)
-            .map_err(|e| lifehub_core::Error::Unavailable(format!("task cache: {e:#}")))
+            .map_err(|e| lifehub_core::Error::Unavailable(format!("task cache: {e:#}")))?;
+        Ok(())
     };
     let since = if r.full { None } else { cursor.as_ref() };
     let result = source.changes(c, since, &mut on_batch).await;
-    (r.upserted, r.removed) = (upserted, removed);
+    (r.upserted, r.removed, r.changed) = (upserted, removed, changed);
     result?;
     let maps_assignee = source.maps_assignee(c).await?;
     if r.full {
-        r.removed += cache.finish_full(c, maps_assignee, mark, directory, now)?;
+        let gone = cache.finish_full(c, maps_assignee, mark, directory, now)?;
+        r.removed += gone;
+        r.changed += gone;
     } else {
         cache.finish_incremental(c, maps_assignee, now)?;
     }
     Ok(())
 }
 
-/// Syncs every [`SYNC_INTERVAL`] until the task is aborted. Each write to
-/// the cache is one transaction, so aborting between awaits never leaves it
-/// half-applied.
-pub async fn run(hub: Arc<crate::notion::Hub>, cache: Cache, registry: Arc<RwLock<Registry>>) {
+/// Syncs every [`SYNC_INTERVAL`] until the task is aborted, announcing
+/// databases whose tasks changed on `events`. Each write to the cache is one
+/// transaction, so aborting between awaits never leaves it half-applied.
+pub async fn run(
+    hub: Arc<crate::notion::Hub>,
+    cache: Cache,
+    registry: Arc<RwLock<Registry>>,
+    events: Bus,
+) {
     loop {
         let directory = match registry.read() {
             Ok(reg) => directory_fingerprint(&reg),
             Err(_) => String::new(),
         };
-        pass(hub.connector(), &cache, &directory, Utc::now())
-            .await
-            .log();
+        let report = pass(hub.connector(), &cache, &directory, Utc::now()).await;
+        report.log();
+        for e in report.changed_events() {
+            events.emit(e);
+        }
         tokio::time::sleep(SYNC_INTERVAL).await;
     }
 }
@@ -458,6 +490,13 @@ mod tests {
         let r = pass(&src, &cache, "fp", now() + FULL_RESYNC).await;
         assert!(r.containers[0].full);
         assert_eq!(r.containers[0].removed, 2);
+        // The two kept tasks were seen again unchanged; only removals count.
+        assert_eq!(r.containers[0].changed, 2);
+        assert_eq!(r.changed_events().len(), 1);
+        let again = pass(&src, &cache, "fp", now() + FULL_RESYNC * 2).await;
+        assert!(again.containers[0].full);
+        assert_eq!(again.containers[0].changed, 0);
+        assert!(again.changed_events().is_empty());
         let left: Vec<SourceRef> = cache
             .query(&TaskFilter::default())
             .unwrap()
