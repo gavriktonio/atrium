@@ -99,13 +99,18 @@ with config/UI later.
 ### AI router
 - Providers: Ollama on the Mac over the tailnet (`qwen3.8:27b`, needs
   `OLLAMA_HOST` bound to the tailnet interface, since it is 127.0.0.1-only
-  today), OpenAI as fallback, and room for others.
+  today), the ChatGPT subscription via the Codex CLI as fallback (or the
+  OpenAI API with a key), and room for others (ADR 0007).
 - Each job declares a **privacy class** (`local-only`, `cloud-ok`) and a
   **difficulty**. The router picks a provider, or queues the job until the
   Mac is reachable.
 - Jobs use structured output (JSON schema), prompt templates versioned in
   the repo, and a small eval set (real past examples) to catch regressions
   when prompts or models change.
+- Embeddings: Qwen3-Embedding-0.6B, served by a list of endpoints for one
+  embedding space (Mac, desktop PC, later VPS CPU or a cloud host; ADR 0007).
+  Chunks stay keyword-searchable while no endpoint is reachable and are
+  backfilled later.
 - Embeddings for the knowledge index should work when the Mac is asleep.
   The VPS has only 2 vCPU and about 3.6 GiB RAM, already shared with Hermes,
   so either use a tiny CPU embedding model there, embed on the Mac and store
