@@ -37,6 +37,12 @@ pub struct HubConfig {
     /// IANA time zone for relative dates such as "before Friday",
     /// e.g. `Europe/Amsterdam`. Defaults to UTC.
     pub timezone: Option<String>,
+    /// Browser origins allowed to call the MCP endpoint (`/mcp`), e.g.
+    /// `https://dashboard.example:443`. A request carrying any other
+    /// `Origin` header is refused; native clients send none. Empty (the
+    /// default) refuses every request that carries an `Origin`.
+    #[serde(default)]
+    pub mcp_allowed_origins: Vec<String>,
 }
 
 fn default_config_dir() -> PathBuf {

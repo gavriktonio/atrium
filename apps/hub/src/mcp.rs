@@ -11,6 +11,11 @@
 //!
 //! Refusals (a missing scope, a read-only account, bad input) come back as
 //! tool errors with a message for the model, not as protocol errors.
+//!
+//! Requests carrying an `Origin` header outside `hub.mcp_allowed_origins`
+//! (empty by default) are refused with 403, as the Streamable HTTP spec
+//! asks, so a web page can never drive the tools from a browser. Native
+//! clients (Claude Code, Codex, Hermes) send no `Origin` and are unaffected.
 
 use std::sync::Arc;
 
@@ -56,10 +61,17 @@ pub fn service(api: Arc<Api>) -> StreamableHttpService<Server, NeverSessionManag
         .with_json_response(true)
         .with_sse_keep_alive(None)
         .with_max_request_body_bytes(MAX_BODY)
-        // The hub only listens on the tailnet and every request needs a
-        // bearer token, which a DNS-rebinding page cannot send; the Host is
-        // `hermes-live:7410` or the tailnet IP, not loopback.
-        .disable_allowed_hosts();
+        // No Host check: clients reach the hub as `hermes-live:7410` or by
+        // its tailnet IP, never as the loopback names rmcp allows by
+        // default, and the hub only listens on the tailnet. A DNS-rebinding
+        // page cannot send the bearer token every request needs, and the
+        // Origin check below refuses browsers anyway.
+        .disable_allowed_hosts()
+        // Enforced even when the list is empty: then any request carrying
+        // an `Origin` is refused, and only Origin-less (native) clients
+        // get through.
+        .with_allowed_origins(api.mcp_allowed_origins.clone())
+        .enforce_origin_validation();
     StreamableHttpService::new(
         move || Ok(Server { api: api.clone() }),
         Arc::new(NeverSessionManager::default()),

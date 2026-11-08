@@ -199,15 +199,29 @@ impl Setup {
     /// One MCP JSON-RPC request over Streamable HTTP; returns the `result`
     /// (or the whole message for a protocol error).
     async fn mcp(&self, token: &str, id: u64, method: &str, params: Value) -> (StatusCode, Value) {
+        self.mcp_from(None, token, id, method, params).await
+    }
+
+    /// Like [`Self::mcp`], sent with an `Origin` header (as a browser does).
+    async fn mcp_from(
+        &self,
+        origin: Option<&str>,
+        token: &str,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> (StatusCode, Value) {
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let req = Request::post("/mcp")
+        let mut req = Request::post("/mcp")
             .header(header::HOST, "hermes-live:7410")
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json, text/event-stream")
-            .header("mcp-protocol-version", "2025-06-18")
-            .body(Body::from(body.to_string()))
-            .unwrap();
+            .header("mcp-protocol-version", "2025-06-18");
+        if let Some(o) = origin {
+            req = req.header(header::ORIGIN, o);
+        }
+        let req = req.body(Body::from(body.to_string())).unwrap();
         let res = self.app().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -394,6 +408,7 @@ async fn setup() -> Setup {
         send_timeout: Duration::from_secs(10),
         tasks,
         events,
+        mcp_allowed_origins: vec!["https://dashboard.example:443".into()],
     });
     Setup {
         server,
@@ -971,6 +986,31 @@ async fn suggestions_are_only_reviewable_by_tokens_that_may_read_their_account()
     let got = sse_events(res.into_body(), 1).await;
     assert_eq!(got[0].0, "suggestion.updated");
     assert_eq!(got[0].1["account"], "personal");
+}
+
+#[tokio::test]
+async fn mcp_refuses_browser_origins_outside_the_allow_list() {
+    let s = setup().await;
+    let agent = s.token("browser", &["tasks:read:personal"]);
+    let call = json!({ "name": "today", "arguments": {} });
+    for origin in [
+        "https://evil.example",
+        "http://dashboard.example",
+        "https://dashboard.example:8443",
+        "null",
+    ] {
+        let (status, body) = s
+            .mcp_from(Some(origin), &agent, 1, "tools/call", call.clone())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{origin}: {body}");
+    }
+    for origin in [Some("https://dashboard.example"), None] {
+        let (status, body) = s
+            .mcp_from(origin, &agent, 1, "tools/call", call.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{origin:?}: {body}");
+        assert_eq!(body["isError"], false, "{body}");
+    }
 }
 
 #[tokio::test]

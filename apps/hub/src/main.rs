@@ -212,6 +212,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         send_timeout: Duration::from_secs(20),
         tasks: tasks.clone(),
         events: events.clone(),
+        mcp_allowed_origins: config.hub.mcp_allowed_origins.clone(),
     });
     let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone(), events));
 

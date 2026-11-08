@@ -83,6 +83,8 @@ pub struct Api {
     pub tasks: crate::tasks::Cache,
     /// Live events for `GET /v1/events`.
     pub events: crate::events::Bus,
+    /// `hub.mcp_allowed_origins`: browser origins `/mcp` accepts.
+    pub mcp_allowed_origins: Vec<String>,
 }
 
 pub fn routes(api: Arc<Api>) -> Router {
@@ -987,6 +989,7 @@ mod tests {
             send_timeout: Duration::from_secs(10),
             tasks: crate::tasks::Cache::new(db.clone()),
             events: crate::events::Bus::default(),
+            mcp_allowed_origins: Vec::new(),
         });
         Setup {
             server,
@@ -1235,6 +1238,7 @@ mod tests {
             send_timeout: Duration::from_secs(10),
             tasks: s.api.tasks.clone(),
             events: s.api.events.clone(),
+            mcp_allowed_origins: Vec::new(),
         });
         for token in [None, Some(TOKEN), Some("")] {
             let (status, _) =
@@ -1396,6 +1400,32 @@ mod tests {
             .call("GET", &format!("/v1/suggestions/{}", Uuid::new_v4()), None)
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn mcp_refuses_every_origin_by_default() {
+        let s = setup(false).await;
+        let req = |origin: Option<&str>| {
+            let mut req = Request::post("/mcp")
+                .header(header::HOST, "hermes-live:7410")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-06-18");
+            if let Some(o) = origin {
+                req = req.header(header::ORIGIN, o);
+            }
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+            req.body(Body::from(body.to_string())).unwrap()
+        };
+        let res = s
+            .app()
+            .oneshot(req(Some("http://localhost:3000")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let res = s.app().oneshot(req(None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]
