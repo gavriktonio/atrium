@@ -1,4 +1,23 @@
 //! Notion connector (API 2025-09-03, data sources): project discovery, task
 //! read/write through mapping files, incremental sync.
 //!
+//! - [`client`]: thin typed REST client, one per integration token.
+//! - [`schema`]: data source introspection.
+//! - [`engine`]: applies a mapping file in both directions.
+//! - [`discovery`]: project pages → databases → data sources, classified.
+//! - [`connector`]: the `lifehub_core` connector traits.
+//! - [`draft`]: mapping YAML skeletons for the mapping wizard.
+//!
 //! Owned by track M1.
+
+pub mod api;
+pub mod client;
+pub mod connector;
+pub mod discovery;
+pub mod draft;
+pub mod engine;
+pub mod schema;
+
+pub use client::{NotionClient, NotionError};
+pub use connector::{NotionConnector, NotionOptions};
+pub use engine::{Directory, TaskMapper};
