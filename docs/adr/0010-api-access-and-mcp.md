@@ -22,6 +22,10 @@ on the same tailnet-only port.
 The MCP server uses the official Rust SDK (`rmcp`) at `/mcp`, with the
 same bearer tokens as REST. Claude Code, Codex and Hermes all speak HTTP
 MCP with a token header, so there is no stdio shim to install on clients.
+Browsers are kept out: a request carrying an `Origin` header is refused
+unless it is listed in `hub.mcp_allowed_origins` (empty by default). The
+Host check is off, because clients reach the hub as `hermes-live:7410`;
+the bearer token is what stops DNS rebinding.
 
 ### Per-client tokens with scopes
 - Tokens are created and revoked with `lifehub-hub token ...` on the VPS.
@@ -50,6 +54,10 @@ So:
   get it.
 - Accounts with `writable: false` in the hub config stay read-only
   whatever a token says.
+- A suggestion belongs to its draft's account (the target database's, or
+  its project's). Only tokens that may read that account see it, in lists,
+  reads and events; one with no resolvable account is visible only to tokens
+  that can read every account.
 
 ### Reads come from a local cache
 A background sync copies tasks from every mapped Notion data source into
