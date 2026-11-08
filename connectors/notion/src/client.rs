@@ -218,7 +218,10 @@ fn is_plain_path(path: &str) -> bool {
                     .get(i + 1..i + 3)
                     .and_then(|h| u8::from_str_radix(h, 16).ok())
                 {
-                    Some(b) if b >= 0x20 && !matches!(b, b'.' | b'/' | b'?' | b'#' | b'%') => {
+                    Some(b)
+                        if (0x20..0x7f).contains(&b)
+                            && !matches!(b, b'.' | b'/' | b'?' | b'#' | b'%') =>
+                    {
                         i += 3
                     }
                     _ => return false,
@@ -718,7 +721,7 @@ mod read_only_tests {
             assert!(is_read_request(&Method::GET, &p), "{p}");
         }
         for bad in [
-            "%2e%2e", "%2F", "a%3Fb", "a%23b", "%252e", "a%0Ab", "a%zz", "a.b", "",
+            "%2e%2e", "%2F", "a%3Fb", "a%23b", "%252e", "a%0Ab", "a%7F", "a%zz", "a.b", "",
         ] {
             let p = format!("/v1/pages/abc/properties/{bad}");
             assert!(!is_plain_path(&p), "{p}");
