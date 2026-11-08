@@ -1,8 +1,6 @@
 # Architecture (draft)
 
-Status: decisions recorded in [adr/](adr/). The stack (ADR 0006) is still
-proposed, and the TypeScript layout at the end of this file will change if
-Rust is confirmed.
+Status: decisions recorded in [adr/](adr/).
 
 ## Topology
 
@@ -146,19 +144,9 @@ with config/UI later.
   any Discord surface get the narrowest scope that works.
 - Audit log of every external write, with undo where the target supports it.
 
-## Proposed stack
-TypeScript end to end, as a pnpm monorepo: official Notion SDK, googleapis,
-the MCP TypeScript SDK, Hono for the server, Drizzle + SQLite, React + Vite
-for the PWA, and a Node daemon for the edge agent. Raycast/menubar
-extensions are also TS. Shared types flow from the connector SDK to the UI.
-Deployed on the VPS with Docker Compose.
-
-```
-apps/hub        server: API, MCP, sync, rules, AI router
-apps/web        dashboard PWA
-apps/edge       Mac daemon: OpenWhispr watcher, capture, notifications
-packages/core   canonical model, connector SDK, mapping engine
-packages/ai     router, providers, prompt templates, evals
-connectors/*    notion, google-calendar, gmail, openwhispr, ...
-config/         mappings, projects.yaml, people.yaml, rules (no secrets)
-```
+## Stack
+Rust (ADR 0006): tokio, axum, rusqlite (+ FTS5, sqlite-vec), reqwest, serde,
+rmcp for MCP, and Tauri 2 for the Mac edge app. The web dashboard is
+TypeScript, with types generated from the Rust API. The hub is a single
+binary under systemd as the `lifehub` user. See `AGENTS.md` for the
+workspace layout.

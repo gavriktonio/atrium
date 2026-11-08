@@ -1,6 +1,6 @@
 # 0006: Language and stack
 
-Status: **Proposed**, awaiting confirmation
+Status: Accepted (2026-11-08)
 
 Proposal: **Rust for the hub and the Mac edge app; TypeScript only for the
 web UI.**

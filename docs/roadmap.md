@@ -3,9 +3,24 @@
 The first vertical slice is **"add as task" from anywhere on the Mac**
 (ADR 0005). Each milestone ends in something usable.
 
+## Parallel tracks
+
+With the core contracts in `crates/core` fixed, M0–M3 run as four parallel
+tracks, each in its own worktree and PR:
+
+| Track | Owns | Depends on | Needs from the user |
+|---|---|---|---|
+| A: M0 hub + deploy | `apps/hub`, `crates/store`, `deploy/` | none | sudo on the VPS for the `lifehub` user |
+| B: M1 Notion | `connectors/notion` | none (core only) | Notion integration tokens (personal, work) |
+| C: M2 AI + KB | `crates/ai`, `crates/kb` | none (core only) | OpenAI API key; Ollama reachable on the tailnet |
+| D: M3 capture | `apps/edge` | none (core only) | Accessibility permission for the app |
+
+Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
+(B + D) flow through the hub API (A).
+
 ## M0: Foundations
-- [ ] Confirm the stack (ADR 0006)
-- [ ] Workspace skeleton: lint/format/test, CI on GitHub, `AGENTS.md`
+- [x] Confirm the stack (ADR 0006): Rust
+- [x] Workspace skeleton: lint/format/test, CI on GitHub, `AGENTS.md`, core contracts
 - [ ] Config (YAML + schema validation) and secrets (sops/age), with no secrets in the repo
 - [ ] Hub service: health endpoint, SQLite + migrations, structured logs
 - [ ] VPS: `lifehub` Unix user, systemd unit, tailnet-only bind, nightly SQLite backup, deploy script

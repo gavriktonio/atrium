@@ -5,3 +5,6 @@ dist/
 *.sqlite-*
 secrets/
 .DS_Store
+config/local.yaml
+data/
+target/

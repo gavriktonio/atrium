@@ -1,0 +1,16 @@
+//! Shared contracts for lifehub: the canonical model, connector traits,
+//! mapping file format, capture payloads, suggestions and config.
+//!
+//! Every other crate depends on this one; this crate depends on no
+//! connector. Changes here affect every track, so keep them additive.
+
+pub mod capture;
+pub mod config;
+pub mod connector;
+pub mod context;
+pub mod error;
+pub mod mapping;
+pub mod model;
+pub mod suggestion;
+
+pub use error::{Error, Result};

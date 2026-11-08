@@ -2,7 +2,7 @@
 
 Answered questions became the ADRs in [adr/](adr/). Still open:
 
-1. **Stack**: confirm Rust for the hub + edge app, with a TS web UI (ADR 0006).
+1. ~~Stack~~: Rust, confirmed (ADR 0006).
 2. **Notion details** (to be verified by introspection in M1): how
    consistent are the task/calendar child databases across project pages,
    and where do work meetings without a project go?

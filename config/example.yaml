@@ -1,0 +1,24 @@
+# Example hub config. Copy to config/local.yaml (git-ignored) and adjust.
+# Secrets are never stored here: *_env fields name environment variables.
+hub:
+  bind: 127.0.0.1:7410
+  data_dir: ./data
+  config_dir: .
+
+notion:
+  - id: personal
+    token_env: LIFEHUB_NOTION_PERSONAL_TOKEN
+    project_roots: []
+  - id: work
+    token_env: LIFEHUB_NOTION_WORK_TOKEN
+    project_roots: []
+
+ai:
+  ollama_url: http://antons-macbook-pro:11434
+  ollama_model: qwen3.8:27b-dflash2-nvfp4
+  openai_model: gpt-6-luna
+  openai_key_env: LIFEHUB_OPENAI_API_KEY
+
+kb:
+  embedder: openai
+  embedding_model: text-embedding-3-small
