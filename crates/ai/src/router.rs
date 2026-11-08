@@ -95,6 +95,9 @@ impl Router {
     }
 
     pub async fn complete_json(&self, req: &JsonRequest) -> Result<Routed> {
+        let validator = jsonschema::validator_for(&req.schema).map_err(|e| {
+            Error::Config(format!("{}: invalid response schema: {e}", req.template))
+        })?;
         let mut attempts = Vec::new();
         for p in self.candidates(req) {
             if !p.available().await {
@@ -105,7 +108,23 @@ impl Router {
                 continue;
             }
             let start = Instant::now();
-            match p.complete_json(req).await {
+            let answer = p.complete_json(req).await.and_then(|value| {
+                // Output that does not match the schema is a provider failure.
+                let problems: Vec<String> = validator
+                    .iter_errors(&value)
+                    .take(3)
+                    .map(|e| format!("{} at {}", e, e.instance_path()))
+                    .collect();
+                if problems.is_empty() {
+                    Ok(value)
+                } else {
+                    Err(Error::connector(
+                        p.name(),
+                        format!("answer does not match the schema: {}", problems.join("; ")),
+                    ))
+                }
+            });
+            match answer {
                 Ok(value) => {
                     let latency = start.elapsed();
                     tracing::info!(
@@ -190,6 +209,41 @@ mod tests {
         let out = r.complete_json(&req()).await.unwrap();
         assert_eq!(out.provider, "codex");
         assert!(out.attempts[0].outcome.contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn invalid_local_answer_falls_back() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "required": ["title"],
+            "additionalProperties": false,
+        });
+        let q = JsonRequest::new("t/v1", "s", "u", schema);
+        for bad in [
+            json!({}),
+            json!({"title": 3}),
+            json!({"title": "x", "extra": 1}),
+        ] {
+            let local = Arc::new(MockProvider::fixed("ollama", bad).local());
+            let cloud = Arc::new(MockProvider::fixed("codex", json!({"title": "ok"})));
+            let r = Router::new(vec![local.clone(), cloud.clone()]);
+            let out = r.complete_json(&q).await.unwrap();
+            assert_eq!(out.provider, "codex");
+            assert_eq!(out.value["title"], "ok");
+            assert!(
+                out.attempts[0]
+                    .outcome
+                    .contains("does not match the schema")
+            );
+            assert_eq!(local.calls(), 1);
+        }
+
+        // Nobody answers validly: an error, not a bad value.
+        let r = Router::new(vec![Arc::new(
+            MockProvider::fixed("ollama", json!({})).local(),
+        )]);
+        assert!(r.complete_json(&q).await.is_err());
     }
 
     #[tokio::test]

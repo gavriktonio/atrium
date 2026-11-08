@@ -57,6 +57,10 @@ pub struct Expected {
     pub assignees: OneOf<Vec<String>>,
     pub priority: OneOf<Option<String>>,
     pub due: OneOf<Option<NaiveDate>>,
+    /// The deadline wording in the text, when there is one. Documents the
+    /// case and feeds the oracle test; not scored.
+    #[serde(default)]
+    pub due_phrase: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -299,7 +303,11 @@ mod tests {
             "target": f(json!(first(&case.expected.target))),
             "assignees": f(json!(assignees)),
             "priority": f(json!(first(&case.expected.priority))),
-            "due": {"phrase": due.map(|d| d.to_string()), "confidence": 0.9, "reason": ""},
+            "due": {
+                "phrase": due.and(case.expected.due_phrase.clone()),
+                "confidence": 0.9,
+                "reason": ""
+            },
         })
     }
 

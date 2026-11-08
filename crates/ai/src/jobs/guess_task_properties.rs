@@ -449,8 +449,13 @@ pub fn interpret(input: &GuessInput<'_>, answer: &Value) -> Result<GuessOutcome>
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty());
-    let due = phrase.and_then(|p| dates::resolve(p, today));
+    // The phrase must be quoted from the captured text, not invented.
+    let quoted = phrase.is_some_and(|p| phrase_in_capture(p, c));
+    let due = phrase
+        .filter(|_| quoted)
+        .and_then(|p| dates::resolve(p, today));
     let (due_conf, due_reason) = match (phrase, due) {
+        (Some(p), _) if !quoted => (0.0, Some(format!("\"{p}\" is not in the captured text"))),
         (Some(p), Some(d)) => (
             clamp(raw.due.confidence),
             Some(format!(
@@ -488,6 +493,34 @@ pub fn interpret(input: &GuessInput<'_>, answer: &Value) -> Result<GuessOutcome>
         template: TEMPLATE.into(),
         latency_ms: 0,
     })
+}
+
+/// Lower-cased words separated by single spaces, padded so that matching
+/// respects word boundaries.
+fn normalise(s: &str) -> String {
+    let words: Vec<String> = s
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    format!(" {} ", words.join(" "))
+}
+
+/// Whether `phrase` occurs in the selection or the text around it
+/// (case-, punctuation- and whitespace-insensitive).
+fn phrase_in_capture(phrase: &str, c: &CapturePayload) -> bool {
+    let needle = normalise(phrase);
+    if needle.trim().is_empty() {
+        return false;
+    }
+    [
+        Some(&c.selection),
+        c.context_before.as_ref(),
+        c.context_after.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| normalise(text).contains(&needle))
 }
 
 fn body(c: &CapturePayload) -> String {
@@ -578,9 +611,9 @@ mod tests {
     fn answer() -> Value {
         json!({
             "title": {"value": "Fix shadow flicker", "confidence": 0.9, "reason": "the ask", "alternatives": []},
-            "project": {"value": "pixengine", "confidence": 0.8, "reason": "#pix-dev", "alternatives": ["ghost"]},
+            "project": {"value": "pixengine", "confidence": 0.8, "reason": "#pix-dev", "alternatives": []},
             "target": {"value": "notion:work/bugs", "confidence": 0.7, "reason": "a bug", "alternatives": []},
-            "assignees": {"value": ["mara", "mara", "nobody"], "confidence": 0.8, "reason": "asked", "alternatives": ["me"]},
+            "assignees": {"value": ["mara", "mara"], "confidence": 0.8, "reason": "asked", "alternatives": ["me"]},
             "priority": {"value": "high", "confidence": 0.7, "reason": "blocks the demo", "alternatives": ["urgent"]},
             "due": {"phrase": "before Friday", "confidence": 0.9, "reason": "stated"}
         })
@@ -696,9 +729,42 @@ mod tests {
         assert_eq!(out.draft.due, None);
         assert_eq!(out.guess("due").unwrap().confidence, 0.0);
 
+        a["assignees"]["value"] = json!(["mara", "nobody"]);
         a["project"]["value"] = json!("ghost");
         let out = interpret(&input, &a).unwrap();
         assert_eq!(out.draft.project, None);
         assert_eq!(out.draft.target, None);
+        assert_eq!(out.draft.assignees, vec!["mara".to_string()]);
+    }
+
+    #[test]
+    fn fabricated_due_phrases_are_dropped() {
+        let (projects, people) = registry();
+        let mut cap = capture();
+        cap.context_after = Some("Demo is   on\nMonday.".into());
+        let input = GuessInput {
+            capture: &cap,
+            projects: &projects,
+            people: &people,
+            kb: None,
+            me: None,
+            timezone: chrono_tz::UTC,
+        };
+        let due_for = |phrase: &str| {
+            let mut a = answer();
+            a["due"]["phrase"] = json!(phrase);
+            let out = interpret(&input, &a).unwrap();
+            (out.draft.due, out.guess("due").unwrap().clone())
+        };
+        // Invented: not in the text, even though it would resolve.
+        let (due, g) = due_for("tomorrow");
+        assert_eq!(due, None);
+        assert_eq!(g.confidence, 0.0);
+        assert!(g.reason.unwrap().contains("not in the captured text"));
+        assert_eq!(due_for("by Friday").0, None, "the text says before Friday");
+        assert_eq!(due_for("fri").0, None, "partial words do not count");
+        // Quoted, with different case, punctuation and whitespace.
+        assert!(due_for("BEFORE friday").0.is_some());
+        assert!(due_for("on Monday").0.is_some(), "from context_after");
     }
 }

@@ -14,3 +14,4 @@ expected:
   assignees: [tom]
   priority: urgent
   due: 2026-11-10
+  due_phrase: "today"

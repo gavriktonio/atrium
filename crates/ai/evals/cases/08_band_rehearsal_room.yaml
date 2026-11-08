@@ -14,3 +14,4 @@ expected:
   assignees: [[sam], []]   # "can someone" is asked of the group
   priority: [medium, high, null]
   due: [2026-11-20, null]
+  due_phrase: "for the 20th"

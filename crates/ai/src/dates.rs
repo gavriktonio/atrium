@@ -300,11 +300,10 @@ fn next_day_month(today: NaiveDate, day: u32, month: u32, year: Option<i32>) -> 
     if let Some(y) = year {
         return NaiveDate::from_ymd_opt(y, month, day);
     }
-    let this_year = NaiveDate::from_ymd_opt(today.year(), month, day);
-    match this_year {
-        Some(d) if d >= today => Some(d),
-        _ => NaiveDate::from_ymd_opt(today.year() + 1, month, day),
-    }
+    // Bounded: 29 Feb recurs within 8 years; impossible dates (31 Feb) end.
+    (today.year()..=today.year() + 8)
+        .filter_map(|y| NaiveDate::from_ymd_opt(y, month, day))
+        .find(|d| *d >= today)
 }
 
 fn numeric_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
@@ -335,20 +334,17 @@ fn month_day(s: &str, today: NaiveDate) -> Option<NaiveDate> {
         .collect();
     let year = |w: Option<&&str>| w.and_then(|y| y.trim_end_matches(',').parse::<i32>().ok());
     match words.as_slice() {
-        // "the 20th" (this month, or next month if past)
+        // "the 20th": the next month, from this one, that has that day.
         [d] => {
             let day = parse_day(d)?;
             if !d.chars().any(|c| c.is_alphabetic()) {
                 return None; // a bare number is not a date
             }
-            let this_month = NaiveDate::from_ymd_opt(today.year(), today.month(), day);
-            match this_month {
-                Some(x) if x >= today => Some(x),
-                _ => {
-                    let next = first_of_month(today).checked_add_months(Months::new(1))?;
-                    NaiveDate::from_ymd_opt(next.year(), next.month(), day)
-                }
-            }
+            let first = first_of_month(today);
+            (0..12)
+                .filter_map(|m| first.checked_add_months(Months::new(m)))
+                .filter_map(|m| NaiveDate::from_ymd_opt(m.year(), m.month(), day))
+                .find(|x| *x >= today)
         }
         [a, b, rest @ ..] => {
             let y = year(rest.first());
@@ -447,6 +443,39 @@ mod tests {
         assert_eq!(resolve("nächste Woche", wed()), d(11, 20));
         assert_eq!(resolve("übermorgen", wed()), d(11, 13));
         assert_eq!(resolve("in 3 Tagen", wed()), d(11, 14));
+    }
+
+    #[test]
+    fn leap_days_and_missing_days() {
+        let jan31 = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+        assert_eq!(
+            resolve("29 Feb", jan31),
+            NaiveDate::from_ymd_opt(2028, 2, 29)
+        );
+        assert_eq!(
+            resolve("Feb 29th", NaiveDate::from_ymd_opt(2028, 2, 1).unwrap()),
+            NaiveDate::from_ymd_opt(2028, 2, 29)
+        );
+        assert_eq!(
+            resolve("29.02.", jan31),
+            NaiveDate::from_ymd_opt(2028, 2, 29)
+        );
+        assert_eq!(resolve("31 Feb", jan31), None);
+        assert_eq!(resolve("30.02.", jan31), None);
+        // Ordinals skip months without that day.
+        assert_eq!(
+            resolve("the 30th", jan31),
+            NaiveDate::from_ymd_opt(2026, 3, 30)
+        );
+        assert_eq!(
+            resolve("the 31st", NaiveDate::from_ymd_opt(2026, 4, 5).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 5, 31)
+        );
+        assert_eq!(
+            resolve("the 29th", NaiveDate::from_ymd_opt(2027, 1, 30).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 3, 29)
+        );
+        assert_eq!(resolve("the 32nd", jan31), None);
     }
 
     #[test]

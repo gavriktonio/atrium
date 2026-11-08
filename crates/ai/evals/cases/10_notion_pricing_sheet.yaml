@@ -15,3 +15,4 @@ expected:
   assignees: [priya]
   priority: [medium, null]
   due: 2026-11-17
+  due_phrase: "by Tuesday"

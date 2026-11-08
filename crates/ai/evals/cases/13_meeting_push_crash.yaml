@@ -13,4 +13,5 @@ expected:
   target: notion:work/harbor-tasks
   assignees: [tom]
   priority: urgent
-  due: [2026-11-11, 2026-11-12]
+  due: [2026-11-12, 2026-11-11]
+  due_phrase: "tomorrow"

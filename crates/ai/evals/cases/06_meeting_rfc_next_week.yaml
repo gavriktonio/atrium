@@ -14,3 +14,4 @@ expected:
   assignees: [mara]
   priority: [medium, low, null]
   due: 2026-11-20
+  due_phrase: "next week"
