@@ -5,7 +5,9 @@
 //! Rows are keyed by the task's [`SourceRef`]. The columns hold the fields
 //! reads filter on, and `task` the full canonical [`Task`] as JSON, so
 //! nothing is lost. Each write stamps rows with a sequence number, so a full
-//! sync can drop exactly the rows it did not see (see [`Cache::finish_full`]).
+//! sync can drop exactly the rows it did not see (see [`Cache::finish_full`]),
+//! and the hub's own writes also record theirs in `local_seq`, so a sync
+//! response fetched before such a write cannot undo it (see [`Cache::apply`]).
 
 use std::path::Path;
 
@@ -22,9 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::Registry;
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    name: "tasks/0001_cache",
-    sql: "CREATE TABLE tasks (
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "tasks/0001_cache",
+        sql: "CREATE TABLE tasks (
               connector TEXT NOT NULL,
               account TEXT NOT NULL,
               container_id TEXT NOT NULL,
@@ -62,7 +65,15 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
               directory TEXT,
               PRIMARY KEY (connector, account, container_id)
           );",
-}];
+    },
+    // The sequence number of the hub's own last write to the row (NULL if
+    // the hub never wrote it), so a sync pass that started earlier leaves
+    // it alone.
+    Migration {
+        name: "tasks/0002_local_seq",
+        sql: "ALTER TABLE tasks ADD COLUMN local_seq INTEGER;",
+    },
+];
 
 /// Which cached tasks a read returns. Every field narrows the result; the
 /// defaults return all open tasks.
@@ -144,11 +155,25 @@ fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
     )
 }
 
+/// Who writes a row: the hub after its own write, or a sync pass.
+#[derive(Clone, Copy)]
+enum Writer {
+    Hub,
+    /// A sync pass that started at this mark.
+    Sync(Mark),
+}
+
 /// Writes one task. A row only moves forward in time: an older copy (e.g.
 /// a sync page fetched before the hub's own write) does not replace a newer
-/// one, but still gets the new `seq`, since the task was seen. Returns
-/// whether the task's content changed (new, or different).
-fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<bool> {
+/// one, but still gets the new `seq`, since the task was seen.
+///
+/// Notion's edit times are only precise to the minute, so an equal time
+/// with other content usually means a newer edit and replaces the row,
+/// except over a hub write made after the sync pass started: that pass may
+/// have fetched the page before the write, so only a strictly newer copy
+/// replaces it. Returns whether the task's content changed (new, or
+/// different).
+fn upsert_row(conn: &Connection, task: &Task, seq: i64, writer: Writer) -> anyhow::Result<bool> {
     let s = &task.source;
     let c = &s.container;
     conn.execute(
@@ -156,17 +181,24 @@ fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<bool> 
          WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
         params![c.connector, c.account, c.container_id, s.external_id, seq],
     )?;
+    let (local_seq, pass_start) = match writer {
+        Writer::Hub => (Some(seq), None),
+        Writer::Sync(Mark(start)) => (None, Some(start)),
+    };
     let changed = conn.execute(
         "INSERT INTO tasks (connector, account, container_id, external_id, title, title_lower,
-                            status, priority, due, project, assignees, url, updated_at, task, seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                            status, priority, due, project, assignees, url, updated_at, task, seq,
+                            local_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (connector, account, container_id, external_id) DO UPDATE SET
              title = excluded.title, title_lower = excluded.title_lower,
              status = excluded.status, priority = excluded.priority, due = excluded.due,
              project = excluded.project, assignees = excluded.assignees, url = excluded.url,
-             updated_at = excluded.updated_at, task = excluded.task, seq = excluded.seq
+             updated_at = excluded.updated_at, task = excluded.task, seq = excluded.seq,
+             local_seq = COALESCE(excluded.local_seq, tasks.local_seq)
          WHERE excluded.updated_at > tasks.updated_at
-            OR (excluded.updated_at = tasks.updated_at AND excluded.task IS NOT tasks.task)",
+            OR (excluded.updated_at = tasks.updated_at AND excluded.task IS NOT tasks.task
+                AND (?17 IS NULL OR tasks.local_seq IS NULL OR tasks.local_seq <= ?17))",
         params![
             c.connector,
             c.account,
@@ -183,6 +215,8 @@ fn upsert_row(conn: &Connection, task: &Task, seq: i64) -> anyhow::Result<bool> 
             ts(task.updated_at),
             serde_json::to_string(task)?,
             seq,
+            local_seq,
+            pass_start,
         ],
     )?;
     Ok(changed > 0)
@@ -245,9 +279,17 @@ impl Cache {
     }
 
     /// Applies one batch of changes to `container` in one transaction:
-    /// upserts, removals and the new cursor. Returns how many cached tasks
-    /// actually changed (added, edited or removed).
-    pub fn apply(&self, container: &ContainerRef, changes: &TaskChanges) -> anyhow::Result<usize> {
+    /// upserts, removals and the new cursor. `pass_start` is the [`Mark`]
+    /// taken before the sync pass fetched anything: rows the hub wrote
+    /// since then are only replaced by a strictly newer copy, and never
+    /// removed (see [`upsert_row`]). Returns how many cached tasks actually
+    /// changed (added, edited or removed).
+    pub fn apply(
+        &self,
+        container: &ContainerRef,
+        changes: &TaskChanges,
+        pass_start: Mark,
+    ) -> anyhow::Result<usize> {
         let outside = changes
             .upserted
             .iter()
@@ -262,17 +304,19 @@ impl Cache {
         let seq = next_seq(&tx)?;
         let mut changed = 0;
         for task in &changes.upserted {
-            changed += usize::from(upsert_row(&tx, task, seq)?);
+            changed += usize::from(upsert_row(&tx, task, seq, Writer::Sync(pass_start))?);
         }
         for s in &changes.removed {
             changed += tx.execute(
                 "DELETE FROM tasks
-                 WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
+                 WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4
+                   AND (local_seq IS NULL OR local_seq <= ?5)",
                 params![
                     container.connector,
                     container.account,
                     container.container_id,
-                    s.external_id
+                    s.external_id,
+                    pass_start.0
                 ],
             )?;
         }
@@ -297,7 +341,7 @@ impl Cache {
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
         let seq = next_seq(&tx)?;
-        upsert_row(&tx, task, seq)?;
+        upsert_row(&tx, task, seq, Writer::Hub)?;
         tx.commit()?;
         Ok(())
     }
@@ -822,6 +866,7 @@ pub(crate) mod tests {
                     vec![],
                     "2026-11-01T10:00:00.000Z",
                 ),
+                cache.mark().unwrap(),
             )
             .unwrap();
         let got = cache.get(&a.source).unwrap().unwrap();
@@ -839,6 +884,7 @@ pub(crate) mod tests {
             .apply(
                 &c,
                 &changes(vec![a2], vec![b.source.clone()], "2026-11-02T10:00:00.000Z"),
+                cache.mark().unwrap(),
             )
             .unwrap();
         assert_eq!(
@@ -856,7 +902,11 @@ pub(crate) mod tests {
         let cache = cache();
         let (c, other) = (container("work", "ds1"), container("work", "ds2"));
         let err = cache
-            .apply(&c, &changes(vec![task(&other, "x", "Stray")], vec![], "c"))
+            .apply(
+                &c,
+                &changes(vec![task(&other, "x", "Stray")], vec![], "c"),
+                cache.mark().unwrap(),
+            )
             .unwrap_err();
         assert!(err.to_string().contains("not in container"), "{err}");
         assert!(cache.query(&TaskFilter::default()).unwrap().is_empty());
@@ -873,6 +923,100 @@ pub(crate) mod tests {
         cache.upsert(&old).unwrap();
         assert_eq!(
             cache.get(&new.source).unwrap().unwrap().title,
+            "Renamed by the hub"
+        );
+    }
+
+    #[test]
+    fn a_sync_response_fetched_before_a_hub_write_never_undoes_it() {
+        let cache = cache();
+        let c = container("work", "ds1");
+        let old = task(&c, "a", "Before");
+        cache
+            .apply(
+                &c,
+                &changes(vec![old.clone()], vec![], "c0"),
+                cache.mark().unwrap(),
+            )
+            .unwrap();
+
+        // A pass starts and fetches the page; then the hub writes it. Both
+        // copies carry the same minute-precision edit time.
+        let pass_start = cache.mark().unwrap();
+        let mut written = old.clone();
+        written.title = "Renamed by the hub".into();
+        cache.upsert(&written).unwrap();
+        let changed = cache
+            .apply(&c, &changes(vec![old.clone()], vec![], "c1"), pass_start)
+            .unwrap();
+        assert_eq!(changed, 0);
+        assert_eq!(
+            cache.get(&old.source).unwrap().unwrap().title,
+            "Renamed by the hub"
+        );
+        // Nor does the stale pass remove it.
+        cache
+            .apply(
+                &c,
+                &changes(vec![], vec![old.source.clone()], "c1"),
+                pass_start,
+            )
+            .unwrap();
+        assert!(cache.get(&old.source).unwrap().is_some());
+
+        // A strictly newer copy from that pass does replace it.
+        let mut newer = old.clone();
+        newer.title = "Edited in Notion later".into();
+        newer.updated_at = "2026-11-01T10:01:00Z".parse().unwrap();
+        cache
+            .apply(&c, &changes(vec![newer.clone()], vec![], "c1"), pass_start)
+            .unwrap();
+        assert_eq!(cache.get(&old.source).unwrap().unwrap().title, newer.title);
+
+        // A pass that started after the hub's write treats an equal time
+        // with other content as the newer edit, as before.
+        cache.upsert(&written).unwrap();
+        let mut same_minute = newer.clone();
+        same_minute.title = "Edited again within the minute".into();
+        let later_pass = cache.mark().unwrap();
+        cache
+            .apply(
+                &c,
+                &changes(vec![same_minute.clone()], vec![], "c2"),
+                later_pass,
+            )
+            .unwrap();
+        assert_eq!(
+            cache.get(&old.source).unwrap().unwrap().title,
+            same_minute.title
+        );
+    }
+
+    #[test]
+    fn a_full_sync_keeps_a_task_the_hub_rewrote_during_the_pass() {
+        let cache = cache();
+        let c = container("work", "ds1");
+        let old = task(&c, "a", "Before");
+        cache
+            .apply(
+                &c,
+                &changes(vec![old.clone()], vec![], "c0"),
+                cache.mark().unwrap(),
+            )
+            .unwrap();
+        let mark = cache.mark().unwrap();
+        let mut written = old.clone();
+        written.title = "Renamed by the hub".into();
+        cache.upsert(&written).unwrap();
+        cache
+            .apply(&c, &changes(vec![old.clone()], vec![], "c1"), mark)
+            .unwrap();
+        assert_eq!(
+            cache.finish_full(&c, true, mark, "fp", Utc::now()).unwrap(),
+            0
+        );
+        assert_eq!(
+            cache.get(&old.source).unwrap().unwrap().title,
             "Renamed by the hub"
         );
     }
@@ -1085,13 +1229,18 @@ pub(crate) mod tests {
             .apply(
                 &c,
                 &changes(vec![kept.clone(), vanished.clone()], vec![], "c1"),
+                cache.mark().unwrap(),
             )
             .unwrap();
         cache.upsert(&elsewhere).unwrap();
 
         let mark = cache.mark().unwrap();
         cache
-            .apply(&c, &changes(vec![kept.clone()], vec![], "c2"))
+            .apply(
+                &c,
+                &changes(vec![kept.clone()], vec![], "c2"),
+                cache.mark().unwrap(),
+            )
             .unwrap();
         // The hub's own write during the full sync survives it.
         let created = task(&c, "new", "Created meanwhile");
@@ -1115,7 +1264,9 @@ pub(crate) mod tests {
     fn errors_are_recorded_and_cleared_by_the_next_success() {
         let cache = cache();
         let c = container("work", "ds1");
-        cache.apply(&c, &changes(vec![], vec![], "c1")).unwrap();
+        cache
+            .apply(&c, &changes(vec![], vec![], "c1"), cache.mark().unwrap())
+            .unwrap();
         cache.record_error(&c, "boom", Utc::now()).unwrap();
         let s = cache.state(&c).unwrap().unwrap();
         assert_eq!(s.last_error.as_deref(), Some("boom"));
@@ -1132,10 +1283,18 @@ pub(crate) mod tests {
         let cache = cache();
         let (a, b) = (container("work", "a"), container("work", "b"));
         cache
-            .apply(&a, &changes(vec![task(&a, "1", "A")], vec![], "c"))
+            .apply(
+                &a,
+                &changes(vec![task(&a, "1", "A")], vec![], "c"),
+                cache.mark().unwrap(),
+            )
             .unwrap();
         cache
-            .apply(&b, &changes(vec![task(&b, "2", "B")], vec![], "c"))
+            .apply(
+                &b,
+                &changes(vec![task(&b, "2", "B")], vec![], "c"),
+                cache.mark().unwrap(),
+            )
             .unwrap();
         let mut other_connector = task(&b, "3", "Calendar thing");
         other_connector.source.container.connector = "google".into();

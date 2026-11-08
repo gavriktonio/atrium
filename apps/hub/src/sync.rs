@@ -277,7 +277,7 @@ async fn sync_into(
         upserted += batch.upserted.len();
         removed += batch.removed.len();
         changed += cache
-            .apply(c, &batch)
+            .apply(c, &batch, mark)
             .map_err(|e| lifehub_core::Error::Unavailable(format!("task cache: {e:#}")))?;
         Ok(())
     };
