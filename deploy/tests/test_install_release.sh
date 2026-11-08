@@ -94,8 +94,9 @@ check "install refuses while the lock is held" fails_with "another install or ro
 check "rollback refuses while the lock is held" fails_with "another install or rollback" install_release rollback v4
 check "  current unchanged" test "$(current)" = v1
 check "  no staging dirs" no_staging
-kill "$holder" 2>/dev/null
-wait "$holder" 2>/dev/null
+# Let the holder finish: killing flock would leave its child holding the lock.
+wait "$holder"
+check "  lock is free again" flock -n "$R/opt/lifehub/install.lock" true
 
 export MOCK_RESTART_DELAY=1
 bin6=$(make_bin v6)
