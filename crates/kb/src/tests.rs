@@ -400,7 +400,7 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
         let query = crate::vector_bytes(&embedder.vector("shader cache rollout plan"));
         let table = "kb_vec_1";
         let conn = kb.db().conn().unwrap();
-        let ids = crate::vector_ranked(&conn, table, &query, None, &sources, 20).unwrap();
+        let ids = crate::vector_ranked(&conn, table, &query, None, &sources, None, 20).unwrap();
         let docs: Vec<String> = ids
             .iter()
             .map(|id| {
@@ -416,15 +416,16 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
         assert!(docs.contains(&"email:1".to_string()) && docs.contains(&"notion:1".to_string()));
 
         // Project and source filters together.
-        let ids = crate::vector_ranked(&conn, table, &query, Some("pix"), &sources, 20).unwrap();
+        let ids =
+            crate::vector_ranked(&conn, table, &query, Some("pix"), &sources, None, 20).unwrap();
         assert_eq!(ids.len(), 1);
 
         // A repeated source filter must not fill the pool with duplicates.
         let repeated: Vec<String> = std::iter::repeat_n("email".to_string(), 25)
             .chain(["notion".to_string()])
             .collect();
-        let once = crate::vector_ranked(&conn, table, &query, None, &sources, 20).unwrap();
-        let many = crate::vector_ranked(&conn, table, &query, None, &repeated, 20).unwrap();
+        let once = crate::vector_ranked(&conn, table, &query, None, &sources, None, 20).unwrap();
+        let many = crate::vector_ranked(&conn, table, &query, None, &repeated, None, 20).unwrap();
         assert_eq!(many, once);
     }
 
@@ -502,4 +503,59 @@ async fn scoped_search_filters_by_account_and_returns_the_chunk() {
         .await
         .unwrap();
     assert!(hits.is_empty());
+}
+
+#[tokio::test]
+async fn other_accounts_cannot_crowd_out_vector_results() {
+    let (kb, embedder) = kb();
+    let with_account = |id: String, account: &str, body: &str| {
+        let mut d = doc(&id, "notion-project-pages", None, "Notes", body);
+        d.metadata.insert("account".into(), account.into());
+        d
+    };
+    // 40 work pages match the query best, more than the KNN candidate pool.
+    for i in 0..40 {
+        kb.upsert(with_account(
+            format!("work:{i}"),
+            "work",
+            "quarterly roadmap review",
+        ))
+        .await
+        .unwrap();
+    }
+    kb.upsert(with_account(
+        "personal:1".into(),
+        "personal",
+        "quarterly roadmap for the garden",
+    ))
+    .await
+    .unwrap();
+
+    let query = crate::vector_bytes(&embedder.vector("quarterly roadmap review"));
+    let conn = kb.db().conn().unwrap();
+    let personal = vec!["personal".to_string()];
+    let ids =
+        crate::vector_ranked(&conn, "kb_vec_1", &query, None, &[], Some(&personal), 20).unwrap();
+    let docs: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            conn.query_row(
+                "SELECT document_id FROM kb_chunks WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(docs, ["personal:1"]);
+    // Unfiltered, the work pages fill the pool.
+    let all = crate::vector_ranked(&conn, "kb_vec_1", &query, None, &[], None, 20).unwrap();
+    assert_eq!(all.len(), 20);
+    assert!(!all.contains(&ids[0]));
+    let none: Vec<String> = Vec::new();
+    assert!(
+        crate::vector_ranked(&conn, "kb_vec_1", &query, None, &[], Some(&none), 20)
+            .unwrap()
+            .is_empty()
+    );
 }

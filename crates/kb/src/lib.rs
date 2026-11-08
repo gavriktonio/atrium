@@ -393,8 +393,15 @@ impl Kb {
             }
 
             if let Some((table, bytes)) = &query_vec {
-                let ids =
-                    vector_ranked(conn, table, bytes, project.as_deref(), &sources, candidates)?;
+                let ids = vector_ranked(
+                    conn,
+                    table,
+                    bytes,
+                    project.as_deref(),
+                    &sources,
+                    accounts.as_deref(),
+                    candidates,
+                )?;
                 let mut check = conn
                     .prepare(&format!(
                         "SELECT 1 FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
@@ -564,17 +571,25 @@ fn insert_vector(
 
 /// Nearest chunks to the query vector, best first, at most `candidates`.
 ///
-/// Filters run inside the KNN (vec0 metadata columns), so they apply before
-/// the top-k cut: with several sources there is one KNN per source and the
-/// results are merged by distance.
+/// Filters run inside the KNN, so they apply before the top-k cut and
+/// excluded chunks can never crowd out allowed ones: project and source
+/// through vec0 metadata columns (with several sources there is one KNN per
+/// source and the results are merged by distance), accounts through a
+/// `chunk_id IN (...)` constraint, which vec0 applies while it scans. With
+/// `accounts`, only chunks of documents whose `metadata.account` is listed
+/// match, as in [`Kb::search_scoped`].
 fn vector_ranked(
     conn: &Connection,
     table: &str,
     query: &[u8],
     project: Option<&str>,
     sources: &[String],
+    accounts: Option<&[String]>,
     candidates: usize,
 ) -> Result<Vec<i64>> {
+    if accounts.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
+    }
     let mut unique: Vec<&str> = sources.iter().map(String::as_str).collect();
     unique.sort_unstable();
     unique.dedup();
@@ -597,6 +612,15 @@ fn vector_ranked(
         if let Some(s) = source {
             sql.push_str(" AND v.source = ?");
             params.push(s.to_string().into());
+        }
+        if let Some(accounts) = accounts {
+            sql.push_str(&format!(
+                " AND v.chunk_id IN (SELECT c.id FROM kb_chunks c
+                     JOIN kb_documents d ON d.id = c.document_id
+                     WHERE json_extract(d.metadata, '$.account') IN ({}))",
+                vec!["?"; accounts.len()].join(", ")
+            ));
+            params.extend(accounts.iter().map(|a| a.clone().into()));
         }
         let mut stmt = conn.prepare(&sql).map_err(store_err)?;
         let rows = stmt
