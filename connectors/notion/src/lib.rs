@@ -7,6 +7,7 @@
 //! - [`discovery`]: project pages → databases → data sources, classified.
 //! - [`connector`]: the `lifehub_core` connector traits.
 //! - [`draft`]: mapping YAML skeletons for the mapping wizard.
+//! - [`content`]: page blocks as Markdown for the knowledge base.
 //! - [`idempotency`]: key → page records for idempotent creates.
 //!
 //! Owned by track M1.
@@ -14,6 +15,7 @@
 pub mod api;
 pub mod client;
 pub mod connector;
+pub mod content;
 pub mod discovery;
 pub mod draft;
 pub mod engine;
