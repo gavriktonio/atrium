@@ -239,6 +239,30 @@ Your VPS user may need to be in the `adm` or `systemd-journal` group (or use
 `sudo`). For more detail, set `Environment=RUST_LOG=debug` with
 `sudo systemctl edit lifehub-hub` and restart.
 
+## Tailnet access
+
+The hub binds to the VPS tailnet address (`100.67.16.14:7410`). Host
+firewalls allow all of `tailscale0`, but the tailnet's **Tailscale access
+policy** only lets peers reach this node (`tag:hermes-server`) on TCP 22, 80,
+443 and 8080, so other machines time out on 7410 even though `tailscale ping`
+works. Allow it in the admin console (Access controls) with a grant such as:
+
+```json
+{ "src": ["autogroup:member"], "dst": ["tag:hermes-server"], "ip": ["tcp:7410"] }
+```
+
+## Running hub commands on the VPS
+
+CLI subcommands need the secrets from `hub.env` and must run as `lifehub`:
+
+```sh
+sudo sh -c 'set -a; . /etc/lifehub/hub.env; set +a; exec runuser -u lifehub -- \
+  /opt/lifehub/current/lifehub-hub --config /etc/lifehub/hub.yaml notion tasks personal'
+```
+
+`/etc/lifehub/hub.yaml` marks `personal` as `writable: true` and `work`
+(TDN-TRL) as `writable: false`; writes to read-only accounts are refused.
+
 ## Troubleshooting
 
 - **Restart loop right after boot**: the tailnet IP is not up yet. The unit
