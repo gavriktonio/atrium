@@ -17,7 +17,7 @@ ai:
   ollama_url: http://antons-macbook-pro:11434
   ollama_model: qwen3.8:27b-dflash2-nvfp4
   # Fallback after Ollama: codex (ChatGPT subscription via the Codex CLI),
-  # openai (API key below) or none. See ADR 0007.
+  # openai (API key below) or none. See ADR 0008.
   cloud: codex
   codex_model: gpt-6-luna
   openai_model: gpt-6-luna
@@ -25,7 +25,7 @@ ai:
 
 kb:
   # One embedding space; every endpoint below must serve the same model.
-  # Changing the model means a new space and a re-embed (ADR 0007).
+  # Changing the model means a new space and a re-embed (ADR 0008).
   embedding_model: qwen3-embedding-0.6b
   embedding_dimensions: 1024
   embedders:

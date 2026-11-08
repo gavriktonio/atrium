@@ -3,7 +3,7 @@
 //! The knowledge base uses one embedding space (model + dimensions) at a
 //! time. Several endpoints can serve that space (the Mac, the desktop PC,
 //! llama.cpp on the VPS, a cloud host); [`FallbackEmbedder`] tries them in
-//! order (ADR 0007).
+//! order (ADR 0008).
 
 mod fallback;
 mod mock;

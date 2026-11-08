@@ -1,0 +1,67 @@
+name: Release
+# Builds a static linux x86_64 (musl) hub binary. The VPS is too small to
+# compile on, so this is the only supported way to produce a deployable build
+# (besides cargo-zigbuild on the Mac, see docs/deploy.md).
+# - tags v*: build and publish a GitHub release with the binary + sha256
+# - manual run or a PR touching this file: build and upload a workflow artifact
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+permissions:
+  contents: read
+
+env:
+  TARGET: x86_64-unknown-linux-musl
+  ASSET: lifehub-hub-x86_64-linux-musl
+  CC_x86_64_unknown_linux_musl: musl-gcc
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: musl
+      - run: cargo build --release --locked --target "$TARGET" -p lifehub-hub
+      - name: Package and check
+        run: |
+          mkdir dist
+          cp "target/$TARGET/release/lifehub-hub" "dist/$ASSET"
+          file "dist/$ASSET"
+          file "dist/$ASSET" | grep -Eq 'statically linked|static-pie linked'
+          version=$("dist/$ASSET" --version)
+          echo "$version"
+          if [[ $GITHUB_REF == refs/tags/v* && "v${version#lifehub-hub }" != "$GITHUB_REF_NAME" ]]; then
+            echo "::warning::tag $GITHUB_REF_NAME does not match binary version '$version'"
+          fi
+          (cd dist && sha256sum "$ASSET" > "$ASSET.sha256")
+          cat "dist/$ASSET.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -10,7 +10,7 @@
 //!   unreachable (the Mac is asleep), chunks are still keyword-searchable
 //!   and [`Kb::backfill_embeddings`] embeds them later.
 //! - Switching embedding model creates a new space with its own vec0 table;
-//!   backfill re-embeds everything into it (ADR 0007).
+//!   backfill re-embeds everything into it (ADR 0008).
 //! - Search fuses FTS5 (bm25) and vector (cosine) rankings with reciprocal
 //!   rank fusion and returns the best chunk per document.
 

@@ -41,7 +41,7 @@ const ALLOWED_ITEMS: &[&str] = &["agent_message", "reasoning", "error"];
 
 /// Runs jobs on the user's ChatGPT subscription through the official Codex
 /// CLI (`codex exec --output-schema`), which must be logged in with
-/// "Sign in with ChatGPT" for the user running the hub (ADR 0007).
+/// "Sign in with ChatGPT" for the user running the hub (ADR 0008).
 ///
 /// Captured text is untrusted, so each call:
 /// - disables every tool feature ([`DISABLED_FEATURES`]), web search,

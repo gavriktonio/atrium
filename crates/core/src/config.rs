@@ -96,6 +96,17 @@ impl Config {
             .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
         Self::from_yaml(&text)
     }
+
+    /// Names of every secret env var the config refers to (`*_env` fields).
+    /// When you add an `_env` field, add it here too.
+    pub fn secret_env_vars(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.notion.iter().map(|n| n.token_env.as_str()).collect();
+        names.extend(self.ai.as_ref().and_then(|ai| ai.openai_key_env.as_deref()));
+        if let Some(kb) = &self.kb {
+            names.extend(kb.embedders.iter().filter_map(|e| e.key_env.as_deref()));
+        }
+        names
+    }
 }
 
 /// Reads a secret from the environment variable named by an `_env` field.
@@ -113,5 +124,21 @@ mod tests {
         let c = Config::from_yaml(include_str!("../../../config/example.yaml")).unwrap();
         assert_eq!(c.notion.len(), 2);
         assert_eq!(c.notion[1].id, "work");
+        assert_eq!(
+            c.secret_env_vars(),
+            [
+                "LIFEHUB_NOTION_PERSONAL_TOKEN",
+                "LIFEHUB_NOTION_WORK_TOKEN",
+                "LIFEHUB_OPENAI_API_KEY"
+            ]
+        );
+    }
+
+    #[test]
+    fn embedder_keys_are_secrets() {
+        let mut c = Config::from_yaml(include_str!("../../../config/example.yaml")).unwrap();
+        let kb = c.kb.as_mut().unwrap();
+        kb.embedders[0].key_env = Some("LIFEHUB_EMBED_KEY".into());
+        assert!(c.secret_env_vars().contains(&"LIFEHUB_EMBED_KEY"));
     }
 }

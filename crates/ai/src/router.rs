@@ -1,5 +1,5 @@
 //! Picks a provider per job: local first, then the cloud, honouring the
-//! job's [`Privacy`] class and `hard` flag (ADR 0003, ADR 0007).
+//! job's [`Privacy`] class and `hard` flag (ADR 0003, ADR 0008).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

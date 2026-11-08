@@ -1,5 +1,5 @@
 //! AI router: picks a provider per job (local Qwen first, cloud fallback,
-//! ADR 0003 / ADR 0007) and runs structured-output requests.
+//! ADR 0003 / ADR 0008) and runs structured-output requests.
 //!
 //! - [`providers`]: Ollama, the ChatGPT subscription through the Codex CLI,
 //!   and the OpenAI API.

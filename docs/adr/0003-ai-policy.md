@@ -1,6 +1,6 @@
 # 0003: AI provider policy
 
-Status: Accepted (2026-11-08). Amended by [0007](0007-subscription-fallback-and-portable-embeddings.md):
+Status: Accepted (2026-11-08). Amended by [0008](0008-subscription-fallback-and-portable-embeddings.md):
 the cloud fallback is the ChatGPT subscription via the Codex CLI, and
 embeddings use Qwen3-Embedding-0.6B on the user's machines.
 

@@ -1,4 +1,4 @@
-# 0007: ChatGPT subscription fallback and portable embeddings
+# 0008: ChatGPT subscription fallback and portable embeddings
 
 Status: Accepted (2026-11-08). Amends [0003](0003-ai-policy.md).
 
