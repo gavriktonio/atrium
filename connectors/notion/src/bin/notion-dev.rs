@@ -140,7 +140,13 @@ impl Ctx {
 
     fn connector(&self, account: &str, roots: Vec<String>) -> Result<NotionConnector> {
         let mut c = NotionConnector::new(self.options()?);
-        c.add_account(account, NotionClient::new(self.token(account)?), roots);
+        // This tool only reads: its accounts are always read-only.
+        c.add_account_with(
+            account,
+            NotionClient::new(self.token(account)?),
+            roots,
+            false,
+        );
         Ok(c)
     }
 }
@@ -265,7 +271,7 @@ async fn main() -> Result<()> {
             data_source_id,
             account,
         } => {
-            let client = NotionClient::new(ctx.token(account)?);
+            let client = NotionClient::new(ctx.token(account)?).into_read_only();
             let ds = client
                 .retrieve_data_source(&normalize_id(data_source_id))
                 .await

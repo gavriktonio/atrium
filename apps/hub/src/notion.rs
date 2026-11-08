@@ -1,0 +1,687 @@
+//! `lifehub-hub notion ...`: the hub's Notion wiring. Builds the connector
+//! from the config with a durable idempotency store, and sends every write
+//! through the outbox so it is retried safely and recorded in the audit log.
+//!
+//! Writes are refused for accounts without `writable: true` in the config,
+//! both when a write is queued and again when it is sent.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use async_trait::async_trait;
+use chrono::NaiveDate;
+use clap::Subcommand;
+use lifehub_core::config::{Config, NotionAccount};
+use lifehub_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
+use lifehub_core::model::{Priority, SourceRef, TaskDraft, TaskStatus};
+use lifehub_notion::idempotency::{IdempotencyStore, KeyState};
+use lifehub_notion::schema::Schema;
+use lifehub_notion::{NotionConnector, NotionOptions};
+use lifehub_store::audit::AuditRecord;
+use lifehub_store::outbox::{Entry, NewEntry, Outbox, Retry, Status};
+use lifehub_store::{Db, Migration};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    name: "notion/0001_idempotency",
+    sql: "CREATE TABLE notion_idempotency (
+              scoped_key TEXT PRIMARY KEY,
+              state TEXT NOT NULL,
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );",
+}];
+
+/// Upper bound for one write, including the client's retries and Retry-After
+/// waits. Kept well under [`LEASE`] so an entry is never reclaimed while its
+/// write may still be in progress. A create cut off here leaves its
+/// idempotency key pending, and the next attempt looks for the page first.
+const DISPATCH_DEADLINE: Duration = Duration::from_secs(300);
+
+/// How long one attempt may hold an outbox entry before it can be reclaimed.
+/// Entries are claimed one at a time, right before they are sent, so this
+/// only has to cover one write including the client's own retries.
+const LEASE: Duration = Duration::from_secs(600);
+
+#[derive(Subcommand)]
+pub enum NotionCommand {
+    /// List an account's projects and their task/calendar data sources.
+    Discover { account: String },
+    /// Print a mapping YAML skeleton for a data source (save it under
+    /// `<config dir>/mappings/` and review it).
+    DraftMapping {
+        account: String,
+        data_source_id: String,
+    },
+    /// List open tasks in every mapped data source of an account.
+    Tasks {
+        account: String,
+        #[arg(long)]
+        due_before: Option<NaiveDate>,
+        #[arg(long)]
+        include_done: bool,
+    },
+    /// Queue and send a new task (writable accounts only).
+    CreateTask {
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        data_source: String,
+        #[arg(long)]
+        title: String,
+        /// urgent | high | medium | low
+        #[arg(long)]
+        priority: Option<String>,
+        /// todo | in_progress | blocked | done | cancelled
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        due: Option<NaiveDate>,
+        /// Page body (Markdown).
+        #[arg(long)]
+        body: Option<String>,
+        /// Idempotency key; a new one is generated if omitted. Re-running
+        /// with the same key never creates a second page.
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Queue and send an update to an existing task (writable accounts only).
+    UpdateTask {
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        data_source: String,
+        #[arg(long)]
+        page: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        due: Option<NaiveDate>,
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Send queued Notion writes that are due (e.g. retries).
+    Flush,
+}
+
+/// Idempotency records in the hub's SQLite database.
+pub struct SqliteIdempotencyStore {
+    db: Db,
+}
+
+impl SqliteIdempotencyStore {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+}
+
+fn store_err(e: impl std::fmt::Display) -> lifehub_core::Error {
+    lifehub_core::Error::Unavailable(format!("idempotency store: {e}"))
+}
+
+#[async_trait]
+impl IdempotencyStore for SqliteIdempotencyStore {
+    async fn get(&self, scoped_key: &str) -> lifehub_core::Result<Option<KeyState>> {
+        let db = self.db.clone();
+        let key = scoped_key.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.conn().map_err(store_err)?;
+            let text: Option<String> = conn
+                .query_row(
+                    "SELECT state FROM notion_idempotency WHERE scoped_key = ?1",
+                    [&key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(store_err)?;
+            text.map(|t| serde_json::from_str(&t).map_err(store_err))
+                .transpose()
+        })
+        .await
+        .map_err(store_err)?
+    }
+
+    async fn put(&self, scoped_key: &str, state: KeyState) -> lifehub_core::Result<()> {
+        let db = self.db.clone();
+        let key = scoped_key.to_owned();
+        let text = serde_json::to_string(&state).map_err(store_err)?;
+        tokio::task::spawn_blocking(move || {
+            db.conn()
+                .map_err(store_err)?
+                .execute(
+                    "INSERT INTO notion_idempotency (scoped_key, state) VALUES (?1, ?2)
+                     ON CONFLICT(scoped_key) DO UPDATE
+                     SET state = excluded.state, updated_at = datetime('now')",
+                    [&key, &text],
+                )
+                .map_err(store_err)?;
+            Ok(())
+        })
+        .await
+        .map_err(store_err)?
+    }
+
+    async fn remove(&self, scoped_key: &str) -> lifehub_core::Result<()> {
+        let db = self.db.clone();
+        let key = scoped_key.to_owned();
+        tokio::task::spawn_blocking(move || {
+            db.conn()
+                .map_err(store_err)?
+                .execute(
+                    "DELETE FROM notion_idempotency WHERE scoped_key = ?1",
+                    [&key],
+                )
+                .map_err(store_err)?;
+            Ok(())
+        })
+        .await
+        .map_err(store_err)?
+    }
+}
+
+/// What a queued Notion write does. Stored as the outbox payload.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Write {
+    Create {
+        draft: TaskDraft,
+    },
+    Update {
+        task: SourceRef,
+        title: Option<String>,
+        status: Option<TaskStatus>,
+        priority: Option<Priority>,
+        due: Option<NaiveDate>,
+    },
+}
+
+pub struct Hub {
+    config: Config,
+    connector: NotionConnector,
+    outbox: Outbox,
+}
+
+impl Hub {
+    /// Builds the one connector instance for all accounts (the idempotency
+    /// store requires a single instance per store).
+    pub fn open(config: Config, config_path: &Path, db: Db) -> anyhow::Result<Self> {
+        db.migrate(lifehub_store::outbox::MIGRATIONS)?;
+        db.migrate(MIGRATIONS)?;
+        let mut connector = NotionConnector::from_config(&config.notion, NotionOptions::default())?
+            .with_idempotency_store(Arc::new(SqliteIdempotencyStore::new(db.clone())));
+        let base = config_path.parent().unwrap_or(Path::new("."));
+        let mappings = base.join(&config.hub.config_dir).join("mappings");
+        if mappings.is_dir() {
+            let n = connector.load_mappings_dir(&mappings)?;
+            tracing::info!(count = n, dir = %mappings.display(), "loaded mappings");
+        }
+        Ok(Self {
+            config,
+            connector,
+            outbox: Outbox::new(db),
+        })
+    }
+
+    fn account(&self, id: &str) -> anyhow::Result<&NotionAccount> {
+        self.config
+            .notion
+            .iter()
+            .find(|a| a.id == id)
+            .with_context(|| format!("unknown notion account {id:?}"))
+    }
+
+    fn require_writable(&self, id: &str) -> anyhow::Result<()> {
+        if !self.account(id)?.writable {
+            bail!("notion account {id:?} is read-only (set `writable: true` to allow writes)");
+        }
+        Ok(())
+    }
+
+    pub async fn run(&self, cmd: NotionCommand) -> anyhow::Result<()> {
+        match cmd {
+            NotionCommand::Discover { account } => self.discover(&account).await,
+            NotionCommand::DraftMapping {
+                account,
+                data_source_id,
+            } => {
+                self.account(&account)?;
+                let ds = self
+                    .connector
+                    .client(&account)?
+                    .retrieve_data_source(&data_source_id)
+                    .await?;
+                print!(
+                    "{}",
+                    lifehub_notion::draft::draft_mapping(&account, &Schema::from_data_source(&ds))
+                );
+                Ok(())
+            }
+            NotionCommand::Tasks {
+                account,
+                due_before,
+                include_done,
+            } => self.tasks(&account, due_before, include_done).await,
+            NotionCommand::CreateTask {
+                account,
+                data_source,
+                title,
+                priority,
+                status,
+                due,
+                body,
+                key,
+            } => {
+                let draft = TaskDraft {
+                    title,
+                    target: Some(self.connector.container(&account, &data_source)),
+                    status: status.as_deref().map(parse).transpose()?,
+                    priority: priority.as_deref().map(parse).transpose()?,
+                    due,
+                    body,
+                    ..TaskDraft::default()
+                };
+                self.queue_and_send(&account, "task.create", Write::Create { draft }, key)
+                    .await
+            }
+            NotionCommand::UpdateTask {
+                account,
+                data_source,
+                page,
+                title,
+                priority,
+                status,
+                due,
+                key,
+            } => {
+                let write = Write::Update {
+                    task: SourceRef {
+                        container: self.connector.container(&account, &data_source),
+                        external_id: page,
+                    },
+                    title,
+                    status: status.as_deref().map(parse).transpose()?,
+                    priority: priority.as_deref().map(parse).transpose()?,
+                    due,
+                };
+                self.queue_and_send(&account, "task.update", write, key)
+                    .await
+            }
+            NotionCommand::Flush => {
+                // Read-only accounts too: their queued writes are failed
+                // permanently instead of waiting to be sent if the account
+                // is made writable again later.
+                let mut errors = 0;
+                for a in &self.config.notion {
+                    if let Err(e) = self.flush(&a.id).await {
+                        eprintln!("{}: {e}", a.id);
+                        errors += 1;
+                    }
+                }
+                if errors > 0 {
+                    bail!("{errors} account(s) had refused writes");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn discover(&self, account: &str) -> anyhow::Result<()> {
+        self.account(account)?;
+        let d = self.connector.discover(account).await?;
+        for p in &d.projects {
+            println!("project {:?}  page={}", p.title, p.page_id);
+            for c in &p.containers {
+                println!(
+                    "  [{:?}] {}  data_source={}",
+                    c.classification.kind, c.name, c.data_source_id
+                );
+            }
+        }
+        for c in &d.unattached {
+            println!(
+                "unattached [{:?}] {}  data_source={}",
+                c.classification.kind, c.name, c.data_source_id
+            );
+        }
+        Ok(())
+    }
+
+    async fn tasks(
+        &self,
+        account: &str,
+        due_before: Option<NaiveDate>,
+        include_done: bool,
+    ) -> anyhow::Result<()> {
+        self.account(account)?;
+        let containers: Vec<_> = self
+            .connector
+            .task_containers()
+            .await?
+            .into_iter()
+            .filter(|c| c.account == account)
+            .collect();
+        let mut tasks = Vec::new();
+        for c in containers {
+            // Unmapped data sources are skipped, not fatal.
+            if let Err(e) = self.connector.mapper(&c).await {
+                tracing::debug!(container = %c.container_id, error = %e, "skipping");
+                continue;
+            }
+            let query = TaskQuery {
+                containers: vec![c],
+                due_on_or_before: due_before,
+                include_done,
+            };
+            tasks.extend(self.connector.list_tasks(&query).await?);
+        }
+        tasks.sort_by(|a, b| a.due.cmp(&b.due).then(a.title.cmp(&b.title)));
+        for t in &tasks {
+            println!(
+                "{}  {:<11}  {:<7}  {}  [{}]",
+                t.due
+                    .map(|d| d.to_string())
+                    .unwrap_or_else(|| "—".repeat(10)),
+                t.status
+                    .as_ref()
+                    .map(|s| format!("{s:?}"))
+                    .unwrap_or_default(),
+                t.priority.map(|p| format!("{p:?}")).unwrap_or_default(),
+                t.title,
+                t.source.external_id
+            );
+        }
+        println!("{} tasks", tasks.len());
+        Ok(())
+    }
+
+    async fn queue_and_send(
+        &self,
+        account: &str,
+        action: &str,
+        write: Write,
+        key: Option<String>,
+    ) -> anyhow::Result<()> {
+        self.require_writable(account)?;
+        let key = key.unwrap_or_else(|| format!("cli:{}", uuid::Uuid::new_v4()));
+        let connector = format!("notion:{account}");
+        let payload = serde_json::to_value(&write)?;
+        let queued = self.outbox.enqueue(&NewEntry {
+            idempotency_key: &key,
+            connector: &connector,
+            action,
+            payload: &payload,
+        })?;
+        println!("queued outbox #{} (key {key})", queued.id());
+        self.flush(account).await
+    }
+
+    /// Sends every due write queued for `account`, one claim at a time.
+    /// Refused writes are failed permanently; the first refusal is returned
+    /// after the rest of the queue has been processed.
+    async fn flush(&self, account: &str) -> anyhow::Result<()> {
+        let connector = format!("notion:{account}");
+        if self.require_writable(account).is_err() {
+            // Fail everything queued, including writes still backing off,
+            // so nothing is sent if the account is made writable again.
+            let n = self
+                .outbox
+                .cancel_pending(&connector, "notion account is read-only")?;
+            if n > 0 {
+                bail!("failed {n} queued write(s) for read-only notion account {account:?}");
+            }
+            return Ok(());
+        }
+        let mut refused = None;
+        while let Some(entry) = self.outbox.claim(Some(&connector), 1, LEASE)?.pop() {
+            if let Err(e) = self.send(account, &connector, entry).await {
+                refused.get_or_insert(e);
+            }
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
+    async fn send(&self, account: &str, connector: &str, entry: Entry) -> anyhow::Result<()> {
+        let claim = entry.claim();
+        if let Err(e) = self.require_writable(account) {
+            self.outbox.fail(claim, &e.to_string(), Retry::Never)?;
+            return Err(e);
+        }
+        let write: Write = match serde_json::from_value(entry.payload.clone()) {
+            Ok(w) => w,
+            Err(e) => {
+                self.outbox
+                    .fail(claim, &format!("bad payload: {e}"), Retry::Never)?;
+                return Ok(());
+            }
+        };
+        // The target must be in the same (writable) account the entry was
+        // queued under; never trust the payload alone.
+        let target = match &write {
+            Write::Create { draft } => draft.target.as_ref(),
+            Write::Update { task, .. } => Some(&task.container),
+        };
+        let target_ok = target.is_some_and(|t| t.connector == "notion" && t.account == account);
+        if !target_ok {
+            let msg = format!("write target {target:?} is not in notion account {account:?}");
+            self.outbox.fail(claim, &msg, Retry::Never)?;
+            bail!(msg);
+        }
+        let dispatch = async {
+            match &write {
+                Write::Create { draft } => {
+                    self.connector
+                        .create_task(draft, &entry.idempotency_key)
+                        .await
+                }
+                Write::Update {
+                    task,
+                    title,
+                    status,
+                    priority,
+                    due,
+                } => {
+                    let patch = TaskPatch {
+                        title: title.clone(),
+                        status: status.clone(),
+                        priority: *priority,
+                        due: due.map(Some),
+                    };
+                    self.connector.update_task(task, &patch).await
+                }
+            }
+        };
+        let result = tokio::time::timeout(DISPATCH_DEADLINE, dispatch)
+            .await
+            .unwrap_or_else(|_| {
+                Err(lifehub_core::Error::NeedsReconciliation(format!(
+                    "write did not finish within {}s",
+                    DISPATCH_DEADLINE.as_secs()
+                )))
+            });
+        match result {
+            Ok(task) => {
+                let detail = json!({ "title": task.title, "url": task.url });
+                self.outbox.complete(
+                    claim,
+                    &AuditRecord {
+                        connector,
+                        action: &entry.action,
+                        target: Some(&task.source.external_id),
+                        detail: Some(&detail),
+                    },
+                )?;
+                println!(
+                    "sent outbox #{}: {} {:?} → {}",
+                    entry.id,
+                    entry.action,
+                    task.title,
+                    task.url.as_deref().unwrap_or(&task.source.external_id)
+                );
+            }
+            Err(e) => {
+                let retry = retry_for(&e);
+                let status = self.outbox.fail(claim, &e.to_string(), retry)?;
+                let what = match status {
+                    Status::Pending => "will retry",
+                    _ => "gave up",
+                };
+                eprintln!("outbox #{} failed ({what}): {e}", entry.id);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How the outbox should treat a connector error.
+fn retry_for(e: &lifehub_core::Error) -> Retry {
+    use lifehub_core::Error as E;
+    match e {
+        E::RateLimited(secs) => Retry::After(Duration::from_secs(*secs)),
+        // The create may have landed; the connector looks for it on the next
+        // attempt and keeps the key pending until it is found or resolved.
+        E::NeedsReconciliation(_) => Retry::After(Duration::from_secs(60)),
+        E::Unavailable(_) | E::Connector { .. } | E::Other(_) => Retry::Backoff,
+        E::Config(_) | E::NotFound(_) | E::Mapping(_) => Retry::Never,
+    }
+}
+
+/// Parses a canonical enum value such as `high` or `in_progress`.
+fn parse<T: serde::de::DeserializeOwned>(s: &str) -> anyhow::Result<T> {
+    serde_json::from_value(json!(s)).with_context(|| format!("invalid value {s:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> SqliteIdempotencyStore {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate(MIGRATIONS).unwrap();
+        SqliteIdempotencyStore::new(db)
+    }
+
+    #[tokio::test]
+    async fn store_round_trips_states() {
+        let s = store();
+        assert_eq!(s.get("k").await.unwrap(), None);
+        let pending = KeyState::Pending {
+            started_at: chrono::Utc::now(),
+        };
+        s.put("k", pending.clone()).await.unwrap();
+        assert_eq!(s.get("k").await.unwrap(), Some(pending));
+        let committed = KeyState::Committed {
+            page_id: "p1".into(),
+        };
+        s.put("k", committed.clone()).await.unwrap();
+        assert_eq!(s.get("k").await.unwrap(), Some(committed));
+        s.remove("k").await.unwrap();
+        assert_eq!(s.get("k").await.unwrap(), None);
+    }
+
+    #[test]
+    fn retry_policy_by_error() {
+        use lifehub_core::Error as E;
+        assert_eq!(
+            retry_for(&E::RateLimited(7)),
+            Retry::After(Duration::from_secs(7))
+        );
+        assert_eq!(retry_for(&E::Mapping("x".into())), Retry::Never);
+        assert!(matches!(
+            retry_for(&E::NeedsReconciliation("x".into())),
+            Retry::After(_)
+        ));
+    }
+
+    /// The example config, with tokens read from `PATH` (always set, never
+    /// used: these tests make no network calls).
+    fn config(writable: bool) -> Config {
+        let mut c = Config::from_yaml(include_str!("../../../config/example.yaml")).unwrap();
+        for a in &mut c.notion {
+            a.writable = writable && a.id == "personal";
+            a.token_env = "PATH".into();
+        }
+        c
+    }
+
+    #[tokio::test]
+    async fn writes_to_read_only_accounts_are_refused_before_queueing() {
+        let db = Db::open_in_memory().unwrap();
+        let hub = Hub::open(config(true), Path::new("config/example.yaml"), db).unwrap();
+        let err = hub
+            .run(NotionCommand::CreateTask {
+                account: "work".into(),
+                data_source: "00000000-0000-0000-0000-000000000000".into(),
+                title: "must not be written".into(),
+                priority: None,
+                status: None,
+                due: None,
+                body: None,
+                key: Some("k1".into()),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("read-only"), "{err}");
+        assert!(hub.outbox.counts().unwrap().is_empty(), "nothing queued");
+    }
+
+    #[tokio::test]
+    async fn a_payload_targeting_another_account_is_never_sent() {
+        let db = Db::open_in_memory().unwrap();
+        let hub = Hub::open(config(true), Path::new("config/example.yaml"), db).unwrap();
+        // Queued under the writable account, but aimed at the read-only one.
+        let payload = serde_json::to_value(Write::Create {
+            draft: TaskDraft {
+                title: "x".into(),
+                target: Some(
+                    hub.connector
+                        .container("work", "00000000000000000000000000000000"),
+                ),
+                ..TaskDraft::default()
+            },
+        })
+        .unwrap();
+        hub.outbox
+            .enqueue(&NewEntry {
+                idempotency_key: "k3",
+                connector: "notion:personal",
+                action: "task.create",
+                payload: &payload,
+            })
+            .unwrap();
+        let err = hub.flush("personal").await.unwrap_err();
+        assert!(err.to_string().contains("not in notion account"), "{err}");
+        assert_eq!(hub.outbox.counts().unwrap(), vec![(Status::Failed, 1)]);
+    }
+
+    #[tokio::test]
+    async fn queued_writes_for_an_account_made_read_only_are_never_sent() {
+        let db = Db::open_in_memory().unwrap();
+        let hub = Hub::open(config(false), Path::new("config/example.yaml"), db).unwrap();
+        // Queued while it was writable (simulated by enqueuing directly).
+        let payload = serde_json::to_value(Write::Create {
+            draft: TaskDraft {
+                title: "x".into(),
+                ..TaskDraft::default()
+            },
+        })
+        .unwrap();
+        hub.outbox
+            .enqueue(&NewEntry {
+                idempotency_key: "k2",
+                connector: "notion:personal",
+                action: "task.create",
+                payload: &payload,
+            })
+            .unwrap();
+        // The public `flush` command covers read-only accounts too.
+        assert!(hub.run(NotionCommand::Flush).await.is_err());
+        assert_eq!(hub.outbox.counts().unwrap(), vec![(Status::Failed, 1)]);
+    }
+}

@@ -35,6 +35,9 @@ pub enum NotionError {
     },
     #[error("notion rate limited, retry after {retry_after}s")]
     RateLimited { retry_after: u64 },
+    /// The client is read-only and the request would write; nothing was sent.
+    #[error("notion account is read-only: refused {method} {path}")]
+    ReadOnly { method: String, path: String },
     /// No usable response. `maybe_sent` is false only when the request
     /// certainly never reached Notion (connection refused, bad request).
     #[error("notion transport: {message}")]
@@ -65,7 +68,7 @@ impl NotionError {
             NotionError::Transport { maybe_sent, .. } => *maybe_sent,
             NotionError::Api { status, .. } => matches!(status, 500 | 502 | 503 | 504),
             NotionError::Decode { .. } => true,
-            NotionError::RateLimited { .. } => false,
+            NotionError::RateLimited { .. } | NotionError::ReadOnly { .. } => false,
         }
     }
 
@@ -88,6 +91,7 @@ impl From<NotionError> for lifehub_core::Error {
         use lifehub_core::Error;
         match e {
             NotionError::RateLimited { retry_after } => Error::RateLimited(retry_after),
+            e @ NotionError::ReadOnly { .. } => Error::Config(e.to_string()),
             NotionError::Transport { message, .. } => {
                 Error::Unavailable(format!("notion: {message}"))
             }
@@ -178,6 +182,9 @@ pub struct ClientOptions {
     /// Retries after 429/529 and, for repeatable requests, 5xx/transport errors.
     pub max_retries: u32,
     pub timeout: Duration,
+    /// Refuse every request that could write (anything but GET, a data
+    /// source query or a search) before it is sent.
+    pub read_only: bool,
 }
 
 impl Default for ClientOptions {
@@ -187,8 +194,64 @@ impl Default for ClientOptions {
             min_interval: Duration::from_millis(334),
             max_retries: 4,
             timeout: Duration::from_secs(30),
+            read_only: false,
         }
     }
+}
+
+/// A path built from ids must not be able to change the route: no dot
+/// segments, empty segments, query or fragment markers or whitespace.
+/// Percent-escapes are allowed, since Notion property ids arrive encoded
+/// (e.g. `pj%3A1`, `f%5C%5C%3Ap`) and must be passed unchanged, except
+/// escapes for `.`, `/`, `?`, `#`, `%` and control characters, which could
+/// re-route the request once decoded.
+fn is_plain_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/v1/") else {
+        return false;
+    };
+    rest.split('/').all(|segment| {
+        let bytes = segment.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'%' => match segment
+                    .get(i + 1..i + 3)
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
+                    Some(b)
+                        if (0x20..0x7f).contains(&b)
+                            && !matches!(b, b'.' | b'/' | b'?' | b'#' | b'%') =>
+                    {
+                        i += 3
+                    }
+                    _ => return false,
+                },
+                c if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') => i += 1,
+                _ => return false,
+            }
+        }
+        !segment.is_empty()
+    })
+}
+
+/// Requests a read-only client may send: GETs, data source queries and
+/// searches (POSTs that only read). Matched against the exact routes.
+fn is_read_request(method: &Method, path: &str) -> bool {
+    if !is_plain_path(path) {
+        return false;
+    }
+    if *method == Method::GET {
+        return true;
+    }
+    if *method != Method::POST {
+        return false;
+    }
+    if path == "/v1/search" {
+        return true;
+    }
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(segments.as_slice(), ["v1", "data_sources", id, "query"]
+        if id.len() >= 32 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
 }
 
 /// Whether a failed request may be sent again without side effects.
@@ -252,6 +315,19 @@ impl NotionClient {
         Self::with_options(token, ClientOptions::default())
     }
 
+    /// The same client, refusing every write (see [`ClientOptions::read_only`]).
+    pub fn into_read_only(self) -> Self {
+        let options = ClientOptions {
+            read_only: true,
+            ..self.inner.options.clone()
+        };
+        Self::with_options(self.inner.token.clone(), options)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.inner.options.read_only
+    }
+
     pub fn with_options(token: impl Into<String>, options: ClientOptions) -> Self {
         let http = reqwest::Client::builder()
             .timeout(options.timeout)
@@ -276,6 +352,20 @@ impl NotionClient {
         body: Option<&Value>,
         repeat: Repeat,
     ) -> NResult<T> {
+        // Ids are interpolated into paths; refuse anything that could
+        // re-route the request (e.g. `../`), for every client.
+        if !is_plain_path(path) {
+            return Err(NotionError::Transport {
+                message: format!("refusing unsafe request path {path:?}"),
+                maybe_sent: false,
+            });
+        }
+        if self.inner.options.read_only && !is_read_request(&method, path) {
+            return Err(NotionError::ReadOnly {
+                method: method.to_string(),
+                path: path.to_owned(),
+            });
+        }
         let url = format!(
             "{}{}",
             self.inner.options.base_url.trim_end_matches('/'),
@@ -604,6 +694,42 @@ impl NotionClient {
 }
 
 #[cfg(test)]
+mod read_only_tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_read_routes_pass() {
+        let ds = "/v1/data_sources/1f2e3d4c5b6a79881f2e3d4c5b6a7988/query";
+        assert!(is_read_request(&Method::POST, ds));
+        assert!(is_read_request(&Method::POST, "/v1/search"));
+        assert!(is_read_request(&Method::GET, "/v1/pages/abc"));
+        for bad in [
+            "/v1/data_sources/../file_uploads?ignored=/query",
+            "/v1/data_sources/x/query",
+            "/v1/data_sources/1f2e3d4c5b6a79881f2e3d4c5b6a7988/../../pages/query",
+            "/v1/data_sources/%2e%2e/query",
+            "/v1/data_sources/%2E%2E%2Ffile_uploads%3F/query",
+            "/v1/pages",
+        ] {
+            assert!(!is_read_request(&Method::POST, bad), "{bad}");
+        }
+        assert!(!is_read_request(&Method::PATCH, "/v1/pages/abc"));
+        assert!(!is_read_request(&Method::GET, "/v1/pages/../file_uploads"));
+        // Encoded property ids are passed unchanged.
+        for ok in ["pj%3A1", "f%5C%5C%3Ap", "%3E%7Cx%5B"] {
+            let p = format!("/v1/pages/abc/properties/{ok}");
+            assert!(is_read_request(&Method::GET, &p), "{p}");
+        }
+        for bad in [
+            "%2e%2e", "%2F", "a%3Fb", "a%23b", "%252e", "a%0Ab", "a%7F", "a%zz", "a.b", "",
+        ] {
+            let p = format!("/v1/pages/abc/properties/{bad}");
+            assert!(!is_plain_path(&p), "{p}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use wiremock::matchers::{body_partial_json, header, method, path};
@@ -617,6 +743,7 @@ mod tests {
                 min_interval: Duration::from_millis(1),
                 max_retries: 2,
                 timeout: Duration::from_secs(5),
+                read_only: false,
             },
         )
     }
@@ -840,6 +967,7 @@ mod tests {
                 min_interval: Duration::from_millis(1),
                 max_retries: 0,
                 timeout: Duration::from_secs(5),
+                read_only: false,
             },
         );
         let err = c.retrieve_page("p1").await.unwrap_err();

@@ -406,6 +406,25 @@ impl Outbox {
         .transpose()
     }
 
+    /// Fails every pending entry of `connector` now, whatever its retry
+    /// time, e.g. when writes to that account are no longer allowed. Entries
+    /// whose lease expired (their worker died) are failed too; entries still
+    /// held by a live claim are left to their worker. Returns how many were
+    /// failed.
+    pub fn cancel_pending(&self, connector: &str, reason: &str) -> Result<usize> {
+        let now = self.now();
+        let conn = self.db.conn()?;
+        Ok(conn.execute(
+            "UPDATE outbox
+             SET status = 'failed', claimed_until = NULL, last_error = ?2,
+                 updated_at = datetime('now')
+             WHERE connector = ?1
+               AND (status = 'pending'
+                    OR (status = 'in_flight' AND claimed_until <= ?3))",
+            params![connector, reason, now],
+        )?)
+    }
+
     /// Number of entries per status, for health and metrics.
     pub fn counts(&self) -> Result<Vec<(Status, i64)>> {
         let conn = self.db.conn()?;
@@ -427,6 +446,58 @@ mod tests {
     use super::*;
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn cancel_pending_fails_only_that_connectors_pending_entries() {
+        let (outbox, now) = setup();
+        let p = json!({});
+        for (key, conn) in [
+            ("a", "notion:work"),
+            ("b", "notion:work"),
+            ("c", "notion:personal"),
+        ] {
+            outbox
+                .enqueue(&NewEntry {
+                    idempotency_key: key,
+                    connector: conn,
+                    action: "x",
+                    payload: &p,
+                })
+                .unwrap();
+        }
+        // "b" is backing off: not due, but must still be cancelled.
+        let b = outbox.claim(Some("notion:work"), 2, LEASE).unwrap();
+        outbox.fail(b[1].claim(), "boom", Retry::Backoff).unwrap();
+        let a = outbox.get(b[0].id).unwrap().unwrap();
+        assert_eq!(a.status, Status::InFlight);
+        now.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            outbox.cancel_pending("notion:work", "read-only").unwrap(),
+            1
+        );
+        let cancelled = outbox.get(b[1].id).unwrap().unwrap();
+        assert_eq!(cancelled.status, Status::Failed);
+        assert_eq!(cancelled.last_error.as_deref(), Some("read-only"));
+        // In-flight and other connectors are untouched.
+        assert_eq!(
+            outbox.get(b[0].id).unwrap().unwrap().status,
+            Status::InFlight
+        );
+        assert_eq!(
+            outbox
+                .claim(Some("notion:personal"), 5, LEASE)
+                .unwrap()
+                .len(),
+            1
+        );
+        // Once that claim's lease expires (its worker died), it is cancelled too.
+        now.fetch_add(LEASE.as_secs() as i64, Ordering::SeqCst);
+        assert_eq!(
+            outbox.cancel_pending("notion:work", "read-only").unwrap(),
+            1
+        );
+        assert_eq!(outbox.get(b[0].id).unwrap().unwrap().status, Status::Failed);
+    }
 
     fn setup() -> (Outbox, Arc<AtomicI64>) {
         let db = Db::open_in_memory().unwrap();

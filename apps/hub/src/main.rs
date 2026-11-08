@@ -2,6 +2,7 @@
 
 mod backup;
 mod checks;
+mod notion;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -51,6 +52,9 @@ enum Command {
     },
     /// Integrity-check a database or backup file (opened read-only).
     Verify { file: PathBuf },
+    /// Inspect Notion and send task writes through the outbox.
+    #[command(subcommand)]
+    Notion(notion::NotionCommand),
 }
 
 #[derive(Serialize)]
@@ -141,6 +145,7 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
     let db = Db::open(&db_path(&config))?;
     db.migrate(outbox::MIGRATIONS)?;
+    db.migrate(notion::MIGRATIONS)?;
 
     let listener = tokio::net::TcpListener::bind(config.hub.bind)
         .await
@@ -188,6 +193,14 @@ async fn main() -> anyhow::Result<ExitCode> {
                 .await??;
         }
         Some(Command::Verify { .. }) => unreachable!("handled above"),
+        Some(Command::Notion(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            notion::Hub::open(config, &args.config, db)?
+                .run(cmd)
+                .await?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

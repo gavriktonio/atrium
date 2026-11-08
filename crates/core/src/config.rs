@@ -42,6 +42,10 @@ pub struct NotionAccount {
     /// Pages whose children are project pages. Empty = search all shared pages.
     #[serde(default)]
     pub project_roots: Vec<String>,
+    /// Whether lifehub may write to this workspace. Off by default: an
+    /// account is read-only unless the config says `writable: true`.
+    #[serde(default)]
+    pub writable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,7 +92,18 @@ pub struct EmbedderEndpoint {
 
 impl Config {
     pub fn from_yaml(text: &str) -> Result<Self> {
-        serde_yaml_ng::from_str(text).map_err(|e| Error::Config(e.to_string()))
+        let config: Self =
+            serde_yaml_ng::from_str(text).map_err(|e| Error::Config(e.to_string()))?;
+        let mut ids = std::collections::BTreeSet::new();
+        for a in &config.notion {
+            if !ids.insert(a.id.as_str()) {
+                return Err(Error::Config(format!(
+                    "duplicate notion account {:?}",
+                    a.id
+                )));
+            }
+        }
+        Ok(config)
     }
 
     pub fn load(path: &std::path::Path) -> Result<Self> {
@@ -132,6 +147,13 @@ mod tests {
                 "LIFEHUB_OPENAI_API_KEY"
             ]
         );
+    }
+
+    #[test]
+    fn duplicate_notion_accounts_are_rejected() {
+        let yaml = "hub: { bind: 127.0.0.1:7410, data_dir: d }\nnotion:\n  - { id: a, token_env: X, writable: true }\n  - { id: a, token_env: Y }\n";
+        let err = Config::from_yaml(yaml).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
     }
 
     #[test]

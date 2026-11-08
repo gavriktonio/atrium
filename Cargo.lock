@@ -1230,12 +1230,15 @@ name = "lifehub-hub"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "chrono",
  "clap",
  "http-body-util",
  "lifehub-core",
+ "lifehub-notion",
  "lifehub-store",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -1243,6 +1246,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
