@@ -408,14 +408,20 @@ impl Outbox {
 
     /// Fails every pending entry of `connector` now, whatever its retry
     /// time, e.g. when writes to that account are no longer allowed. Entries
-    /// in flight are left to their worker. Returns how many were failed.
+    /// whose lease expired (their worker died) are failed too; entries still
+    /// held by a live claim are left to their worker. Returns how many were
+    /// failed.
     pub fn cancel_pending(&self, connector: &str, reason: &str) -> Result<usize> {
+        let now = self.now();
         let conn = self.db.conn()?;
         Ok(conn.execute(
             "UPDATE outbox
-             SET status = 'failed', last_error = ?2, updated_at = datetime('now')
-             WHERE connector = ?1 AND status = 'pending'",
-            params![connector, reason],
+             SET status = 'failed', claimed_until = NULL, last_error = ?2,
+                 updated_at = datetime('now')
+             WHERE connector = ?1
+               AND (status = 'pending'
+                    OR (status = 'in_flight' AND claimed_until <= ?3))",
+            params![connector, reason, now],
         )?)
     }
 
@@ -484,6 +490,13 @@ mod tests {
                 .len(),
             1
         );
+        // Once that claim's lease expires (its worker died), it is cancelled too.
+        now.fetch_add(LEASE.as_secs() as i64, Ordering::SeqCst);
+        assert_eq!(
+            outbox.cancel_pending("notion:work", "read-only").unwrap(),
+            1
+        );
+        assert_eq!(outbox.get(b[0].id).unwrap().unwrap().status, Status::Failed);
     }
 
     fn setup() -> (Outbox, Arc<AtomicI64>) {

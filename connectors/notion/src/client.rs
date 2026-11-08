@@ -200,33 +200,35 @@ impl Default for ClientOptions {
 }
 
 /// A path built from ids must not be able to change the route: no dot
-/// segments, query or fragment markers or whitespace. Percent-escapes are
-/// allowed (Notion property ids are encoded, e.g. `pj%3A1`) unless they
-/// decode to a character that could re-route the request.
+/// segments, empty segments, query or fragment markers or whitespace.
+/// Percent-escapes are allowed, since Notion property ids arrive encoded
+/// (e.g. `pj%3A1`, `f%5C%5C%3Ap`) and must be passed unchanged, except
+/// escapes for `.`, `/`, `?`, `#`, `%` and control characters, which could
+/// re-route the request once decoded.
 fn is_plain_path(path: &str) -> bool {
-    if !path.starts_with("/v1/") || path.contains("..") || path.contains("//") {
+    let Some(rest) = path.strip_prefix("/v1/") else {
         return false;
-    }
-    let bytes = path.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' => {
-                let hex = path
+    };
+    rest.split('/').all(|segment| {
+        let bytes = segment.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'%' => match segment
                     .get(i + 1..i + 3)
-                    .and_then(|h| u8::from_str_radix(h, 16).ok());
-                match hex {
-                    Some(b) if !matches!(b, b'.' | b'/' | b'?' | b'#' | b'\\') && b > b' ' => {
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
+                    Some(b) if b >= 0x20 && !matches!(b, b'.' | b'/' | b'?' | b'#' | b'%') => {
                         i += 3
                     }
                     _ => return false,
-                }
+                },
+                c if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') => i += 1,
+                _ => return false,
             }
-            c if c.is_ascii_alphanumeric() || matches!(c, b'/' | b'-' | b'_') => i += 1,
-            _ => return false,
         }
-    }
-    true
+        !segment.is_empty()
+    })
 }
 
 /// Requests a read-only client may send: GETs, data source queries and
@@ -710,11 +712,17 @@ mod read_only_tests {
         }
         assert!(!is_read_request(&Method::PATCH, "/v1/pages/abc"));
         assert!(!is_read_request(&Method::GET, "/v1/pages/../file_uploads"));
-        // Encoded property ids are fine.
-        assert!(is_read_request(
-            &Method::GET,
-            "/v1/pages/abc/properties/pj%3A1"
-        ));
+        // Encoded property ids are passed unchanged.
+        for ok in ["pj%3A1", "f%5C%5C%3Ap", "%3E%7Cx%5B"] {
+            let p = format!("/v1/pages/abc/properties/{ok}");
+            assert!(is_read_request(&Method::GET, &p), "{p}");
+        }
+        for bad in [
+            "%2e%2e", "%2F", "a%3Fb", "a%23b", "%252e", "a%0Ab", "a%zz", "a.b", "",
+        ] {
+            let p = format!("/v1/pages/abc/properties/{bad}");
+            assert!(!is_plain_path(&p), "{p}");
+        }
     }
 }
 
