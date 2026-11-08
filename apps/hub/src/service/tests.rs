@@ -349,12 +349,13 @@ async fn setup() -> Setup {
             people: vec![],
             project_id: Some("harbor".into()),
         }],
+        discovered: vec![],
         refreshed_at: Some(Utc::now()),
     };
     hub.connector().set_directory(reg.directory());
 
     let knowledge = Knowledge::open(db.clone(), &config).unwrap();
-    knowledge.ingest(&projects, &Pages).await.unwrap();
+    knowledge.ingest(&projects, &[], &Pages).await.unwrap();
 
     // Both databases have an assignee field; tasks are cached directly.
     let today = Utc::now().date_naive();

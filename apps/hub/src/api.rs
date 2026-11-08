@@ -962,6 +962,7 @@ mod tests {
                 project_id: Some("pixengine".into()),
             }],
             read_only: vec![],
+            discovered: vec![],
             refreshed_at: Some(Utc::now()),
         };
         hub.connector().set_directory(reg.directory());

@@ -6,7 +6,8 @@
 //!   every account (reading is allowed in read-only accounts too). A page is
 //!   re-rendered only when its `last_edited_time` (or its project, or the
 //!   renderer) changed; that state is kept in `knowledge_pages`.
-//! - Documents whose project left the registry are deleted.
+//! - Documents whose project left the registry are deleted, unless their
+//!   account's discovery failed in the last registry refresh.
 //! - Pages are upserted keyword-only, then embedded in one backfill. The
 //!   embedders (Mac, PC) are often unreachable; that is logged and retried,
 //!   and keyword search keeps working meanwhile.
@@ -288,10 +289,13 @@ impl Knowledge {
 
     /// Brings the documents of the registry's project pages up to date: one
     /// page at a time, skipping pages not edited since the last ingest, and
-    /// deleting documents whose project is gone.
+    /// deleting documents whose project is gone. `discovered` are the
+    /// accounts whose discovery succeeded in the refresh that produced
+    /// `projects` ([`Registry::discovered`]).
     pub async fn ingest(
         &self,
         projects: &[Project],
+        discovered: &[String],
         source: &dyn PageSource,
     ) -> anyhow::Result<IngestReport> {
         let mut report = IngestReport::default();
@@ -333,17 +337,19 @@ impl Knowledge {
             }
         }
 
-        // A project that left the registry takes its document with it. An
-        // account without any project this time probably failed discovery,
-        // so its documents stay until it answers again (or is removed).
+        // A project that left the registry takes its document with it, when
+        // its account's inventory is known: discovery succeeded (even with no
+        // projects at all), or the account has projects (snapshots that do
+        // not record discovery). An account whose discovery failed keeps its
+        // documents until it answers again, or is removed from the config.
         for id in self.ingest_kb.document_ids(PROJECT_PAGES).await? {
             if wanted.contains_key(&id) {
                 continue;
             }
             let account = self.state_account(&id)?.or_else(|| account_of(&id));
-            let gone = account
-                .as_deref()
-                .is_none_or(|a| accounts.contains(a) || !source.has_account(a));
+            let gone = account.as_deref().is_none_or(|a| {
+                discovered.iter().any(|d| d == a) || accounts.contains(a) || !source.has_account(a)
+            });
             if gone {
                 self.remove(&id).await?;
                 report.deleted += 1;
@@ -449,8 +455,11 @@ impl Knowledge {
 
     /// One ingest pass over the current registry, then an embedding backfill.
     async fn pass(&self, pages: &dyn PageSource, registry: &RwLock<Registry>) {
-        let projects = read(registry).projects.clone();
-        match self.ingest(&projects, pages).await {
+        let (projects, discovered) = {
+            let reg = read(registry);
+            (reg.projects.clone(), reg.discovered.clone())
+        };
+        match self.ingest(&projects, &discovered, pages).await {
             Ok(r) => tracing::info!(
                 pages = r.pages,
                 upserted = r.upserted,
@@ -520,7 +529,9 @@ impl Knowledge {
                         .await?
                     }
                 };
-                let r = self.ingest(&registry.projects, &hub).await?;
+                let r = self
+                    .ingest(&registry.projects, &registry.discovered, &hub)
+                    .await?;
                 println!(
                     "{} project pages: {} upserted, {} unchanged, {} deleted, {} failed, {} truncated",
                     r.pages, r.upserted, r.unchanged, r.deleted, r.failed, r.truncated
@@ -790,11 +801,11 @@ mod tests {
     async fn ingest_skips_unchanged_pages_and_reingests_edited_ones() {
         let k = knowledge();
         let (pages, projects) = seeded();
-        let r = k.ingest(&projects, &pages).await.unwrap();
+        let r = k.ingest(&projects, &[], &pages).await.unwrap();
         assert_eq!((r.pages, r.upserted, r.unchanged), (3, 3, 0));
         assert_eq!(pages.renders(), 3);
 
-        let r = k.ingest(&projects, &pages).await.unwrap();
+        let r = k.ingest(&projects, &[], &pages).await.unwrap();
         assert_eq!((r.upserted, r.unchanged), (0, 3));
         assert_eq!(pages.renders(), 3, "unchanged pages are not rendered again");
 
@@ -805,7 +816,7 @@ mod tests {
             "Garden",
             "Plant crocuses instead.",
         );
-        let r = k.ingest(&projects, &pages).await.unwrap();
+        let r = k.ingest(&projects, &[], &pages).await.unwrap();
         assert_eq!((r.upserted, r.unchanged), (1, 2));
         assert_eq!(pages.renders.lock().unwrap().last().unwrap(), PAGE_B);
         assert_eq!(
@@ -821,7 +832,7 @@ mod tests {
         // A project moved to another id is re-ingested under it.
         let mut moved = projects.clone();
         moved[0].id = "orbit-2".into();
-        let r = k.ingest(&moved, &pages).await.unwrap();
+        let r = k.ingest(&moved, &[], &pages).await.unwrap();
         assert_eq!(r.upserted, 1);
         let hits = k
             .search("launch window", 5, SearchFilter::default())
@@ -834,7 +845,7 @@ mod tests {
     async fn documents_carry_their_page_and_account() {
         let k = knowledge();
         let (pages, projects) = seeded();
-        k.ingest(&projects, &pages).await.unwrap();
+        k.ingest(&projects, &[], &pages).await.unwrap();
         let hits = k
             .search("window", 5, SearchFilter::default())
             .await
@@ -858,10 +869,10 @@ mod tests {
     async fn vanished_projects_lose_their_documents() {
         let k = knowledge();
         let (pages, projects) = seeded();
-        k.ingest(&projects, &pages).await.unwrap();
+        k.ingest(&projects, &[], &pages).await.unwrap();
 
         // Garden left the registry; personal still has projects.
-        let r = k.ingest(&projects[..1], &pages).await.unwrap();
+        let r = k.ingest(&projects[..1], &[], &pages).await.unwrap();
         assert_eq!(r.deleted, 1);
         assert!(
             titles(&k, "tulips", SearchFilter::default())
@@ -893,7 +904,7 @@ mod tests {
             "Orbit",
             "# Orbit\n\nThe launch window opens in March.",
         );
-        let r = k.ingest(&projects[..1], &without_work).await.unwrap();
+        let r = k.ingest(&projects[..1], &[], &without_work).await.unwrap();
         assert_eq!((r.deleted, r.unchanged), (1, 1));
         assert!(
             titles(&k, "berth", SearchFilter::default())
@@ -903,14 +914,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_account_discovered_without_projects_loses_its_documents() {
+        let k = knowledge();
+        let (pages, projects) = seeded();
+        let both = ["personal".to_owned(), "work".to_owned()];
+        k.ingest(&projects, &both, &pages).await.unwrap();
+        let personal_only = &projects[..2];
+        assert!(personal_only.iter().all(|p| p.id != "harbor"));
+
+        // Work's discovery failed: its documents stay.
+        let r = k.ingest(personal_only, &both[..1], &pages).await.unwrap();
+        assert_eq!(r.deleted, 0);
+        assert_eq!(
+            titles(&k, "berth", SearchFilter::default()).await,
+            ["Harbor"]
+        );
+
+        // Work answered with no projects at all: they go.
+        let r = k.ingest(personal_only, &both, &pages).await.unwrap();
+        assert_eq!(r.deleted, 1);
+        assert!(
+            titles(&k, "berth", SearchFilter::default())
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            titles(&k, "tulips", SearchFilter::default()).await.len(),
+            1,
+            "personal is untouched"
+        );
+    }
+
+    #[tokio::test]
     async fn trashed_pages_are_deleted_and_failed_reads_keep_the_last_version() {
         let k = knowledge();
         let (pages, projects) = seeded();
-        k.ingest(&projects, &pages).await.unwrap();
+        k.ingest(&projects, &[], &pages).await.unwrap();
 
         pages.trash("personal", PAGE_B);
         pages.failing.lock().unwrap().insert(PAGE_W.into());
-        let r = k.ingest(&projects, &pages).await.unwrap();
+        let r = k.ingest(&projects, &[], &pages).await.unwrap();
         assert_eq!((r.deleted, r.failed, r.unchanged), (1, 1, 1));
         assert!(
             titles(&k, "tulips", SearchFilter::default())
@@ -927,7 +970,7 @@ mod tests {
     async fn search_filters_by_project_and_account() {
         let k = knowledge();
         let (pages, projects) = seeded();
-        k.ingest(&projects, &pages).await.unwrap();
+        k.ingest(&projects, &[], &pages).await.unwrap();
 
         let all = titles(&k, "launch", SearchFilter::default()).await;
         assert_eq!(all, ["Garden", "Harbor", "Orbit"]);
@@ -964,7 +1007,7 @@ mod tests {
         let k = knowledge();
         assert!(!k.embedder);
         let (pages, projects) = seeded();
-        k.ingest(&projects, &pages).await.unwrap();
+        k.ingest(&projects, &[], &pages).await.unwrap();
         assert!(!k.backfill().await, "nothing waits without an embedder");
         let s = k.stats().await.unwrap();
         assert_eq!((s.documents, s.embedded, s.space), (3, 0, None));
@@ -981,7 +1024,7 @@ mod tests {
         let embedder = Arc::new(MockEmbedder::new(64).failing());
         let k = Knowledge::with_embedder(db, Some(embedder.clone()));
         let (pages, projects) = seeded();
-        k.ingest(&projects, &pages).await.unwrap();
+        k.ingest(&projects, &[], &pages).await.unwrap();
         assert_eq!(embedder.calls(), 0, "ingest never waits for the embedder");
 
         assert!(k.backfill().await, "chunks still wait for vectors");
@@ -1006,7 +1049,7 @@ mod tests {
         crate::migrate(&db).unwrap();
         let k = Knowledge::with_embedder(db, Some(Arc::new(MockEmbedder::new(64))));
         let (pages, projects) = seeded();
-        k.ingest(&projects, &pages).await.unwrap();
+        k.ingest(&projects, &[], &pages).await.unwrap();
         assert!(!k.backfill().await);
         drop(k);
         let report = lifehub_store::verify(&path).unwrap();
@@ -1077,9 +1120,9 @@ mod tests {
         let k = Knowledge::open(db, &config).unwrap();
 
         let projects = vec![project("quarterly", "personal", PAGE_A)];
-        let r = k.ingest(&projects, &hub).await.unwrap();
+        let r = k.ingest(&projects, &[], &hub).await.unwrap();
         assert_eq!(r.upserted, 1);
-        let r = k.ingest(&projects, &hub).await.unwrap();
+        let r = k.ingest(&projects, &[], &hub).await.unwrap();
         assert_eq!(r.unchanged, 1, "the second pass only reads the page");
 
         let hits = k

@@ -90,6 +90,11 @@ pub struct Registry {
     /// written).
     #[serde(default)]
     pub read_only: Vec<Target>,
+    /// Accounts whose project discovery succeeded in this refresh, so an
+    /// account without projects really has none (empty in snapshots saved
+    /// before this was recorded: unknown).
+    #[serde(default)]
+    pub discovered: Vec<String>,
     pub refreshed_at: Option<DateTime<Utc>>,
 }
 
@@ -285,6 +290,7 @@ impl Registry {
                     continue;
                 }
             };
+            reg.discovered.push(account.clone());
             let norm = |c: &ContainerRef| connector.container(&c.account, &c.container_id);
 
             // Database names and the project each belongs to, by normalised id.
@@ -820,5 +826,23 @@ mod tests {
             Some("anton-gavrilov")
         );
         assert_eq!(back.resolve_me("someone"), None);
+    }
+
+    #[test]
+    fn snapshots_without_discovered_accounts_still_load() {
+        let old: Registry = serde_json::from_str(
+            r#"{"projects": [], "people": [], "targets": [], "refreshed_at": null}"#,
+        )
+        .unwrap();
+        assert!(old.discovered.is_empty());
+        let db = Db::open_in_memory().unwrap();
+        db.migrate(MIGRATIONS).unwrap();
+        Registry {
+            discovered: vec!["work".into()],
+            ..Registry::default()
+        }
+        .save(&db)
+        .unwrap();
+        assert_eq!(Registry::load(&db).unwrap().unwrap().discovered, ["work"]);
     }
 }
