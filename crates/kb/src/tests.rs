@@ -446,3 +446,60 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
     };
     assert_eq!(ids(&again), ids(&hits));
 }
+
+#[tokio::test]
+async fn scoped_search_filters_by_account_and_returns_the_chunk() {
+    let (kb, _) = kb();
+    let with_account = |id: &str, account: Option<&str>| {
+        let mut d = doc(
+            id,
+            "notion-project-pages",
+            Some("orbit"),
+            "Launch window",
+            "## Weather\n\nThe launch window opens when the crosswind drops.",
+        );
+        if let Some(a) = account {
+            d.metadata.insert("account".into(), a.into());
+        }
+        d
+    };
+    kb.upsert(with_account("p:personal", Some("personal")))
+        .await
+        .unwrap();
+    kb.upsert(with_account("p:work", Some("work")))
+        .await
+        .unwrap();
+    kb.upsert(with_account("p:none", None)).await.unwrap();
+
+    let ids = |hits: Vec<crate::ScopedHit>| {
+        let mut ids: Vec<String> = hits.into_iter().map(|h| h.hit.document_id).collect();
+        ids.sort();
+        ids
+    };
+    let all = kb
+        .search_scoped(&q("crosswind launch"), None)
+        .await
+        .unwrap();
+    assert_eq!(ids(all.clone()), ["p:none", "p:personal", "p:work"]);
+    let personal = all
+        .iter()
+        .find(|h| h.hit.document_id == "p:personal")
+        .unwrap();
+    assert_eq!(personal.source, "notion-project-pages");
+    assert_eq!(personal.account.as_deref(), Some("personal"));
+    assert_eq!(personal.heading, "Weather");
+    assert!(personal.text.contains("crosswind drops"));
+
+    let work = vec!["work".to_string()];
+    let hits = kb
+        .search_scoped(&q("crosswind launch"), Some(&work))
+        .await
+        .unwrap();
+    assert_eq!(ids(hits), ["p:work"]);
+    let none: Vec<String> = Vec::new();
+    let hits = kb
+        .search_scoped(&q("crosswind launch"), Some(&none))
+        .await
+        .unwrap();
+    assert!(hits.is_empty());
+}
