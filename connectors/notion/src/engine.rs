@@ -531,7 +531,7 @@ impl TaskMapper {
 
         let status = get(&self.status).and_then(|(b, v)| {
             let r = self.read_status(b, v);
-            if r.is_none() || multi_valued(v) {
+            if r.is_none() || multi_valued(v) || v.is_lossy() {
                 keep(b, v);
             }
             r
@@ -544,7 +544,7 @@ impl TaskMapper {
                     b.mapping.values.get(&n).and_then(|c| canonical(c))
                 }
             });
-            if r.is_none() || multi_valued(v) {
+            if r.is_none() || multi_valued(v) || v.is_lossy() {
                 keep(b, v);
             }
             r
@@ -552,7 +552,7 @@ impl TaskMapper {
         let due = get(&self.due).and_then(|(b, v)| {
             let r = read_date(v);
             // A time, an end or a time zone does not fit a due date.
-            if r.is_none() || date_has_detail(v) {
+            if r.is_none() || date_has_detail(v) || v.is_lossy() {
                 keep(b, v);
             }
             r
@@ -560,7 +560,7 @@ impl TaskMapper {
         let project = match get(&self.project) {
             Some((b, v)) if !is_empty(v) => {
                 let r = self.read_project(b, v, dir);
-                if r.is_none() || multi_valued(v) {
+                if r.is_none() || multi_valued(v) || v.is_lossy() {
                     keep(b, v);
                 }
                 // A value that does not resolve stays unresolved; it does not
@@ -574,7 +574,7 @@ impl TaskMapper {
         let assignees = get(&self.assignee)
             .map(|(b, v)| {
                 let (ids, unresolved) = self.read_people(b, v, dir);
-                if unresolved {
+                if unresolved || v.is_lossy() {
                     keep(b, v);
                 }
                 ids
@@ -582,6 +582,10 @@ impl TaskMapper {
             .unwrap_or_default();
 
         for name in &self.passthrough {
+            // A mapped property may already have its original payload here.
+            if extra.contains_key(name) {
+                continue;
+            }
             if let Some(v) = page.properties.get(name) {
                 let value = match page.raw_properties.get(name) {
                     Some(raw) if v.is_lossy() => raw.clone(),
@@ -1229,6 +1233,72 @@ fields:
         assert_eq!(t.project.as_deref(), Some("apollo"));
         assert_eq!(t.extra["Tags"], tags);
         assert_eq!(t.extra["Project"], relation);
+    }
+
+    /// E: a property that is both mapped and passed through keeps the
+    /// original payload preserved by the mapped field.
+    #[test]
+    fn mapped_and_passthrough_property_keeps_the_original() {
+        let mut m = mapping();
+        m.passthrough.push("Stage".into());
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let triage = json!({ "id": "st%3A1", "type": "status", "status": { "name": "Triage" } });
+        let mut p = page();
+        set(&mut p, "Stage", triage.clone());
+        let t = mapper.to_task(&p, &directory()).unwrap();
+        assert_eq!(t.status, None);
+        assert_eq!(t.extra["Stage"], triage);
+
+        // Resolved and lossless: the compact passthrough value as before.
+        let t = mapper.to_task(&page(), &directory()).unwrap();
+        assert_eq!(t.extra["Stage"], json!("Doing"));
+    }
+
+    /// E: values read from rich text keep their raw payload when it has
+    /// links or mentions, even though they resolved.
+    #[test]
+    fn resolved_rich_text_values_keep_links_and_mentions() {
+        let ds: crate::api::DataSource = serde_json::from_value(json!({
+            "id": "ds-text", "parent": { "type": "database_id", "database_id": "db-text" },
+            "title": [{ "plain_text": "Text" }],
+            "properties": {
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "State": { "id": "s", "name": "State", "type": "rich_text", "rich_text": {} },
+                "Who": { "id": "w", "name": "Who", "type": "rich_text", "rich_text": {} }
+            }
+        }))
+        .unwrap();
+        let m = Mapping::from_yaml(
+            r#"
+source: notion:work/ds-text
+fields:
+  status:   { property: "State", values: { "Done": done } }
+  assignee: { property: "Who" }
+passthrough: ["State"]
+"#,
+        )
+        .unwrap();
+        let mapper = TaskMapper::new(container(), &m, Schema::from_data_source(&ds)).unwrap();
+        let state = json!({ "type": "rich_text", "rich_text": [
+            { "type": "text", "plain_text": "Done", "href": "https://example.com/pr/1" }
+        ] });
+        let who = json!({ "type": "rich_text", "rich_text": [
+            { "type": "mention", "plain_text": "Alex Example", "href": null }
+        ] });
+        let page: Page = serde_json::from_value(json!({
+            "id": "p1", "created_time": "2026-11-01T00:00:00Z", "last_edited_time": "2026-11-02T00:00:00Z",
+            "parent": { "type": "data_source_id", "data_source_id": "ds-text" },
+            "properties": {
+                "Name": { "type": "title", "title": [{ "plain_text": "Linked" }] },
+                "State": state, "Who": who
+            }
+        }))
+        .unwrap();
+        let t = mapper.to_task(&page, &directory()).unwrap();
+        assert_eq!(t.status, Some(TaskStatus::Done));
+        assert_eq!(t.assignees, ["alex"]);
+        assert_eq!(t.extra["State"], state);
+        assert_eq!(t.extra["Who"], who);
     }
 
     #[test]

@@ -1,8 +1,12 @@
 //! Idempotency keys for task creation: which keys already created a page,
 //! and which have a create in flight whose outcome is unknown.
 //!
-//! The hub backs [`IdempotencyStore`] with SQLite so the record survives
-//! restarts. [`MemoryIdempotencyStore`] is the in-process default.
+//! The full idempotency guarantee needs a **durable** store: the hub backs
+//! [`IdempotencyStore`] with SQLite so records survive restarts.
+//! [`MemoryIdempotencyStore`] is the in-process default and forgets
+//! everything on restart. Without a record, the connector can only find an
+//! earlier page by its key property, or by the body marker on pages with
+//! the original title created in the last `dedupe_window_days`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -20,6 +24,20 @@ pub enum KeyState {
     Pending { started_at: DateTime<Utc> },
     /// The key created this page.
     Committed { page_id: String },
+    /// An operator gave up on this create; the key must not create anything.
+    Abandoned,
+}
+
+/// How an operator settles a key left `Pending` by an ambiguous create
+/// (see `NotionConnector::resolve_pending`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    /// The earlier create did not land: allow the next attempt to create.
+    Recreate,
+    /// Give up: later attempts with this key fail without writing.
+    Abandon,
+    /// The earlier create landed as this page.
+    Committed(String),
 }
 
 /// Durable key → page records. Keys are scoped by the connector as

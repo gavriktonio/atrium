@@ -21,13 +21,20 @@
 //!   every page created since a pending create started (any title), or
 //!   same-title pages from the last [`NotionOptions::dedupe_window_days`]
 //!   when there is no record. All result pages are followed.
-//! - A create with an ambiguous outcome (timeout, or a 5xx after sending)
-//!   is never repeated on the spot. If Notion reports
-//!   `additional_data.committed_resource_id`, that page is the result.
+//! - A create with an ambiguous outcome (timeout, a 5xx after sending, or a
+//!   2xx whose body is unusable) is never repeated. If Notion names the
+//!   saved page (`additional_data.committed_resource_id`, or the `id` of the
+//!   unusable body), the key is committed to it *before* the page is read.
 //!   Otherwise the call fails with [`Error::NeedsReconciliation`] and the
-//!   key stays `Pending`. Later attempts look for the page again, and only
-//!   create a new one once [`NotionOptions::reconcile_after_secs`] have
-//!   passed without it appearing, which covers Notion's index lag.
+//!   key stays `Pending`. Later attempts look for the page (any title, any
+//!   age since the attempt) and keep failing with `NeedsReconciliation`
+//!   while it is not found: the page may exist but be moved or unshared.
+//!   Only [`NotionConnector::resolve_pending`] settles such a key.
+//! - **The full guarantee needs a durable [`IdempotencyStore`]** (the hub
+//!   provides SQLite). With the in-memory default, a restart loses the
+//!   records, and an earlier page is then only found by its key property,
+//!   or by its body marker if it still has the draft's title and was created
+//!   within [`NotionOptions::dedupe_window_days`].
 //!
 //! ## Incremental sync
 //! See [`TaskSource::task_changes`] on [`NotionConnector`] and
@@ -54,7 +61,7 @@ use crate::api::{Page, PropertyKind, PropertySchema, write};
 use crate::client::{CONNECTOR_ID, NotionClient, NotionError, Query};
 use crate::discovery::{ClassifyOptions, Discoverer, Discovery};
 use crate::engine::{Directory, TaskMapper};
-use crate::idempotency::{IdempotencyStore, KeyState, MemoryIdempotencyStore};
+use crate::idempotency::{IdempotencyStore, KeyState, MemoryIdempotencyStore, Resolution};
 use crate::schema::{Schema, normalize_id};
 
 /// Property names (lower-case) used for the idempotency key when
@@ -74,9 +81,6 @@ pub struct NotionOptions {
     /// How far back to look for a duplicate marked in the page body when
     /// the idempotency store has no record of the key.
     pub dedupe_window_days: i64,
-    /// After a create with an unknown outcome, how long to keep refusing
-    /// to create again while no page carries the key.
-    pub reconcile_after_secs: i64,
 }
 
 impl Default for NotionOptions {
@@ -86,7 +90,6 @@ impl Default for NotionOptions {
             idempotency_property: None,
             sync_overlap_secs: 60,
             dedupe_window_days: 7,
-            reconcile_after_secs: 600,
         }
     }
 }
@@ -140,6 +143,15 @@ fn key_of(c: &ContainerRef) -> Key {
 
 fn marker(key: &str) -> String {
     format!("lifehub-key: {key}")
+}
+
+/// Store key: `notion:<account>/<data_source_id>/<idempotency key>`.
+fn scoped_key(target: &ContainerRef, key: &str) -> String {
+    format!(
+        "{CONNECTOR_ID}:{}/{}/{key}",
+        target.account,
+        normalize_id(&target.container_id)
+    )
 }
 
 /// The marker paragraph carries the key and nothing else.
@@ -453,6 +465,43 @@ impl NotionConnector {
         }
     }
 
+    /// Settles a key that an ambiguous create left `Pending`. Fails if the
+    /// key is not pending.
+    pub async fn resolve_pending(
+        &self,
+        target: &ContainerRef,
+        idempotency_key: &str,
+        resolution: Resolution,
+    ) -> Result<()> {
+        let scoped = scoped_key(target, idempotency_key);
+        let lock = self.key_lock(&scoped);
+        let result = {
+            let _guard = lock.lock().await;
+            match self.store.get(&scoped).await? {
+                Some(KeyState::Pending { .. }) => match resolution {
+                    Resolution::Recreate => self.store.remove(&scoped).await,
+                    Resolution::Abandon => self.store.put(&scoped, KeyState::Abandoned).await,
+                    Resolution::Committed(page_id) => {
+                        self.store
+                            .put(
+                                &scoped,
+                                KeyState::Committed {
+                                    page_id: normalize_id(&page_id),
+                                },
+                            )
+                            .await
+                    }
+                },
+                other => Err(Error::connector(
+                    CONNECTOR_ID,
+                    format!("idempotency key {idempotency_key:?} is not pending ({other:?})"),
+                )),
+            }
+        };
+        self.release_key_lock(&scoped, lock);
+        result
+    }
+
     async fn create_locked(
         &self,
         draft: &TaskDraft,
@@ -468,6 +517,12 @@ impl NotionConnector {
                 let page = client.retrieve_page(&page_id).await?;
                 let page = self.complete(client, page).await?;
                 return mapper.to_task(&page, &dir);
+            }
+            Some(KeyState::Abandoned) => {
+                return Err(Error::connector(
+                    CONNECTOR_ID,
+                    format!("idempotency key {key:?} was abandoned; nothing is created"),
+                ));
             }
             Some(KeyState::Pending { started_at }) => Some(started_at),
             None => None,
@@ -489,14 +544,12 @@ impl NotionConnector {
             return mapper.to_task(&page, &dir);
         }
         if let Some(started) = pending_since {
-            let waited = Utc::now() - started;
-            if waited < ChronoDuration::seconds(self.options.reconcile_after_secs) {
-                return Err(Error::NeedsReconciliation(format!(
-                    "create with idempotency key {key:?} sent {}s ago has an unknown outcome, and no page carries the key yet",
-                    waited.num_seconds()
-                )));
-            }
-            tracing::warn!(%key, "create_task: earlier create never appeared; creating again");
+            // Not found does not mean not created: the page may have been
+            // moved or unshared. Only resolve_pending may settle this.
+            return Err(Error::NeedsReconciliation(format!(
+                "create with idempotency key {key:?} sent at {} has an unknown outcome and no page carries the key; settle it with resolve_pending",
+                timestamp(started)
+            )));
         }
 
         let mut props = mapper.draft_properties(draft, &dir)?;
@@ -534,11 +587,20 @@ impl NotionConnector {
             .await?;
         let page = match client.create_page(&body).await {
             Ok(page) => page,
-            // Saved, but the response could not be built: read it instead.
-            Err(NotionError::Api {
-                committed_resource_id: Some(id),
-                ..
-            }) => client.retrieve_page(&id).await?,
+            // Saved, but the response was unusable. Record the page first,
+            // so a failed read below cannot lead to a second create.
+            Err(e) if e.committed_id().is_some() => {
+                let id = normalize_id(e.committed_id().unwrap_or_default());
+                self.store
+                    .put(
+                        scoped,
+                        KeyState::Committed {
+                            page_id: id.clone(),
+                        },
+                    )
+                    .await?;
+                client.retrieve_page(&id).await?
+            }
             Err(e) if e.is_ambiguous() => {
                 return Err(Error::NeedsReconciliation(format!(
                     "create with idempotency key {key:?} may or may not have been saved: {e}"
@@ -764,11 +826,7 @@ impl TaskSink for NotionConnector {
             .target
             .as_ref()
             .ok_or_else(|| Error::Mapping("draft.target must be set".into()))?;
-        let scoped = format!(
-            "{CONNECTOR_ID}:{}/{}/{idempotency_key}",
-            target.account,
-            normalize_id(&target.container_id)
-        );
+        let scoped = scoped_key(target, idempotency_key);
         let lock = self.key_lock(&scoped);
         let result = {
             let _guard = lock.lock().await;
@@ -810,9 +868,10 @@ impl ProjectDiscovery for NotionConnector {
 mod tests {
     use super::*;
     use crate::client::ClientOptions;
+    use crate::idempotency::Resolution;
     use chrono::NaiveDate;
     use std::time::Duration;
-    use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
+    use wiremock::matchers::{body_partial_json, method, path, query_param};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     const DS: &str = "d5000000-0000-4000-8000-000000000001";
@@ -1328,21 +1387,175 @@ mod tests {
         );
     }
 
-    /// #1: a pending key whose page never appeared is created again only
-    /// after `reconcile_after_secs`.
-    #[tokio::test]
-    async fn stale_pending_key_creates_again() {
+    async fn pending_setup(
+        key: &str,
+        started_at: DateTime<Utc>,
+        with_key: bool,
+    ) -> (
+        MockServer,
+        NotionConnector,
+        Arc<dyn IdempotencyStore>,
+        String,
+    ) {
         let store: Arc<dyn IdempotencyStore> = Arc::new(MemoryIdempotencyStore::default());
-        let scoped = format!("notion:work/{DS}/k-old");
+        let scoped = format!("notion:work/{DS}/{key}");
+        store
+            .put(&scoped, KeyState::Pending { started_at })
+            .await
+            .unwrap();
+        let (server, c) = setup_with(
+            with_key,
+            NotionOptions::default(),
+            Duration::from_secs(30),
+            Some(store.clone()),
+        )
+        .await;
+        (server, c, store, scoped)
+    }
+
+    /// B: an unfound pending key stays pending however old it is; only
+    /// resolve_pending(Recreate) allows a new create.
+    #[tokio::test]
+    async fn pending_key_needs_explicit_recreate() {
+        let (server, c, store, scoped) =
+            pending_setup("k-old", Utc::now() - ChronoDuration::days(30), true).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(NEW_PAGE, "2026-11-08T10:00:00.000Z")),
+            )
+            .mount(&server)
+            .await;
+        for _ in 0..2 {
+            let err = c.create_task(&draft(&c), "k-old").await.unwrap_err();
+            assert!(matches!(err, Error::NeedsReconciliation(_)), "{err:?}");
+        }
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(count(&reqs, "POST", "/v1/pages"), 0);
+
+        let target = c.container("work", DS);
+        c.resolve_pending(&target, "k-old", Resolution::Recreate)
+            .await
+            .unwrap();
+        c.create_task(&draft(&c), "k-old").await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(count(&reqs, "POST", "/v1/pages"), 1);
+        assert!(matches!(
+            store.get(&scoped).await.unwrap(),
+            Some(KeyState::Committed { .. })
+        ));
+        // A committed key is not pending: resolving it again is refused.
+        assert!(
+            c.resolve_pending(&target, "k-old", Resolution::Recreate)
+                .await
+                .is_err()
+        );
+    }
+
+    /// B: resolving to a known page commits the key to it; abandoning
+    /// makes later attempts fail without writing.
+    #[tokio::test]
+    async fn pending_key_resolved_to_page_or_abandoned() {
+        let (server, c, _store, _) = pending_setup("k-p", Utc::now(), true).await;
+        mount_new_page(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let target = c.container("work", DS);
+        c.resolve_pending(
+            &target,
+            "k-p",
+            Resolution::Committed(NEW_PAGE.replace('-', "")),
+        )
+        .await
+        .unwrap();
+        let t = c.create_task(&draft(&c), "k-p").await.unwrap();
+        assert_eq!(t.source.external_id, NEW_PAGE);
+
+        let store: Arc<dyn IdempotencyStore> = Arc::new(MemoryIdempotencyStore::default());
         store
             .put(
-                &scoped,
+                &format!("notion:work/{DS}/k-a"),
                 KeyState::Pending {
-                    started_at: Utc::now() - ChronoDuration::hours(1),
+                    started_at: Utc::now(),
                 },
             )
             .await
             .unwrap();
+        let c2 = NotionConnector::new(NotionOptions::default()).with_idempotency_store(store);
+        let mut c2 = c2;
+        c2.add_account("work", c.client("work").unwrap().clone(), vec![]);
+        c2.add_mapping(
+            Mapping::from_yaml(include_str!("../tests/fixtures/mapping_tasks.yaml")).unwrap(),
+        )
+        .unwrap();
+        c2.resolve_pending(&target, "k-a", Resolution::Abandon)
+            .await
+            .unwrap();
+        let err = c2.create_task(&draft(&c2), "k-a").await.unwrap_err();
+        assert!(err.to_string().contains("abandoned"), "{err}");
+    }
+
+    /// A: a 2xx create whose body is unusable is ambiguous; neither the
+    /// call nor an immediate retry with an empty lookup creates again.
+    #[tokio::test]
+    async fn malformed_success_response_needs_reconciliation() {
+        let (server, c) = setup(true).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>proxy error</html>"))
+            .mount(&server)
+            .await;
+        for _ in 0..2 {
+            let err = c.create_task(&draft(&c), "k-m").await.unwrap_err();
+            assert!(matches!(err, Error::NeedsReconciliation(_)), "{err:?}");
+        }
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(count(&reqs, "POST", "/v1/pages"), 1);
+    }
+
+    /// A: a 2xx body that is JSON but not a full page still names the page.
+    #[tokio::test]
+    async fn partial_success_body_commits_its_id() {
+        let (server, c) = setup(true).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "object": "page", "id": NEW_PAGE })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        mount_new_page(&server).await;
+        let t = c.create_task(&draft(&c), "k-pb").await.unwrap();
+        assert_eq!(t.source.external_id, NEW_PAGE);
+    }
+
+    /// C: the committed id is stored before the page is read, so a failed
+    /// read is followed by a retry that reads the same page.
+    #[tokio::test]
+    async fn committed_id_is_stored_before_the_read() {
+        let store: Arc<dyn IdempotencyStore> = Arc::new(MemoryIdempotencyStore::default());
         let (server, c) = setup_with(
             true,
             NotionOptions::default(),
@@ -1357,18 +1570,66 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(path("/v1/pages"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(page_json(NEW_PAGE, "2026-11-08T10:00:00.000Z")),
-            )
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+                "object": "error", "status": 503, "code": "service_unavailable", "message": "saved",
+                "additional_data": { "committed_resource_id": NEW_PAGE }
+            })))
             .expect(1)
             .mount(&server)
             .await;
-        c.create_task(&draft(&c), "k-old").await.unwrap();
-        assert!(matches!(
-            store.get(&scoped).await.unwrap(),
-            Some(KeyState::Committed { .. })
-        ));
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/pages/{NEW_PAGE}")))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+                "object": "error", "status": 403, "code": "restricted_resource", "message": "no"
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        mount_new_page(&server).await;
+        assert!(c.create_task(&draft(&c), "k-c").await.is_err());
+        assert_eq!(
+            store.get(&format!("notion:work/{DS}/k-c")).await.unwrap(),
+            Some(KeyState::Committed {
+                page_id: NEW_PAGE.into()
+            })
+        );
+        let t = c.create_task(&draft(&c), "k-c").await.unwrap();
+        assert_eq!(t.source.external_id, NEW_PAGE);
+    }
+
+    /// D: with a pending record, recovery finds a renamed page created
+    /// more than `dedupe_window_days` ago: no title filter, and the window
+    /// starts at the pending attempt.
+    #[tokio::test]
+    async fn pending_recovery_ignores_title_and_window() {
+        let started = Utc::now() - ChronoDuration::days(10);
+        let (server, c, _store, _) = pending_setup("k-10d", started, false).await;
+        let renamed = "c0000000-0000-4000-8000-0000000000c9";
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(move |req: &Request| {
+                let body: Value = req.body_json().unwrap();
+                let f = &body["filter"];
+                assert_eq!(f["timestamp"], "created_time", "no title filter: {f}");
+                let since = f["created_time"]["on_or_after"].as_str().unwrap();
+                let since = DateTime::parse_from_rfc3339(since).unwrap();
+                assert!(since < Utc::now() - ChronoDuration::days(9), "{since}");
+                let mut page = page_json(renamed, "2026-10-29T10:00:00.000Z");
+                page["created_time"] = json!("2026-10-29T09:00:00.000Z");
+                page["properties"]["Name"]["title"] = json!([{ "plain_text": "Renamed later" }]);
+                list(json!([page]))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/blocks/{renamed}/children")))
+            .respond_with(list(json!([marker_block("b", "lifehub-key: k-10d")])))
+            .mount(&server)
+            .await;
+        let t = c.create_task(&draft(&c), "k-10d").await.unwrap();
+        assert_eq!(t.source.external_id, renamed);
+        assert_eq!(t.title, "Renamed later");
     }
 
     /// #1: a rejected create (4xx) frees the key instead of leaving it pending.
@@ -1631,7 +1892,7 @@ mod tests {
             |kind: &str, v: Value| json!({ "object": "property_item", "type": kind, kind: v });
         // Relation: two pages of property items; the project is on the second.
         Mock::given(method("GET"))
-            .and(path_regex(format!("^/v1/pages/{page_id}/properties/pj")))
+            .and(path(format!("/v1/pages/{page_id}/properties/pj%3A1")))
             .and(query_param("start_cursor", "r2"))
             .respond_with(list(json!([item(
                 "relation",
@@ -1640,7 +1901,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path_regex(format!("^/v1/pages/{page_id}/properties/pj")))
+            .and(path(format!("/v1/pages/{page_id}/properties/pj%3A1")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "object": "list", "type": "property_item", "has_more": true, "next_cursor": "r2",
                 "results": [item("relation", json!({ "id": "b0000000-0000-4000-8000-00000000ff00" }))]
@@ -1651,7 +1912,7 @@ mod tests {
         let mut all: Vec<Value> = others.iter().map(|u| item("people", u.clone())).collect();
         all.push(item("people", json!({ "object": "user", "id": ALEX })));
         Mock::given(method("GET"))
-            .and(path_regex(format!("^/v1/pages/{page_id}/properties/ow")))
+            .and(path(format!("/v1/pages/{page_id}/properties/ow%3A1")))
             .respond_with(list(Value::Array(all)))
             .mount(&server)
             .await;

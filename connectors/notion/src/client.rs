@@ -39,8 +39,14 @@ pub enum NotionError {
     /// certainly never reached Notion (connection refused, bad request).
     #[error("notion transport: {message}")]
     Transport { message: String, maybe_sent: bool },
-    #[error("notion response: {0}")]
-    Decode(String),
+    #[error("notion response: {message}")]
+    /// A 2xx response whose body could not be read as the expected type.
+    /// For a write this means Notion applied it; `resource_id` is the
+    /// top-level `id` of the body when one could still be found.
+    Decode {
+        message: String,
+        resource_id: Option<String>,
+    },
 }
 
 impl NotionError {
@@ -51,13 +57,28 @@ impl NotionError {
         }
     }
 
-    /// For a write: Notion may or may not have applied it (timeout, or a
-    /// 5xx after the request was sent). Repeating the write is unsafe.
+    /// For a write: Notion may have applied it (timeout, a 5xx after the
+    /// request was sent, or a 2xx whose body was unusable). Repeating the
+    /// write is unsafe.
     pub fn is_ambiguous(&self) -> bool {
         match self {
             NotionError::Transport { maybe_sent, .. } => *maybe_sent,
             NotionError::Api { status, .. } => matches!(status, 500 | 502 | 503 | 504),
-            _ => false,
+            NotionError::Decode { .. } => true,
+            NotionError::RateLimited { .. } => false,
+        }
+    }
+
+    /// The id of an object Notion reports as saved despite the error:
+    /// `committed_resource_id`, or the `id` of an unparseable 2xx body.
+    pub fn committed_id(&self) -> Option<&str> {
+        match self {
+            NotionError::Api {
+                committed_resource_id,
+                ..
+            } => committed_resource_id.as_deref(),
+            NotionError::Decode { resource_id, .. } => resource_id.as_deref(),
+            _ => None,
         }
     }
 }
@@ -81,7 +102,7 @@ impl From<NotionError> for lifehub_core::Error {
                 (500..=599, _) => Error::Unavailable(format!("notion {code}: {message}")),
                 _ => Error::connector(CONNECTOR_ID, format!("{code}: {message}")),
             },
-            NotionError::Decode(m) => Error::connector(CONNECTOR_ID, m),
+            NotionError::Decode { message, .. } => Error::connector(CONNECTOR_ID, message),
         }
     }
 }
@@ -297,8 +318,12 @@ impl NotionClient {
                     message: e.to_string(),
                     maybe_sent: true,
                 })?;
-                return serde_json::from_slice(&bytes)
-                    .map_err(|e| NotionError::Decode(format!("{path}: {e}")));
+                return serde_json::from_slice(&bytes).map_err(|e| NotionError::Decode {
+                    message: format!("{path}: {e}"),
+                    resource_id: serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)),
+                });
             }
             let retry_after = resp
                 .headers()
