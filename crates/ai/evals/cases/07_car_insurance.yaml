@@ -1,0 +1,16 @@
+id: 07_car_insurance
+description: Note to self with a European numeric date.
+capture:
+  selection: "renew car insurance - current policy expires 30.11."
+  app_name: Notes
+  window_title: "Admin"
+  method: accessibility
+  captured_at: 2026-11-08T11:00:00Z   # Sun
+expected:
+  title_keywords: [insurance]
+  project: home
+  target: notion:personal/home-tasks
+  assignees: [sam]
+  priority: [medium, high]
+  due: 2026-11-30
+  due_phrase: "30.11."

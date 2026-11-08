@@ -35,11 +35,11 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [ ] CLI: `lifehub tasks today`, `lifehub task create`
 
 ## M2: AI layer + knowledge base foundation
-- [ ] AI router: Qwen over tailnet → OpenAI fallback; structured output; prompt templates in the repo
-- [ ] Knowledge base core: document model, ingestion interface (any source can push docs), chunking, FTS5 + `sqlite-vec`, embeddings provider (OpenAI by default)
+- [x] AI router: Qwen over tailnet → cloud fallback (ChatGPT subscription via Codex, or OpenAI API); structured output; prompt templates in the repo (ADR 0008)
+- [x] Knowledge base core: document model, ingestion interface (any source can push docs), chunking, FTS5 + `sqlite-vec`, embeddings provider (Qwen3-Embedding-0.6B on the Mac/PC, ADR 0008)
 - [ ] First ingestion source: the personal Notion project pages (base layer)
-- [ ] Jobs: `guess_task_properties(selection, context, source_app)` → project, database, assignee, priority, due, title
-- [ ] Eval set built from real captures
+- [x] Jobs: `guess_task_properties(selection, context, source_app)` → project, database, assignee, priority, due, title
+- [ ] Eval set built from real captures (harness + 14 invented cases done; add real, anonymised captures)
 
 ## M3: Capture anywhere (first user-facing slice)
 - [ ] Spike: AX selection + surrounding text in OpenWhispr, Notion, Chrome/Safari, Mail, a native editor

@@ -1,0 +1,69 @@
+# Invented registry for the eval set. No real people, projects or ids.
+me: sam
+timezone: Europe/Berlin
+people:
+  - id: sam
+    name: Sam Rivera
+    aliases: [Sam]
+    emails: [sam@rivera.example]
+  - id: mara
+    name: Mara Lind
+    aliases: [Mara, ML]
+    emails: [mara@pixstudio.example]
+  - id: jonas
+    name: Jonas Weber
+    aliases: [Jonas, JW]
+    emails: [jonas@pixstudio.example]
+  - id: priya
+    name: Priya Nair
+    aliases: [Priya]
+    emails: [priya@harbor-marina.example]
+  - id: tom
+    name: Tom Okafor
+    aliases: [Tom]
+    emails: [tom@pixstudio.example]
+  - id: lena
+    name: Lena Rivera
+    aliases: [Lena]
+    emails: [lena@rivera.example]
+  - id: kai
+    name: Kai Brandt
+    aliases: [Kai]
+    emails: [kai@nightshift.example]
+projects:
+  - id: pixengine
+    name: PixEngine
+    aliases: [pix, engine]
+    keywords: [renderer, shaders, vulkan, steam deck, shadow, gpu, profiling]
+    people: [mara, jonas]
+    task_containers:
+      - {connector: notion, account: work, container_id: pix-tasks}
+      - {connector: notion, account: work, container_id: pix-bugs}
+  - id: harbor
+    name: Harbor app
+    aliases: [harbor, marina app]
+    keywords: [booking, berth, marina, invoice, android, push notifications, release]
+    people: [priya, tom]
+    task_containers:
+      - {connector: notion, account: work, container_id: harbor-tasks}
+  - id: home
+    name: Home & admin
+    aliases: [home, admin, personal]
+    keywords: [flat, landlord, heating, taxes, insurance, dentist, car, bills]
+    people: [lena]
+    task_containers:
+      - {connector: notion, account: personal, container_id: home-tasks}
+  - id: lifehub
+    name: lifehub
+    aliases: [hub, life hub]
+    keywords: [notion sync, capture, tauri, knowledge base, sqlite, embeddings, mcp]
+    people: []
+    task_containers:
+      - {connector: notion, account: personal, container_id: lifehub-tasks}
+  - id: band
+    name: Night Shift (band)
+    aliases: [night shift, band]
+    keywords: [gig, rehearsal, setlist, rehearsal room, merch]
+    people: [kai]
+    task_containers:
+      - {connector: notion, account: personal, container_id: band-tasks}

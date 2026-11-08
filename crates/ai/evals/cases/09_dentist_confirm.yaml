@@ -1,0 +1,17 @@
+id: 09_dentist_confirm
+description: Automated email with a relative "within 3 days" deadline.
+capture:
+  selection: "Please confirm your appointment within 3 days, otherwise the slot will be released."
+  context_before: "Dear Sam Rivera, your check-up is scheduled for 2 December at 09:30."
+  app_name: Mail
+  window_title: "Appointment reminder - Praxis Dr. Example"
+  method: accessibility
+  captured_at: 2026-11-10T07:45:00Z   # Tue
+expected:
+  title_keywords: [confirm, appointment]
+  project: home
+  target: notion:personal/home-tasks
+  assignees: [sam]
+  priority: [medium, high]
+  due: 2026-11-13
+  due_phrase: "within 3 days"

@@ -1,0 +1,17 @@
+id: 11_browser_vec_metadata
+description: Docs page captured as an idea for the side project; no assignee named, no deadline.
+capture:
+  selection: "vec0 tables support metadata columns that can be used in the WHERE clause of KNN queries."
+  context_before: "Metadata columns"
+  app_name: Safari
+  window_title: "vec0 virtual tables | sqlite-vec"
+  url: https://alexgarcia.xyz/sqlite-vec/features/vec0.html
+  method: browser
+  captured_at: 2026-11-08T22:15:00Z   # Sun
+expected:
+  title_keywords: [metadata]
+  project: lifehub
+  target: notion:personal/lifehub-tasks
+  assignees: [sam]
+  priority: [low, medium, null]
+  due: null
