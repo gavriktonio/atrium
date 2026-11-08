@@ -606,7 +606,9 @@ fn queue_accepted(
             ));
         }
         SuggestionStatus::Accepted => {
-            return Ok(Accepting::Answered(already_accepted(api, id, &row)?));
+            return Ok(Accepting::Answered(already_accepted(
+                api, caller, id, &row,
+            )?));
         }
         SuggestionStatus::Pending => {}
     }
@@ -621,24 +623,34 @@ fn queue_accepted(
     let write = Write::Create {
         draft: draft.clone(),
     };
+    // Queued and marked accepted in one transaction: a concurrent dismiss
+    // either wins first (nothing is queued) or finds it accepted.
     let queued = api
         .hub
-        .queue(&account, "task.create", &write, &key, &caller.name)
+        .queue_with(
+            &account,
+            "task.create",
+            &write,
+            &key,
+            &caller.name,
+            |conn, outbox_id| {
+                suggestions::Store::accept_on(conn, id, &draft, outbox_id, &caller.name)
+            },
+        )
         .map_err(|e| ApiErr::new(StatusCode::FORBIDDEN, e.to_string()))?;
-    if !api
-        .suggestions
-        .accept(id, &draft, queued.id(), &caller.name)?
-    {
+    let Some(queued) = queued else {
         // Decided by a concurrent request in the meantime.
         let row = api.row(id)?;
         return match row.suggestion.status {
-            SuggestionStatus::Accepted => Ok(Accepting::Answered(already_accepted(api, id, &row)?)),
+            SuggestionStatus::Accepted => Ok(Accepting::Answered(already_accepted(
+                api, caller, id, &row,
+            )?)),
             _ => Err(ApiErr::new(
                 StatusCode::CONFLICT,
                 "the suggestion was dismissed",
             )),
         };
-    }
+    };
     api.events.emit(HubEvent::SuggestionUpdated {
         id,
         status: SuggestionStatus::Accepted,
@@ -651,15 +663,34 @@ fn queue_accepted(
 }
 
 /// Accept is idempotent: a repeat reports where the first one's write stands.
-fn already_accepted(api: &Api, id: Uuid, row: &suggestions::Row) -> anyhow::Result<AcceptResponse> {
+/// The first accept may have sent the task to another account than the
+/// suggestion's, so the caller must also be able to read that one.
+fn already_accepted(
+    api: &Api,
+    caller: &Principal,
+    id: Uuid,
+    row: &suggestions::Row,
+) -> Result<AcceptResponse, ApiErr> {
+    let Some(outbox_id) = row.outbox_id else {
+        return Err(anyhow::anyhow!("accepted suggestion {id} has no outbox entry").into());
+    };
+    let written_to = api
+        .hub
+        .outbox()
+        .get(outbox_id)
+        .map_err(anyhow::Error::from)?
+        .and_then(|e| e.connector.strip_prefix("notion:").map(str::to_owned));
+    if !service::may_see_suggestion(api, caller, written_to.as_deref()) {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            format!("no suggestion {id}"),
+        ));
+    }
     if let Some(r) = &row.result
         && r.status != WriteStatus::Queued
     {
         return Ok(r.clone());
     }
-    let Some(outbox_id) = row.outbox_id else {
-        anyhow::bail!("accepted suggestion {id} has no outbox entry");
-    };
     let result = api.outbox_status(outbox_id)?;
     api.suggestions.set_result(id, &result)?;
     Ok(result)

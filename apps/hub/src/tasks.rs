@@ -219,6 +219,15 @@ fn upsert_row(conn: &Connection, task: &Task, seq: i64, writer: Writer) -> anyho
             pass_start,
         ],
     )?;
+    if let Writer::Hub = writer {
+        // Stamped even when the content is unchanged, so a sync response
+        // fetched before this write still cannot replace it.
+        conn.execute(
+            "UPDATE tasks SET local_seq = ?5
+             WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
+            params![c.connector, c.account, c.container_id, s.external_id, seq],
+        )?;
+    }
     Ok(changed > 0)
 }
 
@@ -925,6 +934,30 @@ pub(crate) mod tests {
             cache.get(&new.source).unwrap().unwrap().title,
             "Renamed by the hub"
         );
+    }
+
+    #[test]
+    fn an_unchanged_hub_write_still_outranks_an_older_sync_response() {
+        let cache = cache();
+        let c = container("work", "ds1");
+        let a = task(&c, "a", "A");
+        cache
+            .apply(
+                &c,
+                &changes(vec![a.clone()], vec![], "c0"),
+                cache.mark().unwrap(),
+            )
+            .unwrap();
+        // A pass fetches B; then the hub writes A again (same content, same
+        // minute); then the pass applies its stale B.
+        let pass_start = cache.mark().unwrap();
+        let mut b = a.clone();
+        b.title = "B".into();
+        cache.upsert(&a).unwrap();
+        cache
+            .apply(&c, &changes(vec![b], vec![], "c1"), pass_start)
+            .unwrap();
+        assert_eq!(cache.get(&a.source).unwrap().unwrap().title, "A");
     }
 
     #[test]

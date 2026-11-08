@@ -201,14 +201,18 @@ impl Store {
     /// Marks a pending suggestion accepted by `by` with the submitted draft
     /// and the outbox entry that writes it. Returns false if it was not
     /// pending.
-    pub fn accept(
-        &self,
+    /// Marks a pending suggestion accepted with its queued write. Runs on
+    /// the caller's connection, inside the transaction that queues the write
+    /// ([`crate::notion::Hub::queue_with`]); `false` if it was decided
+    /// meanwhile.
+    pub fn accept_on(
+        conn: &rusqlite::Connection,
         id: Uuid,
         draft: &TaskDraft,
         outbox_id: i64,
         by: &str,
-    ) -> anyhow::Result<bool> {
-        let n = self.db.conn()?.execute(
+    ) -> lifehub_store::Result<bool> {
+        let n = conn.execute(
             "UPDATE suggestions SET status = 'accepted', accepted_draft = ?2, outbox_id = ?3,
                  decided_at = ?4, decided_by = ?5
              WHERE id = ?1 AND status = 'pending'",

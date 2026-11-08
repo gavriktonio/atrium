@@ -559,17 +559,33 @@ impl Hub {
         key: &str,
         actor: &str,
     ) -> anyhow::Result<Enqueued> {
+        let queued = self.queue_with(account, action, write, key, actor, |_, _| Ok(true))?;
+        Ok(queued.expect("kept unconditionally"))
+    }
+
+    /// [`Self::queue`], atomically with `then` (see
+    /// [`Outbox::enqueue_with`]): `None` when `then` declined.
+    pub fn queue_with(
+        &self,
+        account: &str,
+        action: &str,
+        write: &Write,
+        key: &str,
+        actor: &str,
+        then: impl FnOnce(&rusqlite::Connection, i64) -> lifehub_store::Result<bool>,
+    ) -> anyhow::Result<Option<Enqueued>> {
         self.require_writable(account)?;
         let connector = format!("notion:{account}");
         // The flattened form of [`Queued`].
         let mut payload = serde_json::to_value(write)?;
         payload["actor"] = actor.into();
-        Ok(self.outbox.enqueue(&NewEntry {
+        let entry = NewEntry {
             idempotency_key: key,
             connector: &connector,
             action,
             payload: &payload,
-        })?)
+        };
+        Ok(self.outbox.enqueue_with(&entry, then)?)
     }
 
     async fn queue_and_send(

@@ -120,17 +120,23 @@ impl Registry {
     /// databases' (writable or read-only).
     pub fn project_account(&self, id: &str) -> Option<String> {
         let p = self.project(id)?;
-        p.page
-            .as_ref()
-            .map(|s| &s.container)
-            .or_else(|| p.task_containers.first())
-            .or_else(|| {
+        if let Some(page) = &p.page {
+            return Some(page.container.account.clone());
+        }
+        // Without a page, only when every database of the project is in one
+        // account: a project spanning accounts has no single owner.
+        let mut accounts = p
+            .task_containers
+            .iter()
+            .chain(
                 self.read_only
                     .iter()
-                    .find(|t| t.project_id.as_deref() == Some(id))
-                    .map(|t| &t.container)
-            })
-            .map(|c| c.account.clone())
+                    .filter(|t| t.project_id.as_deref() == Some(id))
+                    .map(|t| &t.container),
+            )
+            .map(|c| c.account.as_str());
+        let first = accounts.next()?;
+        accounts.all(|a| a == first).then(|| first.to_owned())
     }
 
     pub fn person(&self, id: &str) -> Option<&Person> {
@@ -838,6 +844,42 @@ mod tests {
             Some("anton-gavrilov")
         );
         assert_eq!(back.resolve_me("someone"), None);
+    }
+
+    #[test]
+    fn a_page_less_project_spanning_accounts_has_no_single_account() {
+        let db_in = |account: &str, id: &str| ContainerRef {
+            connector: "notion".into(),
+            account: account.into(),
+            container_id: id.into(),
+        };
+        let project = |id: &str, containers: Vec<ContainerRef>| Project {
+            id: id.into(),
+            name: id.into(),
+            aliases: vec![],
+            keywords: vec![],
+            page: None,
+            task_containers: containers,
+            calendar_containers: vec![],
+            people: vec![],
+        };
+        let reg = Registry {
+            projects: vec![
+                project("one", vec![db_in("personal", "a"), db_in("personal", "b")]),
+                project("mixed", vec![db_in("personal", "c")]),
+            ],
+            read_only: vec![Target {
+                container: db_in("work", "d"),
+                name: "Tasks".into(),
+                project: Some("mixed".into()),
+                people: vec![],
+                project_id: Some("mixed".into()),
+            }],
+            ..Registry::default()
+        };
+        assert_eq!(reg.project_account("one").as_deref(), Some("personal"));
+        assert_eq!(reg.project_account("mixed"), None);
+        assert_eq!(reg.project_account("unknown"), None);
     }
 
     #[test]
