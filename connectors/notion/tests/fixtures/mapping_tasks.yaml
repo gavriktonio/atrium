@@ -1,0 +1,10 @@
+# Mapping for the anonymised fixture data source (data_source_tasks.json).
+source: notion:work/d5000000-0000-4000-8000-000000000001
+fields:
+  title:    { property: "Name" }
+  status:   { property: "Stage", values: { "Backlog": todo, "Doing": in_progress, "Blocked": blocked, "Done ✅": done, "Archived": done } }
+  priority: { property: "Prio",  values: { "P0": urgent, "P1": high, "P2": medium, "P3": low } }
+  due:      { property: "Deadline" }
+  project:  { property: "Project", relation: projects }
+  assignee: { property: "Owner", people: true }
+passthrough: ["Sprint", "Estimate", "Ticket"]

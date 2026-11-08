@@ -27,11 +27,11 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [x] Release builds: static musl binary from CI on tags
 
 ## M1: Notion connectivity
-- [ ] Thin Notion client for API 2025-09-03 (data sources), with multiple workspaces/tokens and rate limiting
-- [ ] Project discovery: crawl project pages → child task/calendar databases → project registry
-- [ ] Schema introspection + mapping engine (two-way value maps, Notion users, passthrough)
-- [ ] Mapping wizard (CLI): AI drafts the mapping YAML, the human reviews it
-- [ ] Incremental sync into the canonical store; outbox + audit log for writes
+- [x] Thin Notion client for API 2025-09-03 (data sources), with multiple workspaces/tokens and rate limiting
+- [x] Project discovery: crawl project pages → child task/calendar databases → project registry
+- [x] Schema introspection + mapping engine (two-way value maps, Notion users, passthrough)
+- [ ] Mapping wizard (CLI): AI drafts the mapping YAML, the human reviews it (heuristic draft done: `notion-dev draft-mapping`)
+- [ ] Incremental sync into the canonical store; outbox + audit log for writes (connector side done: `task_changes`, idempotent `create_task`)
 - [ ] CLI: `lifehub tasks today`, `lifehub task create`
 
 ## M2: AI layer + knowledge base foundation

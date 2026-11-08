@@ -1,0 +1,61 @@
+{
+  "object": "data_source",
+  "id": "d5000000-0000-4000-8000-000000000001",
+  "title": [{ "type": "text", "text": { "content": "Tasks" }, "plain_text": "Tasks" }],
+  "description": [],
+  "parent": { "type": "database_id", "database_id": "db000000-0000-4000-8000-000000000001" },
+  "database_parent": { "type": "page_id", "page_id": "b0000000-0000-4000-8000-00000000a001" },
+  "is_inline": true,
+  "in_trash": false,
+  "created_time": "2026-01-10T09:00:00.000Z",
+  "last_edited_time": "2026-11-01T12:00:00.000Z",
+  "url": "https://www.notion.so/example/d50000000000400080000000000001",
+  "properties": {
+    "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+    "Stage": {
+      "id": "st%3A1", "name": "Stage", "type": "status",
+      "status": {
+        "options": [
+          { "id": "o1", "name": "Backlog", "color": "default" },
+          { "id": "o2", "name": "Doing", "color": "blue" },
+          { "id": "o3", "name": "Blocked", "color": "red" },
+          { "id": "o4", "name": "Done ✅", "color": "green" },
+          { "id": "o5", "name": "Archived", "color": "gray" }
+        ],
+        "groups": [
+          { "id": "g1", "name": "To-do", "color": "gray", "option_ids": ["o1"] },
+          { "id": "g2", "name": "In progress", "color": "blue", "option_ids": ["o2", "o3"] },
+          { "id": "g3", "name": "Complete", "color": "green", "option_ids": ["o4", "o5"] }
+        ]
+      }
+    },
+    "Prio": {
+      "id": "pr%3A1", "name": "Prio", "type": "select",
+      "select": { "options": [
+        { "id": "p0", "name": "P0", "color": "red" },
+        { "id": "p1", "name": "P1", "color": "orange" },
+        { "id": "p2", "name": "P2", "color": "yellow" },
+        { "id": "p3", "name": "P3", "color": "gray" }
+      ] }
+    },
+    "Deadline": { "id": "dl%3A1", "name": "Deadline", "type": "date", "date": {} },
+    "Project": {
+      "id": "pj%3A1", "name": "Project", "type": "relation",
+      "relation": {
+        "database_id": "db000000-0000-4000-8000-0000000000ff",
+        "data_source_id": "d5000000-0000-4000-8000-0000000000ff",
+        "type": "single_property", "single_property": {}
+      }
+    },
+    "Owner": { "id": "ow%3A1", "name": "Owner", "type": "people", "people": {} },
+    "Sprint": {
+      "id": "sp%3A1", "name": "Sprint", "type": "select",
+      "select": { "options": [{ "id": "s1", "name": "Sprint 7", "color": "purple" }] }
+    },
+    "Estimate": { "id": "es%3A1", "name": "Estimate", "type": "number", "number": { "format": "number" } },
+    "Ticket": { "id": "tk%3A1", "name": "Ticket", "type": "unique_id", "unique_id": { "prefix": "TSK" } },
+    "lifehub_id": { "id": "lh%3A1", "name": "lifehub_id", "type": "rich_text", "rich_text": {} },
+    "Created": { "id": "cr%3A1", "name": "Created", "type": "created_time", "created_time": {} },
+    "Late": { "id": "lt%3A1", "name": "Late", "type": "formula", "formula": { "expression": "now() > prop(\"Deadline\")" } }
+  }
+}

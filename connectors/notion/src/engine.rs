@@ -1,0 +1,1666 @@
+//! Applies a [`Mapping`] to one data source, in both directions:
+//! Notion page → canonical [`Task`], and [`TaskDraft`]/[`TaskPatch`] →
+//! Notion property payloads.
+//!
+//! Rules:
+//! - Value maps work both ways. When several source values map to the same
+//!   canonical value, writing picks the one listed first in the Notion schema
+//!   (the order the user sees), then the remaining map keys alphabetically.
+//! - With an empty value map, status and priority are inferred from option
+//!   names and status groups (`To-do`, `In progress`, `Complete`).
+//! - People resolve through [`Person::identities`] for this connector and
+//!   account. Unknown Notion users read as `notion-user:<id>`, which is also
+//!   accepted on write, so values round-trip.
+//! - Relations to projects use the project's Notion page id
+//!   ([`Project::page`]). A data source listed in a project's
+//!   `task_containers` implies that project when the field is unmapped or empty.
+//! - Passthrough properties, and mapped values that do not resolve to a
+//!   canonical value, are kept in `Task::extra` under the property name.
+
+use chrono::NaiveDate;
+use lifehub_core::connector::TaskPatch;
+use lifehub_core::mapping::{FieldMapping, Mapping};
+use lifehub_core::model::{
+    ContainerRef, Person, PersonId, Priority, Project, ProjectId, SourceRef, Task, TaskDraft,
+    TaskStatus,
+};
+use lifehub_core::{Error, Result};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+
+use crate::api::{FormulaValue, Page, PropertyKind, PropertySchema, PropertyValue, write};
+use crate::client::CONNECTOR_ID;
+use crate::schema::{Schema, normalize_id, same_id};
+
+/// Prefix for Notion users that are not in the people directory.
+pub const UNRESOLVED_USER_PREFIX: &str = "notion-user:";
+
+/// People and projects known to the hub, used to resolve people and relations.
+#[derive(Debug, Clone, Default)]
+pub struct Directory {
+    pub people: Vec<Person>,
+    pub projects: Vec<Project>,
+}
+
+impl Directory {
+    fn person_for_user(&self, account: &str, user_id: &str) -> Option<&Person> {
+        self.people.iter().find(|p| {
+            p.identities.iter().any(|i| {
+                i.connector == CONNECTOR_ID
+                    && i.account == account
+                    && same_id(&i.external_id, user_id)
+            })
+        })
+    }
+
+    fn user_for_person(&self, account: &str, person: &str) -> Option<String> {
+        if let Some(id) = person.strip_prefix(UNRESOLVED_USER_PREFIX) {
+            return Some(normalize_id(id));
+        }
+        self.people
+            .iter()
+            .find(|p| p.id == person)?
+            .identities
+            .iter()
+            .find(|i| i.connector == CONNECTOR_ID && i.account == account)
+            .map(|i| normalize_id(&i.external_id))
+    }
+
+    fn person_by_name(&self, name: &str) -> Option<&Person> {
+        self.people.iter().find(|p| {
+            p.id.eq_ignore_ascii_case(name)
+                || p.name.eq_ignore_ascii_case(name)
+                || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+        })
+    }
+
+    fn project_for_page(&self, account: &str, page_id: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| {
+            p.page.as_ref().is_some_and(|s| {
+                s.container.connector == CONNECTOR_ID
+                    && s.container.account == account
+                    && same_id(&s.external_id, page_id)
+            })
+        })
+    }
+
+    fn project_by_name(&self, name: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| {
+            p.id.eq_ignore_ascii_case(name)
+                || p.name.eq_ignore_ascii_case(name)
+                || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// The project a container implies: only when exactly one project
+    /// lists it. A task database shared by several projects implies none.
+    fn sole_project_for_container(&self, container: &ContainerRef) -> Option<&Project> {
+        let mut owners = self.projects.iter().filter(|p| {
+            p.task_containers.iter().any(|c| {
+                c.connector == container.connector
+                    && c.account == container.account
+                    && same_id(&c.container_id, &container.container_id)
+            })
+        });
+        match (owners.next(), owners.next()) {
+            (Some(p), None) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+/// A mapping field bound to its property schema.
+#[derive(Debug, Clone)]
+struct Bound {
+    field: &'static str,
+    mapping: FieldMapping,
+    schema: PropertySchema,
+}
+
+impl Bound {
+    fn name(&self) -> &str {
+        &self.schema.name
+    }
+
+    fn err(&self, msg: impl std::fmt::Display) -> Error {
+        Error::Mapping(format!(
+            "{} (property {:?}): {msg}",
+            self.field, self.schema.name
+        ))
+    }
+
+    fn writable(&self) -> Result<()> {
+        if self.schema.kind.is_read_only() {
+            Err(self.err(format!(
+                "{} properties are read-only",
+                self.schema.kind.type_name()
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Source values whose canonical value is `canonical`: schema order first,
+    /// then the remaining map keys alphabetically.
+    fn source_values_for(&self, canonical: &str) -> Vec<String> {
+        let mapped: Vec<&String> = self
+            .mapping
+            .values
+            .iter()
+            .filter(|(_, v)| v.as_str() == canonical)
+            .map(|(k, _)| k)
+            .collect();
+        let options = self.schema.kind.option_names();
+        let mut out: Vec<String> = options
+            .iter()
+            .filter(|o| mapped.iter().any(|m| m.as_str() == **o))
+            .map(|o| (*o).to_owned())
+            .collect();
+        for m in mapped {
+            if !out.contains(m) {
+                out.push(m.clone());
+            }
+        }
+        out
+    }
+
+    fn status_group(&self, option: &str) -> Option<&str> {
+        let PropertyKind::Status { options, groups } = &self.schema.kind else {
+            return None;
+        };
+        let id = options.iter().find(|o| o.name == option)?.id.as_ref()?;
+        groups
+            .iter()
+            .find(|g| g.option_ids.contains(id))
+            .map(|g| g.name.as_str())
+    }
+
+    /// Encodes one option name for this property's type.
+    fn encode_option(&self, name: &str) -> Result<Value> {
+        match &self.schema.kind {
+            PropertyKind::Select { .. } => Ok(json!({ "select": { "name": name } })),
+            PropertyKind::Status { .. } => Ok(json!({ "status": { "name": name } })),
+            PropertyKind::MultiSelect { .. } => Ok(json!({ "multi_select": [{ "name": name }] })),
+            PropertyKind::RichText => Ok(json!({ "rich_text": write::rich_text(name) })),
+            PropertyKind::Title => Ok(json!({ "title": write::rich_text(name) })),
+            other => Err(self.err(format!(
+                "cannot write a value into a {} property",
+                other.type_name()
+            ))),
+        }
+    }
+}
+
+fn kind_allowed(field: &str, kind: &PropertyKind) -> bool {
+    use PropertyKind as K;
+    match field {
+        "title" => matches!(kind, K::Title | K::RichText | K::Formula { .. }),
+        "status" => matches!(
+            kind,
+            K::Status { .. }
+                | K::Select { .. }
+                | K::MultiSelect { .. }
+                | K::Checkbox
+                | K::Formula { .. }
+                | K::RichText
+        ),
+        "priority" => matches!(
+            kind,
+            K::Select { .. }
+                | K::Status { .. }
+                | K::MultiSelect { .. }
+                | K::Formula { .. }
+                | K::RichText
+        ),
+        "due" => matches!(kind, K::Date | K::Formula { .. } | K::Rollup),
+        "project" => matches!(
+            kind,
+            K::Relation { .. }
+                | K::Select { .. }
+                | K::MultiSelect { .. }
+                | K::Status { .. }
+                | K::RichText
+                | K::Formula { .. }
+        ),
+        "assignee" => matches!(
+            kind,
+            K::People
+                | K::Select { .. }
+                | K::MultiSelect { .. }
+                | K::RichText
+                | K::CreatedBy
+                | K::Formula { .. }
+        ),
+        _ => false,
+    }
+}
+
+pub(crate) fn canonical<T: DeserializeOwned>(s: &str) -> Option<T> {
+    serde_json::from_value(Value::String(s.to_owned())).ok()
+}
+
+pub(crate) fn canonical_name<T: Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Guesses a canonical status from an option name and, for status
+/// properties, its group. The group (`To-do`, `In progress`, `Complete`)
+/// decides; the name only refines it to `blocked` or `cancelled`. Without a
+/// group, the name alone decides.
+pub fn infer_status(option: &str, group: Option<&str>) -> Option<TaskStatus> {
+    let n = option.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    let blocked = has(&["block", "waiting", "on hold", "paused", "stuck"]);
+    let cancelled = has(&["cancel", "won't", "wont", "abandon", "dropped", "obsolete"]);
+    match group.map(str::to_lowercase).as_deref() {
+        Some("to-do") | Some("to do") => {
+            return Some(if blocked {
+                TaskStatus::Blocked
+            } else {
+                TaskStatus::Todo
+            });
+        }
+        Some("in progress") => {
+            return Some(if blocked {
+                TaskStatus::Blocked
+            } else {
+                TaskStatus::InProgress
+            });
+        }
+        Some("complete") => {
+            return Some(if cancelled {
+                TaskStatus::Cancelled
+            } else {
+                TaskStatus::Done
+            });
+        }
+        _ => {}
+    }
+    if has(&[
+        "not started",
+        "to do",
+        "todo",
+        "to-do",
+        "backlog",
+        "inbox",
+        "planned",
+        "next up",
+        "soon",
+        "must be",
+        "idea",
+    ]) {
+        Some(TaskStatus::Todo)
+    } else if blocked {
+        Some(TaskStatus::Blocked)
+    } else if cancelled {
+        Some(TaskStatus::Cancelled)
+    } else if has(&[
+        "done", "complete", "finished", "shipped", "closed", "resolved",
+    ]) {
+        Some(TaskStatus::Done)
+    } else if has(&[
+        "progress", "doing", "started", "active", "review", "wip", "working",
+    ]) {
+        Some(TaskStatus::InProgress)
+    } else {
+        None
+    }
+}
+
+/// Guesses a canonical priority from an option name.
+pub fn infer_priority(option: &str) -> Option<Priority> {
+    let n = option.trim().to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    match n.as_str() {
+        "p0" => return Some(Priority::Urgent),
+        "p1" => return Some(Priority::High),
+        "p2" => return Some(Priority::Medium),
+        "p3" | "p4" => return Some(Priority::Low),
+        _ => {}
+    }
+    // Words win over emoji: "🔥High" is high, a bare "🔥" is urgent.
+    if has(&["urgent", "critical", "highest", "asap", "blocker"]) {
+        Some(Priority::Urgent)
+    } else if has(&["high", "important"]) {
+        Some(Priority::High)
+    } else if has(&["medium", "normal", "mid", "moderate"]) {
+        Some(Priority::Medium)
+    } else if has(&["low", "someday", "minor", "trivial"]) {
+        Some(Priority::Low)
+    } else if has(&["🔥"]) {
+        Some(Priority::Urgent)
+    } else {
+        None
+    }
+}
+
+/// Option-like text of a value: select/status name, first multi-select
+/// item, text, or a string formula.
+fn option_names(value: &PropertyValue) -> Vec<String> {
+    match value {
+        PropertyValue::Select(Some(o)) | PropertyValue::Status(Some(o)) => vec![o.name.clone()],
+        PropertyValue::MultiSelect(os) => os.iter().map(|o| o.name.clone()).collect(),
+        PropertyValue::Title(t) | PropertyValue::RichText(t) => {
+            let s = crate::api::plain_text(t);
+            if s.is_empty() { vec![] } else { vec![s] }
+        }
+        PropertyValue::Formula(FormulaValue::String(Some(s))) if !s.is_empty() => vec![s.clone()],
+        _ => vec![],
+    }
+}
+
+fn is_empty(value: &PropertyValue) -> bool {
+    match value.simplify() {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Bool(_) => false,
+        _ => false,
+    }
+}
+
+/// The mapping engine for one data source.
+#[derive(Debug, Clone)]
+pub struct TaskMapper {
+    container: ContainerRef,
+    schema: Schema,
+    title: Option<Bound>,
+    status: Option<Bound>,
+    priority: Option<Bound>,
+    due: Option<Bound>,
+    project: Option<Bound>,
+    assignee: Option<Bound>,
+    passthrough: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl TaskMapper {
+    /// Binds `mapping` to `schema`. Fails if a mapped property is missing,
+    /// has an incompatible type, or maps to an unknown canonical value.
+    /// Softer problems (unknown option names, missing passthrough
+    /// properties) are collected in [`TaskMapper::warnings`].
+    pub fn new(container: ContainerRef, mapping: &Mapping, schema: Schema) -> Result<Self> {
+        let mut warnings = Vec::new();
+        let mut bind = |field: &'static str, fm: &Option<FieldMapping>| -> Result<Option<Bound>> {
+            let Some(fm) = fm else { return Ok(None) };
+            let prop = schema.get(&fm.property).ok_or_else(|| {
+                Error::Mapping(format!(
+                    "{field}: property {:?} not found in data source {:?}",
+                    fm.property, schema.name
+                ))
+            })?;
+            if !kind_allowed(field, &prop.kind) {
+                return Err(Error::Mapping(format!(
+                    "{field}: property {:?} has type {}, which cannot hold a {field}",
+                    fm.property,
+                    prop.kind.type_name()
+                )));
+            }
+            for (source, canon) in &fm.values {
+                let ok = match field {
+                    "status" => canonical::<TaskStatus>(canon).is_some(),
+                    "priority" => canonical::<Priority>(canon).is_some(),
+                    _ => true,
+                };
+                if !ok {
+                    return Err(Error::Mapping(format!(
+                        "{field}: {canon:?} is not a canonical {field} value"
+                    )));
+                }
+                let options = prop.kind.option_names();
+                let is_bool = matches!(prop.kind, PropertyKind::Checkbox);
+                if !options.is_empty() && !options.contains(&source.as_str()) {
+                    warnings.push(format!(
+                        "{field}: {source:?} is not an option of {:?}",
+                        fm.property
+                    ));
+                } else if is_bool && source != "true" && source != "false" {
+                    warnings.push(format!(
+                        "{field}: checkbox values must be \"true\" or \"false\""
+                    ));
+                }
+            }
+            Ok(Some(Bound {
+                field,
+                mapping: fm.clone(),
+                schema: prop.clone(),
+            }))
+        };
+        let f = &mapping.fields;
+        let mut title = bind("title", &f.title)?;
+        let status = bind("status", &f.status)?;
+        let priority = bind("priority", &f.priority)?;
+        let due = bind("due", &f.due)?;
+        let project = bind("project", &f.project)?;
+        let assignee = bind("assignee", &f.assignee)?;
+        if title.is_none() {
+            // Every data source has exactly one title property.
+            title = schema.title_property().map(|p| Bound {
+                field: "title",
+                mapping: FieldMapping {
+                    property: p.name.clone(),
+                    values: Default::default(),
+                    relation: None,
+                    people: false,
+                },
+                schema: p.clone(),
+            });
+        }
+        for p in &mapping.passthrough {
+            if schema.get(p).is_none() {
+                warnings.push(format!("passthrough: property {p:?} not found"));
+            }
+        }
+        Ok(Self {
+            container,
+            title,
+            status,
+            priority,
+            due,
+            project,
+            assignee,
+            passthrough: mapping.passthrough.clone(),
+            warnings,
+            schema,
+        })
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    pub fn container(&self) -> &ContainerRef {
+        &self.container
+    }
+
+    fn account(&self) -> &str {
+        &self.container.account
+    }
+
+    /// Server-side filter for "due on or before `date`", when due is a date property.
+    pub fn due_on_or_before_filter(&self, date: NaiveDate) -> Option<Value> {
+        let due = self.due.as_ref()?;
+        matches!(due.schema.kind, PropertyKind::Date).then(
+            || json!({ "property": due.name(), "date": { "on_or_before": date.to_string() } }),
+        )
+    }
+
+    // ---- read ----
+
+    pub fn to_task(&self, page: &Page, dir: &Directory) -> Result<Task> {
+        let mut extra = Map::new();
+        let get = |b| bound_value(b, page);
+        // Keeps the original payload of a mapped value whenever the
+        // canonical field does not capture all of it, so nothing is lost.
+        let mut keep = |b: &Bound, v: &PropertyValue| {
+            if !is_empty(v) {
+                let raw = page
+                    .raw_properties
+                    .get(b.name())
+                    .cloned()
+                    .unwrap_or_else(|| v.simplify());
+                extra.insert(b.name().to_owned(), raw);
+            }
+        };
+
+        let title = match get(&self.title) {
+            Some((b, v)) => {
+                if v.is_lossy() {
+                    keep(b, v);
+                }
+                match v {
+                    PropertyValue::Formula(FormulaValue::String(s)) => {
+                        s.clone().unwrap_or_default()
+                    }
+                    other => match other.simplify() {
+                        Value::String(s) => s,
+                        _ => String::new(),
+                    },
+                }
+            }
+            None => page.title(),
+        };
+
+        let status = get(&self.status).and_then(|(b, v)| {
+            let r = self.read_status(b, v);
+            if r.is_none() || multi_valued(v) || v.is_lossy() {
+                keep(b, v);
+            }
+            r
+        });
+        let priority = get(&self.priority).and_then(|(b, v)| {
+            let r = option_names(v).into_iter().find_map(|n| {
+                if b.mapping.values.is_empty() {
+                    infer_priority(&n)
+                } else {
+                    b.mapping.values.get(&n).and_then(|c| canonical(c))
+                }
+            });
+            if r.is_none() || multi_valued(v) || v.is_lossy() {
+                keep(b, v);
+            }
+            r
+        });
+        let due = get(&self.due).and_then(|(b, v)| {
+            let r = read_date(v);
+            // A time, an end or a time zone does not fit a due date.
+            if r.is_none() || date_has_detail(v) || v.is_lossy() {
+                keep(b, v);
+            }
+            r
+        });
+        let project = match get(&self.project) {
+            Some((b, v)) if !is_empty(v) => {
+                let r = self.read_project(b, v, dir);
+                if r.is_none() || multi_valued(v) || v.is_lossy() {
+                    keep(b, v);
+                }
+                // A value that does not resolve stays unresolved; it does not
+                // fall back to the container's project.
+                r
+            }
+            _ => dir
+                .sole_project_for_container(&self.container)
+                .map(|p| p.id.clone()),
+        };
+        let assignees = get(&self.assignee)
+            .map(|(b, v)| {
+                let (ids, unresolved) = self.read_people(b, v, dir);
+                if unresolved || v.is_lossy() {
+                    keep(b, v);
+                }
+                ids
+            })
+            .unwrap_or_default();
+
+        for name in &self.passthrough {
+            // A mapped property may already have its original payload here.
+            if extra.contains_key(name) {
+                continue;
+            }
+            if let Some(v) = page.properties.get(name) {
+                let value = match page.raw_properties.get(name) {
+                    Some(raw) if v.is_lossy() => raw.clone(),
+                    _ => v.simplify(),
+                };
+                extra.insert(name.clone(), value);
+            }
+        }
+
+        Ok(Task {
+            source: SourceRef {
+                container: self.container.clone(),
+                external_id: normalize_id(&page.id),
+            },
+            title,
+            status,
+            priority,
+            due,
+            project,
+            assignees,
+            url: page.url.clone(),
+            updated_at: page.last_edited_time,
+            extra,
+        })
+    }
+
+    fn read_status(&self, b: &Bound, v: &PropertyValue) -> Option<TaskStatus> {
+        if let PropertyValue::Checkbox(checked) = v {
+            let key = if *checked { "true" } else { "false" };
+            return match b.mapping.values.get(key) {
+                Some(c) => canonical(c),
+                None if *checked => Some(TaskStatus::Done),
+                None => Some(TaskStatus::Todo),
+            };
+        }
+        option_names(v).into_iter().find_map(|n| {
+            if b.mapping.values.is_empty() {
+                infer_status(&n, b.status_group(&n))
+            } else {
+                b.mapping.values.get(&n).and_then(|c| canonical(c))
+            }
+        })
+    }
+
+    fn read_project(&self, b: &Bound, v: &PropertyValue, dir: &Directory) -> Option<ProjectId> {
+        if let PropertyValue::Relation { ids, .. } = v {
+            return ids
+                .iter()
+                .find_map(|id| dir.project_for_page(self.account(), id))
+                .map(|p| p.id.clone());
+        }
+        option_names(v).into_iter().find_map(|n| {
+            b.mapping
+                .values
+                .get(&n)
+                .cloned()
+                .or_else(|| dir.project_by_name(&n).map(|p| p.id.clone()))
+        })
+    }
+
+    /// Returns resolved person ids and whether any value did not resolve.
+    fn read_people(&self, b: &Bound, v: &PropertyValue, dir: &Directory) -> (Vec<PersonId>, bool) {
+        let users = match v {
+            PropertyValue::People(users) => users.clone(),
+            PropertyValue::CreatedBy(Some(u)) => vec![u.clone()],
+            _ => Vec::new(),
+        };
+        if !users.is_empty() {
+            let ids = users
+                .iter()
+                .map(|u| match dir.person_for_user(self.account(), &u.id) {
+                    Some(p) => p.id.clone(),
+                    None => format!("{UNRESOLVED_USER_PREFIX}{}", normalize_id(&u.id)),
+                })
+                .collect();
+            return (dedup(ids), false);
+        }
+        let mut unresolved = false;
+        let ids = option_names(v)
+            .into_iter()
+            .filter_map(|n| {
+                let r = b
+                    .mapping
+                    .values
+                    .get(&n)
+                    .cloned()
+                    .or_else(|| dir.person_by_name(&n).map(|p| p.id.clone()));
+                unresolved |= r.is_none();
+                r
+            })
+            .collect();
+        (dedup(ids), unresolved)
+    }
+
+    // ---- write ----
+
+    /// Properties for `POST /v1/pages` from a draft. Fields left `None` are
+    /// not sent, so Notion applies its defaults.
+    pub fn draft_properties(
+        &self,
+        draft: &TaskDraft,
+        dir: &Directory,
+    ) -> Result<Map<String, Value>> {
+        let mut props = Map::new();
+        let title = self
+            .title
+            .as_ref()
+            .ok_or_else(|| Error::Mapping("data source has no title property".into()))?;
+        props.insert(
+            title.name().to_owned(),
+            self.write_title(title, &draft.title)?,
+        );
+        if let Some(s) = &draft.status {
+            self.put_status(&mut props, s)?;
+        }
+        if let Some(p) = draft.priority {
+            self.put_priority(&mut props, p)?;
+        }
+        if let Some(d) = draft.due {
+            self.put_due(&mut props, Some(d))?;
+        }
+        if let Some(project) = &draft.project {
+            self.put_project(&mut props, project, dir)?;
+        }
+        if !draft.assignees.is_empty() {
+            self.put_assignees(&mut props, &draft.assignees, dir)?;
+        }
+        Ok(props)
+    }
+
+    /// Properties for `PATCH /v1/pages/{id}`. Only fields set in the patch are sent.
+    pub fn patch_properties(&self, patch: &TaskPatch) -> Result<Map<String, Value>> {
+        let mut props = Map::new();
+        if let Some(t) = &patch.title {
+            let b = self
+                .title
+                .as_ref()
+                .ok_or_else(|| Error::Mapping("data source has no title property".into()))?;
+            props.insert(b.name().to_owned(), self.write_title(b, t)?);
+        }
+        if let Some(s) = &patch.status {
+            self.put_status(&mut props, s)?;
+        }
+        if let Some(p) = patch.priority {
+            self.put_priority(&mut props, p)?;
+        }
+        if let Some(d) = patch.due {
+            self.put_due(&mut props, d)?;
+        }
+        Ok(props)
+    }
+
+    fn required<'a>(&self, b: &'a Option<Bound>, field: &str) -> Result<&'a Bound> {
+        let b = b.as_ref().ok_or_else(|| {
+            Error::Mapping(format!(
+                "{field} is not mapped for data source {:?}",
+                self.schema.name
+            ))
+        })?;
+        b.writable()?;
+        Ok(b)
+    }
+
+    fn write_title(&self, b: &Bound, text: &str) -> Result<Value> {
+        b.writable()?;
+        b.encode_option(text)
+    }
+
+    fn put_status(&self, props: &mut Map<String, Value>, s: &TaskStatus) -> Result<()> {
+        let b = self.required(&self.status, "status")?;
+        let canon = canonical_name(s);
+        let value = if matches!(b.schema.kind, PropertyKind::Checkbox) {
+            let checked = match b.source_values_for(&canon).first().map(String::as_str) {
+                Some("true") => true,
+                Some("false") => false,
+                Some(other) => {
+                    return Err(b.err(format!("checkbox value {other:?} is not true/false")));
+                }
+                None => matches!(s, TaskStatus::Done),
+            };
+            json!({ "checkbox": checked })
+        } else {
+            let name = self.option_for(b, &canon, |n| {
+                infer_status(n, b.status_group(n)).map(|x| canonical_name(&x))
+            })?;
+            b.encode_option(&name)?
+        };
+        props.insert(b.name().to_owned(), value);
+        Ok(())
+    }
+
+    fn put_priority(&self, props: &mut Map<String, Value>, p: Priority) -> Result<()> {
+        let b = self.required(&self.priority, "priority")?;
+        let name = self.option_for(b, &canonical_name(&p), |n| {
+            infer_priority(n).map(|x| canonical_name(&x))
+        })?;
+        props.insert(b.name().to_owned(), b.encode_option(&name)?);
+        Ok(())
+    }
+
+    /// The source option for a canonical value: the value map if it has an
+    /// entry, otherwise the first schema option that `infer` maps to it.
+    fn option_for(
+        &self,
+        b: &Bound,
+        canon: &str,
+        infer: impl Fn(&str) -> Option<String>,
+    ) -> Result<String> {
+        if let Some(first) = b.source_values_for(canon).into_iter().next() {
+            return Ok(first);
+        }
+        if b.mapping.values.is_empty()
+            && let Some(o) = b
+                .schema
+                .kind
+                .option_names()
+                .into_iter()
+                .find(|o| infer(o).as_deref() == Some(canon))
+        {
+            return Ok(o.to_owned());
+        }
+        Err(b.err(format!("no source value maps to {canon:?}")))
+    }
+
+    fn put_due(&self, props: &mut Map<String, Value>, due: Option<NaiveDate>) -> Result<()> {
+        let b = self.required(&self.due, "due")?;
+        if !matches!(b.schema.kind, PropertyKind::Date) {
+            return Err(b.err("only date properties can be written"));
+        }
+        let v = match due {
+            Some(d) => json!({ "date": { "start": d.to_string() } }),
+            None => json!({ "date": null }),
+        };
+        props.insert(b.name().to_owned(), v);
+        Ok(())
+    }
+
+    fn put_project(
+        &self,
+        props: &mut Map<String, Value>,
+        project: &str,
+        dir: &Directory,
+    ) -> Result<()> {
+        let Some(b) = self.project.as_ref() else {
+            // A project's own task database implies the project.
+            return match dir.sole_project_for_container(&self.container) {
+                Some(p) if p.id == project => Ok(()),
+                _ => Err(Error::Mapping(format!(
+                    "project is not mapped for data source {:?}, and it does not belong to project {project:?}",
+                    self.schema.name
+                ))),
+            };
+        };
+        b.writable()?;
+        let value = if matches!(b.schema.kind, PropertyKind::Relation { .. }) {
+            let p = dir
+                .projects
+                .iter()
+                .find(|p| p.id == project)
+                .ok_or_else(|| b.err(format!("unknown project {project:?}")))?;
+            let page = p
+                .page
+                .as_ref()
+                .filter(|s| {
+                    s.container.connector == CONNECTOR_ID && s.container.account == self.account()
+                })
+                .ok_or_else(|| {
+                    b.err(format!(
+                        "project {project:?} has no Notion page in account {:?}",
+                        self.account()
+                    ))
+                })?;
+            json!({ "relation": [{ "id": normalize_id(&page.external_id) }] })
+        } else {
+            let name = b
+                .source_values_for(project)
+                .into_iter()
+                .next()
+                .or_else(|| {
+                    let p = dir.projects.iter().find(|p| p.id == project)?;
+                    let options = b.schema.kind.option_names();
+                    std::iter::once(&p.name)
+                        .chain(&p.aliases)
+                        .find(|n| options.contains(&n.as_str()))
+                        .cloned()
+                })
+                .ok_or_else(|| b.err(format!("no source value for project {project:?}")))?;
+            b.encode_option(&name)?
+        };
+        props.insert(b.name().to_owned(), value);
+        Ok(())
+    }
+
+    fn put_assignees(
+        &self,
+        props: &mut Map<String, Value>,
+        people: &[PersonId],
+        dir: &Directory,
+    ) -> Result<()> {
+        let b = self.required(&self.assignee, "assignee")?;
+        let value = match &b.schema.kind {
+            PropertyKind::People => {
+                let users = people
+                    .iter()
+                    .take(100)
+                    .map(|p| {
+                        dir.user_for_person(self.account(), p)
+                            .map(|id| json!({ "object": "user", "id": id }))
+                            .ok_or_else(|| {
+                                b.err(format!(
+                                    "person {p:?} has no Notion identity in account {:?}",
+                                    self.account()
+                                ))
+                            })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                json!({ "people": users })
+            }
+            PropertyKind::MultiSelect { .. } => {
+                let names = people
+                    .iter()
+                    .map(|p| self.person_option(b, p, dir).map(|n| json!({ "name": n })))
+                    .collect::<Result<Vec<_>>>()?;
+                json!({ "multi_select": names })
+            }
+            _ => b.encode_option(&self.person_option(b, &people[0], dir)?)?,
+        };
+        props.insert(b.name().to_owned(), value);
+        Ok(())
+    }
+
+    fn person_option(&self, b: &Bound, person: &str, dir: &Directory) -> Result<String> {
+        b.source_values_for(person)
+            .into_iter()
+            .next()
+            .or_else(|| {
+                dir.people
+                    .iter()
+                    .find(|p| p.id == person)
+                    .map(|p| p.name.clone())
+            })
+            .ok_or_else(|| b.err(format!("no source value for person {person:?}")))
+    }
+}
+
+/// More than one option or reference: a single canonical value drops the rest.
+fn multi_valued(v: &PropertyValue) -> bool {
+    match v {
+        PropertyValue::MultiSelect(os) => os.len() > 1,
+        PropertyValue::Relation { ids, .. } => ids.len() > 1,
+        _ => false,
+    }
+}
+
+fn date_has_detail(v: &PropertyValue) -> bool {
+    match v {
+        PropertyValue::Date(Some(d)) | PropertyValue::Formula(FormulaValue::Date(Some(d))) => {
+            d.has_time() || d.is_range() || d.time_zone.is_some()
+        }
+        PropertyValue::Rollup(r) => r.get("date").is_some_and(|d| {
+            d.get("end").is_some_and(|e| !e.is_null())
+                || d.get("start")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.len() > 10)
+        }),
+        _ => false,
+    }
+}
+
+fn dedup(ids: Vec<PersonId>) -> Vec<PersonId> {
+    let mut out: Vec<PersonId> = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+fn bound_value<'a>(b: &'a Option<Bound>, page: &'a Page) -> Option<(&'a Bound, &'a PropertyValue)> {
+    let b = b.as_ref()?;
+    page.properties.get(b.name()).map(|v| (b, v))
+}
+
+fn read_date(v: &PropertyValue) -> Option<NaiveDate> {
+    match v {
+        PropertyValue::Date(Some(d)) | PropertyValue::Formula(FormulaValue::Date(Some(d))) => {
+            d.start_date()
+        }
+        PropertyValue::Rollup(r) => {
+            let d = r.get("date").filter(|d| !d.is_null())?;
+            d.get("start")
+                .and_then(Value::as_str)
+                .and_then(crate::api::parse_date_prefix)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::fixture_schema;
+    use lifehub_core::model::Identity;
+
+    const ACCOUNT: &str = "work";
+    const DS: &str = "d5000000-0000-4000-8000-000000000001";
+    const PROJECT_PAGE: &str = "b0000000-0000-4000-8000-00000000a001";
+    const ALEX: &str = "a5000000-0000-4000-8000-000000000001";
+
+    fn container() -> ContainerRef {
+        ContainerRef {
+            connector: "notion".into(),
+            account: ACCOUNT.into(),
+            container_id: DS.into(),
+        }
+    }
+
+    fn mapping() -> Mapping {
+        Mapping::from_yaml(&format!(
+            r#"
+source: notion:{ACCOUNT}/{DS}
+fields:
+  title:    {{ property: "Name" }}
+  status:   {{ property: "Stage", values: {{ "Backlog": todo, "Doing": in_progress, "Blocked": blocked, "Done ✅": done, "Archived": done }} }}
+  priority: {{ property: "Prio",  values: {{ "P0": urgent, "P1": high, "P2": medium, "P3": low }} }}
+  due:      {{ property: "Deadline" }}
+  project:  {{ property: "Project", relation: projects }}
+  assignee: {{ property: "Owner", people: true }}
+passthrough: ["Sprint", "Estimate", "Ticket"]
+"#
+        ))
+        .unwrap()
+    }
+
+    fn directory() -> Directory {
+        Directory {
+            people: vec![Person {
+                id: "alex".into(),
+                name: "Alex Example".into(),
+                aliases: vec!["AE".into()],
+                emails: vec![],
+                identities: vec![Identity {
+                    connector: "notion".into(),
+                    account: ACCOUNT.into(),
+                    // Stored without hyphens to exercise id normalisation.
+                    external_id: ALEX.replace('-', ""),
+                }],
+            }],
+            projects: vec![Project {
+                id: "apollo".into(),
+                name: "Apollo".into(),
+                aliases: vec!["Project Apollo".into()],
+                keywords: vec![],
+                page: Some(SourceRef {
+                    container: ContainerRef {
+                        connector: "notion".into(),
+                        account: ACCOUNT.into(),
+                        container_id: "workspace".into(),
+                    },
+                    external_id: PROJECT_PAGE.into(),
+                }),
+                task_containers: vec![],
+                calendar_containers: vec![],
+                people: vec![],
+            }],
+        }
+    }
+
+    fn mapper() -> TaskMapper {
+        TaskMapper::new(container(), &mapping(), fixture_schema()).unwrap()
+    }
+
+    fn page() -> Page {
+        serde_json::from_str(include_str!("../tests/fixtures/page_task.json")).unwrap()
+    }
+
+    fn set(page: &mut Page, name: &str, raw: Value) {
+        page.set_property(name, raw);
+    }
+
+    #[test]
+    fn reads_page_into_task() {
+        let t = mapper().to_task(&page(), &directory()).unwrap();
+        assert_eq!(t.title, "Write quarterly report");
+        assert_eq!(t.status, Some(TaskStatus::InProgress));
+        assert_eq!(t.priority, Some(Priority::High));
+        assert_eq!(t.due, NaiveDate::from_ymd_opt(2026, 11, 20));
+        assert_eq!(t.project.as_deref(), Some("apollo"));
+        assert_eq!(
+            t.assignees,
+            ["alex", "notion-user:a5000000-0000-4000-8000-000000000099"]
+        );
+        assert_eq!(t.source.external_id, "c0000000-0000-4000-8000-000000000001");
+        assert_eq!(t.source.container, container());
+        assert_eq!(t.updated_at.to_rfc3339(), "2026-11-05T10:30:00+00:00");
+        assert_eq!(
+            Value::Object(t.extra),
+            json!({ "Sprint": "Sprint 7", "Estimate": 3.0, "Ticket": "TSK-42" })
+        );
+    }
+
+    #[test]
+    fn unmapped_values_land_in_extra() {
+        let mut p = page();
+        set(
+            &mut p,
+            "Stage",
+            json!({ "type": "status", "status": { "name": "Triage" } }),
+        );
+        set(
+            &mut p,
+            "Project",
+            json!({ "type": "relation", "relation": [{ "id": "unknown" }] }),
+        );
+        let t = mapper().to_task(&p, &directory()).unwrap();
+        assert_eq!(t.status, None);
+        assert_eq!(t.project, None);
+        // The original payloads, exactly as Notion sent them.
+        assert_eq!(
+            t.extra["Stage"],
+            json!({ "type": "status", "status": { "name": "Triage" } })
+        );
+        assert_eq!(
+            t.extra["Project"],
+            json!({ "type": "relation", "relation": [{ "id": "unknown" }] })
+        );
+    }
+
+    fn two_projects_sharing(c: ContainerRef) -> Directory {
+        let mut dir = directory();
+        let mut other = dir.projects[0].clone();
+        other.id = "zeus".into();
+        other.page = None;
+        dir.projects[0].task_containers.push(c.clone());
+        other.task_containers.push(c);
+        dir.projects.push(other);
+        dir
+    }
+
+    #[test]
+    fn shared_container_implies_no_project() {
+        let mut p = page();
+        set(
+            &mut p,
+            "Project",
+            json!({ "type": "relation", "relation": [] }),
+        );
+        let t = mapper()
+            .to_task(&p, &two_projects_sharing(container()))
+            .unwrap();
+        assert_eq!(t.project, None);
+
+        // Unmapped project field, shared container: writing a project fails
+        // instead of silently picking one.
+        let mut m = mapping();
+        m.fields.project = None;
+        let unmapped = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let draft = TaskDraft {
+            title: "x".into(),
+            project: Some("apollo".into()),
+            ..TaskDraft::default()
+        };
+        assert!(
+            unmapped
+                .draft_properties(&draft, &two_projects_sharing(container()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unresolved_relation_does_not_fall_back_to_container() {
+        let mut dir = directory();
+        dir.projects[0].task_containers.push(container());
+        let mut p = page();
+        set(
+            &mut p,
+            "Project",
+            json!({ "type": "relation", "relation": [{ "id": "b0000000-0000-4000-8000-00000000ffff" }] }),
+        );
+        let t = mapper().to_task(&p, &dir).unwrap();
+        assert_eq!(t.project, None);
+        assert!(t.extra.contains_key("Project"));
+    }
+
+    #[test]
+    fn timed_and_ranged_due_dates_keep_the_original() {
+        let m = mapper();
+        let dir = directory();
+        for date in [
+            json!({ "start": "2026-11-20T09:30:00.000+01:00", "end": null, "time_zone": null }),
+            json!({ "start": "2026-11-20", "end": "2026-11-22", "time_zone": null }),
+            json!({ "start": "2026-11-20T09:30:00.000", "end": null, "time_zone": "Europe/Amsterdam" }),
+        ] {
+            let raw = json!({ "id": "dl%3A1", "type": "date", "date": date });
+            let mut p = page();
+            set(&mut p, "Deadline", raw.clone());
+            let t = m.to_task(&p, &dir).unwrap();
+            assert_eq!(t.due, NaiveDate::from_ymd_opt(2026, 11, 20));
+            assert_eq!(t.extra["Deadline"], raw);
+        }
+        // A plain date is fully captured by `due`.
+        let t = m.to_task(&page(), &dir).unwrap();
+        assert!(!t.extra.contains_key("Deadline"));
+    }
+
+    #[test]
+    fn multi_values_keep_the_original() {
+        let ds: crate::api::DataSource = serde_json::from_value(json!({
+            "id": "ds-tags", "parent": { "type": "database_id", "database_id": "db-tags" },
+            "title": [{ "plain_text": "Tags" }],
+            "properties": {
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "Tags": { "id": "t", "name": "Tags", "type": "multi_select",
+                    "multi_select": { "options": [{ "name": "P1" }, { "name": "Weird" }] } },
+                "Project": { "id": "r", "name": "Project", "type": "relation", "relation": {} }
+            }
+        }))
+        .unwrap();
+        let m = Mapping::from_yaml(
+            r#"
+source: notion:work/ds-tags
+fields:
+  priority: { property: "Tags", values: { "P1": high } }
+  project:  { property: "Project", relation: projects }
+"#,
+        )
+        .unwrap();
+        let mapper = TaskMapper::new(container(), &m, Schema::from_data_source(&ds)).unwrap();
+        let tags = json!({ "type": "multi_select", "multi_select": [{ "name": "P1" }, { "name": "Weird" }] });
+        let relation = json!({ "type": "relation", "relation": [
+            { "id": PROJECT_PAGE }, { "id": "b0000000-0000-4000-8000-00000000ffff" }
+        ] });
+        let page: Page = serde_json::from_value(json!({
+            "id": "p1", "created_time": "2026-11-01T00:00:00Z", "last_edited_time": "2026-11-02T00:00:00Z",
+            "parent": { "type": "data_source_id", "data_source_id": "ds-tags" },
+            "properties": {
+                "Name": { "type": "title", "title": [{ "plain_text": "Mixed" }] },
+                "Tags": tags, "Project": relation
+            }
+        }))
+        .unwrap();
+        let t = mapper.to_task(&page, &directory()).unwrap();
+        assert_eq!(t.priority, Some(Priority::High));
+        assert_eq!(t.project.as_deref(), Some("apollo"));
+        assert_eq!(t.extra["Tags"], tags);
+        assert_eq!(t.extra["Project"], relation);
+    }
+
+    /// E: a property that is both mapped and passed through keeps the
+    /// original payload preserved by the mapped field.
+    #[test]
+    fn mapped_and_passthrough_property_keeps_the_original() {
+        let mut m = mapping();
+        m.passthrough.push("Stage".into());
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let triage = json!({ "id": "st%3A1", "type": "status", "status": { "name": "Triage" } });
+        let mut p = page();
+        set(&mut p, "Stage", triage.clone());
+        let t = mapper.to_task(&p, &directory()).unwrap();
+        assert_eq!(t.status, None);
+        assert_eq!(t.extra["Stage"], triage);
+
+        // Resolved and lossless: the compact passthrough value as before.
+        let t = mapper.to_task(&page(), &directory()).unwrap();
+        assert_eq!(t.extra["Stage"], json!("Doing"));
+    }
+
+    /// E: values read from rich text keep their raw payload when it has
+    /// links or mentions, even though they resolved.
+    #[test]
+    fn resolved_rich_text_values_keep_links_and_mentions() {
+        let ds: crate::api::DataSource = serde_json::from_value(json!({
+            "id": "ds-text", "parent": { "type": "database_id", "database_id": "db-text" },
+            "title": [{ "plain_text": "Text" }],
+            "properties": {
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "State": { "id": "s", "name": "State", "type": "rich_text", "rich_text": {} },
+                "Who": { "id": "w", "name": "Who", "type": "rich_text", "rich_text": {} }
+            }
+        }))
+        .unwrap();
+        let m = Mapping::from_yaml(
+            r#"
+source: notion:work/ds-text
+fields:
+  status:   { property: "State", values: { "Done": done } }
+  assignee: { property: "Who" }
+passthrough: ["State"]
+"#,
+        )
+        .unwrap();
+        let mapper = TaskMapper::new(container(), &m, Schema::from_data_source(&ds)).unwrap();
+        let state = json!({ "type": "rich_text", "rich_text": [
+            { "type": "text", "plain_text": "Done", "href": "https://example.com/pr/1" }
+        ] });
+        let who = json!({ "type": "rich_text", "rich_text": [
+            { "type": "mention", "plain_text": "Alex Example", "href": null }
+        ] });
+        let page: Page = serde_json::from_value(json!({
+            "id": "p1", "created_time": "2026-11-01T00:00:00Z", "last_edited_time": "2026-11-02T00:00:00Z",
+            "parent": { "type": "data_source_id", "data_source_id": "ds-text" },
+            "properties": {
+                "Name": { "type": "title", "title": [{ "plain_text": "Linked" }] },
+                "State": state, "Who": who
+            }
+        }))
+        .unwrap();
+        let t = mapper.to_task(&page, &directory()).unwrap();
+        assert_eq!(t.status, Some(TaskStatus::Done));
+        assert_eq!(t.assignees, ["alex"]);
+        assert_eq!(t.extra["State"], state);
+        assert_eq!(t.extra["Who"], who);
+    }
+
+    #[test]
+    fn lossy_passthrough_keeps_the_original() {
+        let mut m = mapping();
+        m.passthrough = vec!["Notes".into(), "Files".into(), "Plain".into()];
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let notes = json!({ "type": "rich_text", "rich_text": [
+            { "type": "text", "plain_text": "see ", "href": null },
+            { "type": "text", "plain_text": "spec", "href": "https://example.com/spec" }
+        ] });
+        let files = json!({ "type": "files", "files": [
+            { "name": "plan.pdf", "type": "external", "external": { "url": "https://example.com/plan.pdf" } }
+        ] });
+        let mut p = page();
+        set(&mut p, "Notes", notes.clone());
+        set(&mut p, "Files", files.clone());
+        set(
+            &mut p,
+            "Plain",
+            json!({ "type": "rich_text", "rich_text": [{ "type": "text", "plain_text": "just text" }] }),
+        );
+        let t = mapper.to_task(&p, &directory()).unwrap();
+        assert_eq!(t.extra["Notes"], notes);
+        assert_eq!(t.extra["Files"], files);
+        assert_eq!(t.extra["Plain"], json!("just text"));
+    }
+
+    #[test]
+    fn empty_values_read_as_none_without_extra() {
+        let mut p = page();
+        set(&mut p, "Stage", json!({ "type": "status", "status": null }));
+        set(&mut p, "Deadline", json!({ "type": "date", "date": null }));
+        set(&mut p, "Owner", json!({ "type": "people", "people": [] }));
+        let t = mapper().to_task(&p, &directory()).unwrap();
+        assert_eq!((t.status, t.due), (None, None));
+        assert!(t.assignees.is_empty());
+        assert!(!t.extra.contains_key("Stage") && !t.extra.contains_key("Deadline"));
+    }
+
+    #[test]
+    fn container_implies_project_when_relation_is_empty() {
+        let mut dir = directory();
+        dir.projects[0].task_containers.push(container());
+        let mut p = page();
+        set(
+            &mut p,
+            "Project",
+            json!({ "type": "relation", "relation": [] }),
+        );
+        let t = mapper().to_task(&p, &dir).unwrap();
+        assert_eq!(t.project.as_deref(), Some("apollo"));
+    }
+
+    #[test]
+    fn writes_draft_properties() {
+        let draft = TaskDraft {
+            title: "Call the venue".into(),
+            target: Some(container()),
+            status: Some(TaskStatus::Done),
+            priority: Some(Priority::Urgent),
+            due: NaiveDate::from_ymd_opt(2026, 12, 1),
+            project: Some("apollo".into()),
+            assignees: vec![
+                "alex".into(),
+                "notion-user:a5000000000040008000000000000099".into(),
+            ],
+            ..TaskDraft::default()
+        };
+        let props = mapper().draft_properties(&draft, &directory()).unwrap();
+        assert_eq!(
+            Value::Object(props),
+            json!({
+                "Name": { "title": [{ "type": "text", "text": { "content": "Call the venue" } }] },
+                // "Done ✅" comes before "Archived" in the schema, so it wins.
+                "Stage": { "status": { "name": "Done ✅" } },
+                "Prio": { "select": { "name": "P0" } },
+                "Deadline": { "date": { "start": "2026-12-01" } },
+                "Project": { "relation": [{ "id": PROJECT_PAGE }] },
+                "Owner": { "people": [
+                    { "object": "user", "id": ALEX },
+                    { "object": "user", "id": "a5000000-0000-4000-8000-000000000099" }
+                ] }
+            })
+        );
+    }
+
+    #[test]
+    fn minimal_draft_only_sets_title() {
+        let draft = TaskDraft {
+            title: "Just a title".into(),
+            ..TaskDraft::default()
+        };
+        let props = mapper().draft_properties(&draft, &directory()).unwrap();
+        assert_eq!(props.keys().collect::<Vec<_>>(), ["Name"]);
+    }
+
+    #[test]
+    fn writes_patch_properties_and_clears_due() {
+        let patch = TaskPatch {
+            status: Some(TaskStatus::Blocked),
+            due: Some(None),
+            ..TaskPatch::default()
+        };
+        let props = mapper().patch_properties(&patch).unwrap();
+        assert_eq!(
+            Value::Object(props),
+            json!({ "Stage": { "status": { "name": "Blocked" } }, "Deadline": { "date": null } })
+        );
+    }
+
+    #[test]
+    fn value_maps_round_trip() {
+        let m = mapper();
+        let dir = directory();
+        for status in [
+            TaskStatus::Todo,
+            TaskStatus::InProgress,
+            TaskStatus::Blocked,
+            TaskStatus::Done,
+        ] {
+            let props = m
+                .patch_properties(&TaskPatch {
+                    status: Some(status.clone()),
+                    ..TaskPatch::default()
+                })
+                .unwrap();
+            let mut p = page();
+            p.properties.insert(
+                "Stage".into(),
+                PropertyValue::parse(
+                    &json!({ "type": "status", "status": props["Stage"]["status"] }),
+                ),
+            );
+            assert_eq!(m.to_task(&p, &dir).unwrap().status, Some(status));
+        }
+        for prio in [
+            Priority::Urgent,
+            Priority::High,
+            Priority::Medium,
+            Priority::Low,
+        ] {
+            let props = m
+                .patch_properties(&TaskPatch {
+                    priority: Some(prio),
+                    ..TaskPatch::default()
+                })
+                .unwrap();
+            let mut p = page();
+            p.properties.insert(
+                "Prio".into(),
+                PropertyValue::parse(
+                    &json!({ "type": "select", "select": props["Prio"]["select"] }),
+                ),
+            );
+            assert_eq!(m.to_task(&p, &dir).unwrap().priority, Some(prio));
+        }
+    }
+
+    #[test]
+    fn errors_on_unmapped_canonical_value() {
+        let err = mapper()
+            .patch_properties(&TaskPatch {
+                status: Some(TaskStatus::Cancelled),
+                ..TaskPatch::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::Mapping(m) if m.contains("cancelled")));
+    }
+
+    #[test]
+    fn errors_on_unknown_person_and_project() {
+        let m = mapper();
+        let dir = directory();
+        let draft = TaskDraft {
+            title: "x".into(),
+            assignees: vec!["nobody".into()],
+            ..TaskDraft::default()
+        };
+        assert!(m.draft_properties(&draft, &dir).is_err());
+        let draft = TaskDraft {
+            title: "x".into(),
+            project: Some("nope".into()),
+            ..TaskDraft::default()
+        };
+        assert!(m.draft_properties(&draft, &dir).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_mappings() {
+        let mut m = mapping();
+        m.fields.due.as_mut().unwrap().property = "Missing".into();
+        assert!(TaskMapper::new(container(), &m, fixture_schema()).is_err());
+
+        let mut m = mapping();
+        m.fields.due.as_mut().unwrap().property = "Owner".into();
+        let err = TaskMapper::new(container(), &m, fixture_schema()).unwrap_err();
+        assert!(err.to_string().contains("type people"));
+
+        let mut m = mapping();
+        m.fields
+            .priority
+            .as_mut()
+            .unwrap()
+            .values
+            .insert("P1".into(), "very-high".into());
+        assert!(TaskMapper::new(container(), &m, fixture_schema()).is_err());
+    }
+
+    #[test]
+    fn warns_on_unknown_options_and_passthrough() {
+        let mut m = mapping();
+        m.fields
+            .status
+            .as_mut()
+            .unwrap()
+            .values
+            .insert("Gone".into(), "done".into());
+        m.passthrough.push("Nope".into());
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        assert_eq!(mapper.warnings().len(), 2);
+    }
+
+    #[test]
+    fn read_only_properties_cannot_be_written() {
+        let mut m = mapping();
+        m.fields.status = Some(FieldMapping {
+            property: "Late".into(),
+            values: [("yes".to_owned(), "done".to_owned())].into(),
+            relation: None,
+            people: false,
+        });
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let err = mapper
+            .patch_properties(&TaskPatch {
+                status: Some(TaskStatus::Done),
+                ..TaskPatch::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("read-only"));
+    }
+
+    #[test]
+    fn infers_values_without_value_maps() {
+        let mut m = mapping();
+        m.fields.status.as_mut().unwrap().values.clear();
+        m.fields.priority.as_mut().unwrap().values.clear();
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let mut p = page();
+        set(
+            &mut p,
+            "Stage",
+            json!({ "type": "status", "status": { "id": "o5", "name": "Archived" } }),
+        );
+        set(
+            &mut p,
+            "Prio",
+            json!({ "type": "select", "select": { "name": "P3" } }),
+        );
+        let t = mapper.to_task(&p, &directory()).unwrap();
+        // "Archived" has no keyword; its status group "Complete" decides.
+        assert_eq!(t.status, Some(TaskStatus::Done));
+        assert_eq!(t.priority, Some(Priority::Low));
+        let props = mapper
+            .patch_properties(&TaskPatch {
+                status: Some(TaskStatus::Todo),
+                ..TaskPatch::default()
+            })
+            .unwrap();
+        assert_eq!(props["Stage"], json!({ "status": { "name": "Backlog" } }));
+    }
+
+    #[test]
+    fn checkbox_status_and_select_project_and_people() {
+        // A personal-style database: Done checkbox, Area select, Who multi-select.
+        let schema: crate::api::DataSource = serde_json::from_value(json!({
+            "id": "ds-personal", "parent": { "type": "database_id", "database_id": "db-personal" },
+            "title": [{ "plain_text": "Todo" }],
+            "properties": {
+                "Task": { "id": "title", "name": "Task", "type": "title", "title": {} },
+                "Done": { "id": "a", "name": "Done", "type": "checkbox", "checkbox": {} },
+                "Area": { "id": "b", "name": "Area", "type": "select", "select": { "options": [{ "name": "Apollo" }, { "name": "Home" }] } },
+                "Who": { "id": "c", "name": "Who", "type": "multi_select", "multi_select": { "options": [{ "name": "AE" }, { "name": "Me" }] } }
+            }
+        }))
+        .unwrap();
+        let schema = Schema::from_data_source(&schema);
+        let m = Mapping::from_yaml(
+            r#"
+source: notion:work/ds-personal
+fields:
+  status:   { property: "Done" }
+  project:  { property: "Area", values: { "Home": home } }
+  assignee: { property: "Who", values: { "Me": alex } }
+"#,
+        )
+        .unwrap();
+        let mapper = TaskMapper::new(container(), &m, schema).unwrap();
+        let page: Page = serde_json::from_value(json!({
+            "id": "p1", "created_time": "2026-11-01T00:00:00Z", "last_edited_time": "2026-11-02T00:00:00Z",
+            "parent": { "type": "data_source_id", "data_source_id": "ds-personal" },
+            "properties": {
+                "Task": { "type": "title", "title": [{ "plain_text": "Fix sink" }] },
+                "Done": { "type": "checkbox", "checkbox": true },
+                "Area": { "type": "select", "select": { "name": "Apollo" } },
+                "Who": { "type": "multi_select", "multi_select": [{ "name": "Me" }, { "name": "AE" }] }
+            }
+        }))
+        .unwrap();
+        let dir = directory();
+        let t = mapper.to_task(&page, &dir).unwrap();
+        assert_eq!(t.title, "Fix sink");
+        assert_eq!(t.status, Some(TaskStatus::Done));
+        // Not in the value map, so matched by project name.
+        assert_eq!(t.project.as_deref(), Some("apollo"));
+        // "Me" via the value map, "AE" via the person's alias.
+        assert_eq!(t.assignees, ["alex"]);
+
+        let draft = TaskDraft {
+            title: "Buy paint".into(),
+            status: Some(TaskStatus::Todo),
+            project: Some("apollo".into()),
+            assignees: vec!["alex".into()],
+            ..TaskDraft::default()
+        };
+        let props = mapper.draft_properties(&draft, &dir).unwrap();
+        assert_eq!(props["Done"], json!({ "checkbox": false }));
+        assert_eq!(props["Area"], json!({ "select": { "name": "Apollo" } }));
+        assert_eq!(props["Who"], json!({ "multi_select": [{ "name": "Me" }] }));
+    }
+
+    #[test]
+    fn due_filter_uses_date_property() {
+        let f = mapper().due_on_or_before_filter(NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        assert_eq!(
+            f,
+            Some(json!({ "property": "Deadline", "date": { "on_or_before": "2026-11-30" } }))
+        );
+    }
+
+    #[test]
+    fn infers_common_names() {
+        assert_eq!(infer_status("Not started", None), Some(TaskStatus::Todo));
+        assert_eq!(
+            infer_status("In review", None),
+            Some(TaskStatus::InProgress)
+        );
+        assert_eq!(infer_status("Won't do", None), Some(TaskStatus::Cancelled));
+        assert_eq!(
+            infer_status("Waiting on client", None),
+            Some(TaskStatus::Blocked)
+        );
+        assert_eq!(
+            infer_status("Zzz", Some("Complete")),
+            Some(TaskStatus::Done)
+        );
+        assert_eq!(infer_priority("🔥 Highest"), Some(Priority::Urgent));
+        assert_eq!(infer_priority("High"), Some(Priority::High));
+        assert_eq!(infer_priority("🔥High"), Some(Priority::High));
+        assert_eq!(infer_priority("🔥"), Some(Priority::Urgent));
+        assert_eq!(infer_priority("Normal"), Some(Priority::Medium));
+        assert_eq!(infer_priority("p3"), Some(Priority::Low));
+        assert_eq!(infer_priority("Sprint 7"), None);
+    }
+}
