@@ -16,9 +16,34 @@ notion:
 ai:
   ollama_url: http://antons-macbook-pro:11434
   ollama_model: qwen3.8:27b-dflash2-nvfp4
+  # Fallback after Ollama: codex (ChatGPT subscription via the Codex CLI),
+  # openai (API key below) or none. See ADR 0007.
+  cloud: codex
+  codex_model: gpt-6-luna
   openai_model: gpt-6-luna
   openai_key_env: LIFEHUB_OPENAI_API_KEY
 
 kb:
-  embedder: openai
-  embedding_model: text-embedding-3-small
+  # One embedding space; every endpoint below must serve the same model.
+  # Changing the model means a new space and a re-embed (ADR 0007).
+  embedding_model: qwen3-embedding-0.6b
+  embedding_dimensions: 1024
+  embedders:
+    - name: mac
+      kind: ollama
+      url: http://antons-macbook-pro:11434
+      model: qwen3-embedding:0.6b
+    - name: desktop
+      kind: ollama
+      url: http://desktop-pc:11434
+      model: qwen3-embedding:0.6b
+    # Later: llama.cpp on the VPS, or a cloud host of the same model.
+    # - name: vps
+    #   kind: openai
+    #   url: http://127.0.0.1:8090/v1
+    #   model: qwen3-embedding-0.6b
+    # - name: deepinfra
+    #   kind: openai
+    #   url: https://api.deepinfra.com/v1/openai
+    #   model: Qwen/Qwen3-Embedding-0.6B
+    #   key_env: LIFEHUB_DEEPINFRA_KEY

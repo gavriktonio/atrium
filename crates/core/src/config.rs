@@ -52,14 +52,38 @@ pub struct AiConfig {
     pub ollama_model: Option<String>,
     pub openai_model: Option<String>,
     pub openai_key_env: Option<String>,
+    /// Cloud fallback after Ollama: `codex` (ChatGPT subscription through the
+    /// Codex CLI, the default), `openai` (API key) or `none`.
+    pub cloud: Option<String>,
+    /// Path to the `codex` binary; defaults to `codex` on `PATH`.
+    pub codex_bin: Option<String>,
+    pub codex_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KbConfig {
-    /// `openai` (default) or `ollama`.
+    /// `openai` (default) or `ollama`. Ignored when `embedders` is set.
     pub embedder: Option<String>,
     pub embedding_model: Option<String>,
+    /// Vector size of the embedding space; must match every endpoint.
+    pub embedding_dimensions: Option<usize>,
+    /// Endpoints serving the same embedding model, tried in order
+    /// (e.g. the Mac, then the desktop PC, then a cloud host).
+    #[serde(default)]
+    pub embedders: Vec<EmbedderEndpoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbedderEndpoint {
+    pub name: String,
+    /// `ollama` (`/api/embed`) or `openai` (any OpenAI-compatible `/v1/embeddings`).
+    pub kind: String,
+    pub url: String,
+    /// The endpoint's own name for the model, e.g. `qwen3-embedding:0.6b`.
+    pub model: String,
+    pub key_env: Option<String>,
 }
 
 impl Config {
