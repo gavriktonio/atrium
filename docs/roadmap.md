@@ -1,69 +1,66 @@
 # Roadmap and work breakdown
 
-Each milestone ends in something usable. Milestones 0–2 are the foundation.
-After those, the order of 3–9 should follow whichever pain point matters
-most (see open questions).
+The first vertical slice is **"add as task" from anywhere on the Mac**
+(ADR 0005). Each milestone ends in something usable.
 
 ## M0: Foundations
-- [ ] Monorepo skeleton (pnpm, TS, lint/format, vitest), `AGENTS.md`
-- [ ] Config loading (YAML + zod) and secrets handling (sops/age)
-- [ ] Hub "hello" service: health endpoint, SQLite + migrations, structured logs
-- [ ] Deploy pipeline to `hermes-live`: Docker Compose, tailnet-only bind, backups of the SQLite file
-- [ ] ADRs: stack, store, security model, AI privacy policy
+- [ ] Confirm the stack (ADR 0006)
+- [ ] Workspace skeleton: lint/format/test, CI on GitHub, `AGENTS.md`
+- [ ] Config (YAML + schema validation) and secrets (sops/age), with no secrets in the repo
+- [ ] Hub service: health endpoint, SQLite + migrations, structured logs
+- [ ] VPS: `lifehub` Unix user, systemd unit, tailnet-only bind, nightly SQLite backup, deploy script
 
-## M1: Connectivity layer (tasks + calendar)
-- [ ] Connector SDK: manifest, capabilities, sync strategies, outbox
-- [ ] Notion connector: multiple workspaces/tokens, discover data sources, introspect schemas, read and write pages
-- [ ] Mapping engine: two-way value maps, relation/people resolution, passthrough fields
-- [ ] Mapping wizard (CLI first): introspect a database, AI drafts the YAML, human reviews
-- [ ] Google Calendar connector: multiple accounts, incremental sync, create/update events
-- [ ] Canonical store + link table; CLI: `lifehub tasks today`, `lifehub events upcoming`
+## M1: Notion connectivity
+- [ ] Thin Notion client for API 2025-09-03 (data sources), with multiple workspaces/tokens and rate limiting
+- [ ] Project discovery: crawl project pages → child task/calendar databases → project registry
+- [ ] Schema introspection + mapping engine (two-way value maps, Notion users, passthrough)
+- [ ] Mapping wizard (CLI): AI drafts the mapping YAML, the human reviews it
+- [ ] Incremental sync into the canonical store; outbox + audit log for writes
+- [ ] CLI: `lifehub tasks today`, `lifehub task create`
 
-## M2: API, MCP and T3 integration
+## M2: AI layer + knowledge base foundation
+- [ ] AI router: Qwen over tailnet → OpenAI fallback; structured output; prompt templates in the repo
+- [ ] Knowledge base core: document model, ingestion interface (any source can push docs), chunking, FTS5 + `sqlite-vec`, embeddings provider (OpenAI by default)
+- [ ] First ingestion source: the personal Notion project pages (base layer)
+- [ ] Jobs: `guess_task_properties(selection, context, source_app)` → project, database, assignee, priority, due, title
+- [ ] Eval set built from real captures
+
+## M3: Capture anywhere (first user-facing slice)
+- [ ] Spike: AX selection + surrounding text in OpenWhispr, Notion, Chrome/Safari, Mail, a native editor
+- [ ] Edge app (menubar): global hotkey, AX capture, clipboard fallback, app/window/URL metadata
+- [ ] Suggestion form: guessed fields as editable dropdowns (project, database, assignee, priority, due) → Submit → Notion
+- [ ] `lifehub://capture` URL scheme + a Services menu item
+- [ ] Offline behaviour: queue captures when the hub is unreachable
+
+## M4: API, MCP, T3 and Hermes
 - [ ] REST + SSE API with scoped tokens
-- [ ] MCP server: `list_tasks`, `create_task`, `update_task`, `today`, `upcoming_events`, `search_context`, `create_suggestion`
-- [ ] Register the MCP server in Claude Code and Codex on the Mac and PC; add a T3 skill ("add a task for this project")
+- [ ] MCP server: `today`, `list_tasks`, `create_task`, `update_task`, `search_context`, `create_suggestion`, `upcoming_events`
+- [ ] Register it in Claude Code / Codex on the Mac and PC; add a T3 skill
+- [ ] Hermes `mcp_servers` entry pointing at lifehub
 
-## M3: AI layer
-- [ ] Router: Ollama over tailnet + OpenAI fallback, privacy classes, a queue for local-only jobs
-- [ ] Project registry + people directory
-- [ ] Jobs: extract action items, guess task properties, classify email
-- [ ] Eval harness with real examples
+## M5: Meetings
+- [ ] Edge app: OpenWhispr watcher (read-only DB)
+- [ ] Note → calendar event → Notion meeting page (create it if missing; Notion is the source of truth)
+- [ ] Review screen: one click to push notes; action items → the same suggestion form as M3
+- [ ] Google Calendar connector: project Notion meetings into the personal Google calendar as time blocks (one-way)
 
-## M4: Dashboard v1
-- [ ] Today: tasks due/scheduled across all databases, meetings, pending suggestions
-- [ ] Inbox/Triage: confirm, edit or dismiss suggestions
-- [ ] Quick add with AI-guessed properties
-- [ ] PWA install on phone
+## M6: Dashboard v1 (PWA)
+- [ ] Today (tasks by deadline across databases, meetings, pending suggestions), Inbox/Triage, Projects
+- [ ] Usable on the phone over Tailscale
 
-## M5: Meetings (OpenWhispr → Notion)
-- [ ] Edge agent: watch the OpenWhispr DB read-only for new or updated notes
-- [ ] Match note → calendar event (`calendar_event_id`) → Notion meeting page (link table, or a title/time match)
-- [ ] Meeting review screen: one click "append notes to Notion page"; action items as checkboxes with guessed project/assignee/due/priority dropdowns; Submit creates tasks and links them to the meeting page
-- [ ] Notification on the Mac when a review is ready
-
-## M6: Calendar sync
-- [ ] Work Notion meetings DB ↔ Google Calendar (direction per source, loop prevention)
-- [ ] Create meetings from lifehub into either system
-- [ ] Optional: time-block tasks into Google Calendar
-
-## M7: Capture anywhere (Mac)
-- [ ] Global hotkey: selected text + surrounding context (Accessibility API, clipboard fallback, browser extension for web pages)
-- [ ] Native suggestion form with dropdowns → Submit
+## M7: Migrate from Hermes
+- [ ] Notion Tasks webhook relay → lifehub (adds a narrow public ingress)
+- [ ] Toggl → Notion time-tracking sync → lifehub job
+- [ ] Turn off the Hermes versions once lifehub's are verified
 
 ## M8: Email
-- [ ] Gmail connector (history polling, Pub/Sub pull later)
-- [ ] Importance scoring + "suggest task" → notifications + triage inbox
-- [ ] Daily digest
+- [ ] Personal Gmail connector (history polling; Pub/Sub pull later)
+- [ ] Importance scoring + task suggestions → notifications + triage
 
-## M9: Knowledge base
-- [ ] Indexer: Notion pages, meeting notes, email summaries, repo docs, a Markdown notes folder
-- [ ] FTS5 + sqlite-vec hybrid search; `search_context` tool used by AI jobs
-
-## M10: Hermes and Discord
-- [ ] Hermes as an MCP client with a narrow token
-- [ ] Discord surface: owner-only, DM-only, read-mostly; write actions need confirmation
+## M9: More knowledge sources
+- [ ] Meeting notes, email summaries, repo docs, PDFs, a Markdown notes folder
 
 ## Later
-Widgets, Toggl time tracking, more connectors, a rules UI, voice commands,
-and a weekly review.
+Raycast extension, widgets, work Discord (own ADR), more capture paths
+(share sheet, screenshot OCR, voice), more connectors, a rules UI, weekly
+review.

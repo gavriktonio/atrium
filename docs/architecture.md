@@ -1,6 +1,8 @@
 # Architecture (draft)
 
-Status: proposal, pending answers in [open-questions.md](open-questions.md).
+Status: decisions recorded in [adr/](adr/). The stack (ADR 0006) is still
+proposed, and the TypeScript layout at the end of this file will change if
+Rust is confirmed.
 
 ## Topology
 
@@ -113,7 +115,9 @@ with config/UI later.
   should stay under about 200 MB RSS.
 
 ### Context and knowledge
-- **Project registry** (`config/projects.yaml`): every project with aliases,
+- **Project registry**: discovered automatically from Notion project pages
+  and their child task/calendar databases (ADR 0001), plus overrides in
+  `config/projects.yaml` for aliases, keywords, people, repos. Every project with aliases,
   keywords, people, its Notion task target (database + relation value),
   repos and folders. This matters most for guessing properties well.
 - **People directory**: names, aliases, emails, Notion user ids, Discord ids.
