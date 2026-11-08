@@ -4,7 +4,9 @@
 //! twice is a no-op. A worker claims due entries with a lease, performs the
 //! write, then calls [`Outbox::complete`] (which records the audit row in the
 //! same transaction) or [`Outbox::fail`] (which schedules a retry with
-//! exponential backoff, or gives up). Entries whose lease expires, e.g.
+//! exponential backoff, or gives up), passing the entry's [`Claim`]. Every
+//! claim starts a new attempt, so a worker whose lease expired and whose
+//! entry was reclaimed by another can no longer complete or fail it. Entries whose lease expires, e.g.
 //! because the hub crashed mid-write, become claimable again, so connectors
 //! must make writes idempotent on their side too (for example by checking
 //! for an existing object before creating one).
@@ -124,9 +126,32 @@ pub struct Entry {
     pub last_error: Option<String>,
 }
 
+/// Proof of one claim on an entry: its id and the attempt number that claim
+/// started. Get it from [`Entry::claim`]; [`Outbox::complete`] and
+/// [`Outbox::fail`] only accept the current attempt's claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Claim {
+    id: i64,
+    attempt: u32,
+}
+
+impl Claim {
+    pub fn id(self) -> i64 {
+        self.id
+    }
+}
+
 const ENTRY_COLUMNS: &str = "id, idempotency_key, connector, action, payload, status, attempts, next_attempt_at, last_error";
 
 impl Entry {
+    /// The claim to pass back to [`Outbox::complete`] or [`Outbox::fail`].
+    pub fn claim(&self) -> Claim {
+        Claim {
+            id: self.id,
+            attempt: self.attempts,
+        }
+    }
+
     fn from_row(row: &Row<'_>) -> rusqlite::Result<(Self, String)> {
         Ok((
             Self {
@@ -320,38 +345,32 @@ impl Outbox {
     }
 
     /// Marks a claimed entry done and records the write in the audit log,
-    /// atomically.
-    pub fn complete(&self, id: i64, audit: &AuditRecord<'_>) -> Result<()> {
+    /// atomically. Fails with [`StoreError::NotClaimed`] if `claim` is no
+    /// longer the entry's current claim.
+    pub fn complete(&self, claim: Claim, audit: &AuditRecord<'_>) -> Result<()> {
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
         let updated = tx.execute(
             "UPDATE outbox
              SET status = 'done', claimed_until = NULL, updated_at = datetime('now')
-             WHERE id = ?1 AND status = 'in_flight'",
-            [id],
+             WHERE id = ?1 AND attempts = ?2 AND status = 'in_flight'",
+            params![claim.id, claim.attempt],
         )?;
         if updated == 0 {
-            return Err(StoreError::NotClaimed(id));
+            return Err(StoreError::NotClaimed(claim.id));
         }
-        audit::record(&tx, audit, Some(id))?;
+        audit::record(&tx, audit, Some(claim.id))?;
         tx.commit()?;
         Ok(())
     }
 
     /// Records a failed attempt on a claimed entry and returns its new status:
     /// [`Status::Pending`] if it will be retried, [`Status::Failed`] if not.
-    pub fn fail(&self, id: i64, error: &str, retry: Retry) -> Result<Status> {
+    /// Fails with [`StoreError::NotClaimed`] if `claim` is no longer the
+    /// entry's current claim.
+    pub fn fail(&self, claim: Claim, error: &str, retry: Retry) -> Result<Status> {
         let now = self.now();
-        let mut conn = self.db.conn()?;
-        let tx = conn.transaction()?;
-        let attempts: Option<u32> = tx
-            .query_row(
-                "SELECT attempts FROM outbox WHERE id = ?1 AND status = 'in_flight'",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let attempts = attempts.ok_or(StoreError::NotClaimed(id))?;
+        let attempts = claim.attempt;
         let delay = match retry {
             _ if attempts >= self.retry.max_attempts => None,
             Retry::Never => None,
@@ -362,14 +381,16 @@ impl Outbox {
             Some(d) => (Status::Pending, now.saturating_add(secs(d))),
             None => (Status::Failed, now),
         };
-        tx.execute(
+        let updated = self.db.conn()?.execute(
             "UPDATE outbox
-             SET status = ?2, next_attempt_at = ?3, claimed_until = NULL,
-                 last_error = ?4, updated_at = datetime('now')
-             WHERE id = ?1",
-            params![id, status.as_str(), next, error],
+             SET status = ?3, next_attempt_at = ?4, claimed_until = NULL,
+                 last_error = ?5, updated_at = datetime('now')
+             WHERE id = ?1 AND attempts = ?2 AND status = 'in_flight'",
+            params![claim.id, claim.attempt, status.as_str(), next, error],
         )?;
-        tx.commit()?;
+        if updated == 0 {
+            return Err(StoreError::NotClaimed(claim.id));
+        }
         Ok(status)
     }
 
@@ -422,6 +443,21 @@ mod tests {
         (outbox, now)
     }
 
+    fn claim_one(outbox: &Outbox) -> Claim {
+        let claimed = outbox.claim(None, 10, LEASE).unwrap();
+        assert_eq!(claimed.len(), 1, "{claimed:?}");
+        claimed[0].claim()
+    }
+
+    fn audit_record() -> AuditRecord<'static> {
+        AuditRecord {
+            connector: "notion:work",
+            action: "task.create",
+            target: None,
+            detail: None,
+        }
+    }
+
     fn entry<'a>(key: &'a str, payload: &'a serde_json::Value) -> NewEntry<'a> {
         NewEntry {
             idempotency_key: key,
@@ -463,7 +499,7 @@ mod tests {
         let detail = json!({ "page_id": "abc" });
         outbox
             .complete(
-                id,
+                claimed[0].claim(),
                 &AuditRecord {
                     connector: "notion:work",
                     action: "task.create",
@@ -480,15 +516,7 @@ mod tests {
         assert_eq!(audit[0].detail.as_ref(), Some(&detail));
 
         // Completing twice is an error and adds no second audit row.
-        let again = outbox.complete(
-            id,
-            &AuditRecord {
-                connector: "notion:work",
-                action: "task.create",
-                target: None,
-                detail: None,
-            },
-        );
+        let again = outbox.complete(claimed[0].claim(), &audit_record());
         assert!(matches!(again, Err(StoreError::NotClaimed(_))));
         assert_eq!(outbox.db.recent_audit(10).unwrap().len(), 1);
     }
@@ -522,19 +550,19 @@ mod tests {
         let id = outbox.enqueue(&entry("k", &json!({}))).unwrap().id();
 
         // Attempt 1 fails: retry after 10 s.
-        outbox.claim(None, 10, LEASE).unwrap();
+        let claim = claim_one(&outbox);
         assert_eq!(
-            outbox.fail(id, "502", Retry::Backoff).unwrap(),
+            outbox.fail(claim, "502", Retry::Backoff).unwrap(),
             Status::Pending
         );
         assert!(outbox.claim(None, 10, LEASE).unwrap().is_empty());
         now.fetch_add(10, Ordering::SeqCst);
 
         // Attempt 2 is rate limited: retry when the remote asked.
-        assert_eq!(outbox.claim(None, 10, LEASE).unwrap().len(), 1);
+        let claim = claim_one(&outbox);
         assert_eq!(
             outbox
-                .fail(id, "429", Retry::After(Duration::from_secs(5)))
+                .fail(claim, "429", Retry::After(Duration::from_secs(5)))
                 .unwrap(),
             Status::Pending
         );
@@ -544,15 +572,19 @@ mod tests {
         now.fetch_add(5, Ordering::SeqCst);
 
         // Attempt 3 is the last allowed.
-        assert_eq!(outbox.claim(None, 10, LEASE).unwrap()[0].attempts, 3);
+        let claimed = outbox.claim(None, 10, LEASE).unwrap();
+        assert_eq!(claimed[0].attempts, 3);
         assert_eq!(
-            outbox.fail(id, "502", Retry::Backoff).unwrap(),
+            outbox
+                .fail(claimed[0].claim(), "502", Retry::Backoff)
+                .unwrap(),
             Status::Failed
         );
         now.fetch_add(3600, Ordering::SeqCst);
         assert!(outbox.claim(None, 10, LEASE).unwrap().is_empty());
+        assert_eq!(outbox.get(id).unwrap().unwrap().status, Status::Failed);
         assert!(matches!(
-            outbox.fail(id, "x", Retry::Backoff),
+            outbox.fail(claimed[0].claim(), "x", Retry::Backoff),
             Err(StoreError::NotClaimed(_))
         ));
     }
@@ -560,13 +592,66 @@ mod tests {
     #[test]
     fn permanent_failure_is_not_retried() {
         let (outbox, _) = setup();
-        let id = outbox.enqueue(&entry("k", &json!({}))).unwrap().id();
-        outbox.claim(None, 10, LEASE).unwrap();
+        outbox.enqueue(&entry("k", &json!({}))).unwrap();
+        let claim = claim_one(&outbox);
         assert_eq!(
-            outbox.fail(id, "400 invalid", Retry::Never).unwrap(),
+            outbox.fail(claim, "400 invalid", Retry::Never).unwrap(),
             Status::Failed
         );
         assert_eq!(outbox.counts().unwrap(), [(Status::Failed, 1)]);
+    }
+
+    /// Worker A's lease expires, worker B reclaims the entry: A's late
+    /// complete and fail must be rejected and leave B's claim intact.
+    #[test]
+    fn stale_claim_cannot_complete_or_fail_after_reclaim() {
+        let (outbox, now) = setup();
+        let id = outbox.enqueue(&entry("k", &json!({}))).unwrap().id();
+        let a = claim_one(&outbox);
+        now.fetch_add(LEASE.as_secs() as i64, Ordering::SeqCst);
+        let b = claim_one(&outbox);
+        assert_eq!(a.id(), b.id());
+        assert_ne!(a, b);
+
+        assert!(matches!(
+            outbox.complete(a, &audit_record()),
+            Err(StoreError::NotClaimed(_))
+        ));
+        assert!(matches!(
+            outbox.fail(a, "late", Retry::Backoff),
+            Err(StoreError::NotClaimed(_))
+        ));
+        assert!(matches!(
+            outbox.fail(a, "late", Retry::Never),
+            Err(StoreError::NotClaimed(_))
+        ));
+        let e = outbox.get(id).unwrap().unwrap();
+        assert_eq!(
+            (e.status, e.attempts, e.last_error),
+            (Status::InFlight, 2, None)
+        );
+        assert!(outbox.db.recent_audit(10).unwrap().is_empty());
+
+        // B, the current holder, still can.
+        outbox.complete(b, &audit_record()).unwrap();
+        assert_eq!(outbox.get(id).unwrap().unwrap().status, Status::Done);
+        assert_eq!(outbox.db.recent_audit(10).unwrap().len(), 1);
+    }
+
+    /// A claim from an earlier attempt that failed and was retried is stale too.
+    #[test]
+    fn claim_from_previous_attempt_is_stale() {
+        let (outbox, now) = setup();
+        outbox.enqueue(&entry("k", &json!({}))).unwrap();
+        let first = claim_one(&outbox);
+        outbox.fail(first, "502", Retry::Backoff).unwrap();
+        now.fetch_add(10, Ordering::SeqCst);
+        let second = claim_one(&outbox);
+        assert!(matches!(
+            outbox.complete(first, &audit_record()),
+            Err(StoreError::NotClaimed(_))
+        ));
+        outbox.complete(second, &audit_record()).unwrap();
     }
 
     #[test]

@@ -8,24 +8,36 @@
 #   lifehub-install-release check                          --check-config with the current release and secrets
 #   lifehub-install-release list                           show installed releases
 #
-# A failed health check after `install` rolls back automatically.
+# A failed restart or health check after `install` rolls back automatically.
 # Set LIFEHUB_SKIP_CHECK=1 to skip the --check-config gate (not recommended).
 set -euo pipefail
 
-ROOT=/opt/lifehub
+# Test hooks (deploy/tests): LIFEHUB_ROOT prefixes every path,
+# LIFEHUB_HEALTH_TRIES shortens the health check.
+R=${LIFEHUB_ROOT:-}
+ROOT=$R/opt/lifehub
 RELEASES=$ROOT/releases
 CURRENT=$ROOT/current
 PREVIOUS_FILE=$ROOT/previous
-CONFIG=/etc/lifehub/hub.yaml
-ENV_FILE=/etc/lifehub/hub.env
+LOCK_FILE=$ROOT/install.lock
+CONFIG=$R/etc/lifehub/hub.yaml
+ENV_FILE=$R/etc/lifehub/hub.env
 UNIT=lifehub-hub.service
 KEEP_RELEASES=5
+HEALTH_TRIES=${LIFEHUB_HEALTH_TRIES:-20}
 
 die() { echo "error: $*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
 [[ $EUID -eq 0 ]] || die "run as root"
 [[ -d $RELEASES ]] || die "$RELEASES missing; run deploy/provision.sh first"
+
+# One install or rollback at a time: held from staging through the health
+# check and pruning, released when the script exits.
+take_lock() {
+    exec 9>>"$LOCK_FILE"
+    flock -n 9 || die "another install or rollback is running (lock: $LOCK_FILE)"
+}
 
 current_release() {
     if [[ -L $CURRENT ]]; then basename "$(readlink "$CURRENT")"; fi
@@ -60,7 +72,7 @@ health_url() {
 wait_healthy() {
     local url
     url=$(health_url)
-    for _ in $(seq 1 20); do
+    for _ in $(seq 1 "$HEALTH_TRIES"); do
         if curl -fsS --max-time 2 "$url" >/dev/null 2>&1; then
             log "healthy: $url"
             return 0
@@ -68,17 +80,28 @@ wait_healthy() {
         sleep 1
     done
     echo "health check failed: $url" >&2
-    journalctl -u "$UNIT" -n 40 --no-pager >&2 || true
     return 1
 }
 
-activate() {
+# Points `current` at a release (atomically). Does not restart.
+switch_to() {
     local version=$1
     [[ -x $RELEASES/$version/lifehub-hub ]] || die "release $version not found"
     ln -sfn "releases/$version" "$CURRENT.new"
     mv -T "$CURRENT.new" "$CURRENT"
     log "current -> $version"
-    systemctl restart "$UNIT"
+}
+
+# Restarts the unit and waits for it to be healthy. Returns non-zero, rather
+# than exiting, if either step fails, so callers can roll back.
+restart_healthy() {
+    if ! systemctl restart "$UNIT"; then
+        echo "systemctl restart $UNIT failed" >&2
+    elif wait_healthy; then
+        return 0
+    fi
+    journalctl -u "$UNIT" -n 40 --no-pager >&2 || true
+    return 1
 }
 
 prune() {
@@ -93,43 +116,48 @@ prune() {
     done
 }
 
+staging=""
+cleanup() { [[ -z $staging ]] || rm -rf -- "$staging"; }
+trap cleanup EXIT
+
 cmd_install() {
     local src=${1:-} version=${2:-}
     [[ -n $src ]] || die "usage: $0 install <binary> [<version>]"
     [[ -f $src ]] || die "$src not found"
+    take_lock
 
     # Stage first, so the binary only ever runs from a root-owned path and
     # as the lifehub user, never as root.
-    local staging=$RELEASES/.staging
-    rm -rf -- "$staging"
-    install -d -o root -g root -m 0755 "$staging"
+    staging=$(mktemp -d "$RELEASES/.staging.XXXXXX")
+    chmod 0755 "$staging"
     install -o root -g root -m 0755 "$src" "$staging/lifehub-hub"
     local reported
     reported=$(run_as_hub "$staging/lifehub-hub" --version) || die "$src does not run here"
     if [[ -z $version ]]; then
         version="$(awk '{ print $2 }' <<<"$reported")-$(sha256sum "$staging/lifehub-hub" | cut -c1-8)"
     fi
-    [[ $version =~ ^[A-Za-z0-9._+-]+$ ]] || die "bad version '$version'"
+    [[ $version =~ ^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$ ]] || die "bad version '$version'"
     [[ $version != "$(current_release)" ]] || die "$version is already current"
 
     local dir=$RELEASES/$version
     rm -rf -- "$dir"
     mv -T "$staging" "$dir"
+    staging=""
     log "installed $dir ($reported)"
 
     check_config "$dir/lifehub-hub"
 
     local previous
     previous=$(current_release)
-    activate "$version"
-    if wait_healthy; then
-        [[ -n $previous ]] && echo "$previous" >"$PREVIOUS_FILE"
+    switch_to "$version"
+    if restart_healthy; then
+        if [[ -n $previous ]]; then echo "$previous" >"$PREVIOUS_FILE"; fi
         prune
         log "deployed $version"
     elif [[ -n $previous ]]; then
         log "rolling back to $previous"
-        activate "$previous"
-        wait_healthy || true
+        switch_to "$previous"
+        restart_healthy || die "deploy of $version failed, and $previous is not healthy after rollback either"
         die "deploy of $version failed; rolled back to $previous"
     else
         die "deploy of $version failed and there is no previous release"
@@ -138,13 +166,14 @@ cmd_install() {
 
 cmd_rollback() {
     local target=${1:-}
+    take_lock
     [[ -n $target ]] || target=$(cat "$PREVIOUS_FILE" 2>/dev/null || true)
     [[ -n $target ]] || die "no previous release recorded; pass a version (see: $0 list)"
     local from
     from=$(current_release)
-    activate "$target"
-    wait_healthy || die "rolled back to $target but it is not healthy"
-    [[ -n $from ]] && echo "$from" >"$PREVIOUS_FILE"
+    switch_to "$target"
+    restart_healthy || die "rolled back to $target but it is not healthy"
+    if [[ -n $from ]]; then echo "$from" >"$PREVIOUS_FILE"; fi
     log "rolled back $from -> $target"
 }
 

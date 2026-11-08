@@ -16,3 +16,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  deploy-scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning deploy/*.sh deploy/tests/*.sh
+      # As root in a scratch root dir, with systemctl and friends mocked.
+      - run: sudo env CI=true deploy/tests/run.sh

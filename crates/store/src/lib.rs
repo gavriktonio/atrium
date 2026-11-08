@@ -22,8 +22,9 @@ pub enum StoreError {
     Poisoned,
     #[error("invalid JSON payload: {0}")]
     Json(#[from] serde_json::Error),
-    /// The outbox entry is not claimed (in flight), so it cannot be completed or failed.
-    #[error("outbox entry {0} is not in flight")]
+    /// The claim is stale: the entry was reclaimed after its lease expired,
+    /// or is already done or failed.
+    #[error("outbox entry {0} is not claimed by this claim")]
     NotClaimed(i64),
     #[error("integrity check failed: {0}")]
     Integrity(String),

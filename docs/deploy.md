@@ -35,6 +35,12 @@ The service is sandboxed (`ProtectSystem=strict`, `ProtectHome=yes`,
 `/var/lib/lifehub` writable) and capped at `MemoryMax=256M` and one vCPU
 (`CPUQuota=100%`). Check it with `systemd-analyze security lifehub-hub`.
 
+Everything under `/var/lib/lifehub` is writable by the service, so treat it
+as untrusted: provisioning creates and changes it only as `lifehub`, and the
+commands below read or write files there with `sudo -u lifehub`, never as
+plain root. A symlink in that tree could otherwise redirect a root action to
+a file elsewhere, including Hermes's.
+
 ## Secrets
 
 The hub reads each secret from the env var named by a `*_env` config field
@@ -137,13 +143,17 @@ deploy/deploy.sh target/x86_64-unknown-linux-musl/release/lifehub-hub   # local 
 This verifies the checksum, copies the binary to a temp dir on the VPS and
 runs `lifehub-install-release install`, which:
 
-1. installs it to `/opt/lifehub/releases/<version>/` (root-owned);
+1. takes the exclusive lock `/opt/lifehub/install.lock`, so a concurrent
+   install or rollback fails fast instead of interleaving, and installs the
+   binary to `/opt/lifehub/releases/<version>/` (root-owned) through a
+   unique staging dir;
 2. runs `--check-config` as `lifehub` with the real config and secrets, and
    stops here if it fails, so the running release keeps going;
 3. points `/opt/lifehub/current` at the new release and restarts the unit
    (the old process gets SIGTERM and drains in-flight requests);
-4. polls `/health` for 20 s. If it never turns healthy, it prints the last
-   journal lines, switches back to the previous release and exits non-zero.
+4. polls `/health` for 20 s. If the restart fails or the hub never turns
+   healthy, it prints the last journal lines, switches back to the previous
+   release, restarts that one and exits non-zero.
 
 ## Rollback
 
@@ -161,21 +171,25 @@ backup (below) taken before the deploy.
 ## Backups
 
 `lifehub-backup.timer` runs `lifehub-hub backup` nightly at about 03:30. It
-uses SQLite's online backup API, so the hub keeps running. It writes
-`/var/lib/lifehub/backups/lifehub-<UTC timestamp>.sqlite` atomically,
-integrity-checks it, and keeps the newest 14 backups.
+uses SQLite's online backup API, so the hub keeps running. Runs are
+serialized by a lock on `backups/.lock`. Each one writes into its own
+exclusively created `.lifehub-*.partial` file, integrity-checks it, and only
+then publishes it as `lifehub-<UTC timestamp>.sqlite` (with a `.N` suffix if
+that name is taken, never overwriting). It keeps the newest 14 published
+backups. Partial files are never pruned. One only remains if a run was
+killed; delete it by hand.
 
 ```sh
 ssh hermes-live systemctl list-timers lifehub-backup.timer
 ssh -t hermes-live sudo systemctl start lifehub-backup.service     # backup now (e.g. before a risky deploy)
-ssh -t hermes-live sudo ls -l /var/lib/lifehub/backups
+ssh -t hermes-live sudo -u lifehub ls -l /var/lib/lifehub/backups
 ```
 
 Backups stay on the VPS disk. For an off-box copy, pull the newest one to the
 Mac:
 
 ```sh
-ssh hermes-live 'sudo sh -c "cat \$(ls -1 /var/lib/lifehub/backups/lifehub-*.sqlite | tail -n1)"' \
+ssh hermes-live 'sudo -u lifehub sh -c "cat \$(ls -1 /var/lib/lifehub/backups/lifehub-*.sqlite | tail -n1)"' \
   > ~/lifehub-backups/lifehub-$(date +%F).sqlite
 ```
 
@@ -185,7 +199,7 @@ Without touching production:
 
 ```sh
 ssh -t hermes-live sudo -u lifehub /opt/lifehub/current/lifehub-hub verify \
-    "$(ssh hermes-live 'sudo ls -1 /var/lib/lifehub/backups/lifehub-*.sqlite | tail -n1')"
+    "$(ssh hermes-live 'sudo -u lifehub sh -c "ls -1 /var/lib/lifehub/backups/lifehub-*.sqlite" | tail -n1')"
 # -> ok: ... (N migrations: hub/0001_audit_log, hub/0002_outbox, ...)
 ```
 
@@ -200,7 +214,7 @@ applied migrations. To also boot a hub on it, copy it to the Mac and run
 ssh -t hermes-live
 sudo systemctl stop lifehub-hub
 cd /var/lib/lifehub
-sudo -u lifehub mkdir -p broken && sudo mv lifehub.sqlite* broken/     # keep the bad copy
+sudo -u lifehub sh -c 'mkdir -p broken && mv lifehub.sqlite* broken/'   # keep the bad copy
 sudo -u lifehub cp backups/lifehub-<timestamp>.sqlite lifehub.sqlite
 sudo -u lifehub /opt/lifehub/current/lifehub-hub verify lifehub.sqlite
 sudo systemctl start lifehub-hub
