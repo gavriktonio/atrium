@@ -42,7 +42,9 @@ pub fn run(db_path: &Path, dir: &Path, keep: usize, now: DateTime<Utc>) -> anyho
 
     let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let mut partial = partial;
-    let mut n = 0u32;
+    // Continue after the highest counter already used for this timestamp, so a
+    // name freed by pruning is never reused (it would sort oldest).
+    let mut n = next_counter(dir, &stamp)?;
     let dest = loop {
         let name = match n {
             0 => format!("{PREFIX}{stamp}{SUFFIX}"),
@@ -61,7 +63,7 @@ pub fn run(db_path: &Path, dir: &Path, keep: usize, now: DateTime<Utc>) -> anyho
         }
     };
 
-    let removed = prune(dir, keep)?;
+    let removed = prune(dir, keep, &dest)?;
     tracing::info!(backup = %dest.display(), removed = removed.len(), "backup complete");
     Ok(dest)
 }
@@ -90,22 +92,41 @@ fn backup_key(name: &str) -> Option<(&str, u32)> {
     }
 }
 
-/// Deletes all but the newest `keep` published backups. Partial files belong
-/// to a run in progress (or one that was killed) and are never touched.
-/// Returns the deleted paths.
-fn prune(dir: &Path, keep: usize) -> anyhow::Result<Vec<PathBuf>> {
+/// The first collision counter after every published backup for `stamp`.
+fn next_counter(dir: &Path, stamp: &str) -> anyhow::Result<u32> {
+    let mut next = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        if let Some((s, n)) = backup_key(&name)
+            && s == stamp
+        {
+            next = next.max(n + 1);
+        }
+    }
+    Ok(next)
+}
+
+/// Deletes all but the newest `keep` published backups. `newest` (the backup
+/// this run just published) is always kept, even if the clock went backwards.
+/// Partial files belong to a run in progress (or one that was killed) and are
+/// never touched. Returns the deleted paths.
+fn prune(dir: &Path, keep: usize, newest: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut backups = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if let Some((stamp, n)) = backup_key(&name) {
+        if let Some((stamp, n)) = backup_key(&name)
+            && entry.path() != newest
+        {
             backups.push(((stamp.to_owned(), n), entry.path()));
         }
     }
     backups.sort();
-    let excess = backups.len().saturating_sub(keep);
+    let excess = backups.len().saturating_sub(keep - 1);
     let mut removed = Vec::new();
     for (_, path) in backups.into_iter().take(excess) {
         std::fs::remove_file(&path)?;
@@ -207,6 +228,63 @@ mod tests {
                 "lifehub-20261105T033000Z.2.sqlite",
             ]
         );
+    }
+
+    fn rows(path: &Path) -> i64 {
+        Db::open(path)
+            .unwrap()
+            .conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_name_freed_by_pruning_is_not_reused() {
+        let (_tmp, db_path, dir) = setup();
+        let db = Db::open(&db_path).unwrap();
+        db.conn()
+            .unwrap()
+            .execute_batch("CREATE TABLE t (x INTEGER);")
+            .unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 11, 5, 3, 30, 0).unwrap();
+        let mut last = PathBuf::new();
+        for i in 1..=4 {
+            db.conn()
+                .unwrap()
+                .execute("INSERT INTO t VALUES (?1)", [i])
+                .unwrap();
+            last = run(&db_path, &dir, 2, now).unwrap();
+        }
+        // The 4th run must not reuse the unsuffixed name pruned by the 3rd,
+        // which would sort oldest and be pruned straight away.
+        assert!(last.ends_with("lifehub-20261105T033000Z.3.sqlite"));
+        assert!(last.exists());
+        assert_eq!(rows(&last), 4);
+        assert_eq!(
+            names(&dir),
+            [
+                ".lock",
+                "lifehub-20261105T033000Z.2.sqlite",
+                "lifehub-20261105T033000Z.3.sqlite",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_new_backup_survives_a_clock_that_went_backwards() {
+        let (_tmp, db_path, dir) = setup();
+        run(
+            &db_path,
+            &dir,
+            1,
+            Utc.with_ymd_and_hms(2026, 11, 5, 3, 30, 0).unwrap(),
+        )
+        .unwrap();
+        let older = Utc.with_ymd_and_hms(2026, 11, 4, 3, 30, 0).unwrap();
+        let last = run(&db_path, &dir, 1, older).unwrap();
+        assert!(last.exists());
+        assert_eq!(names(&dir), [".lock", "lifehub-20261104T033000Z.sqlite"]);
     }
 
     #[test]
