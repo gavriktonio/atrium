@@ -1,0 +1,15 @@
+id: 14_german_tax
+description: German note to self with "bis Ende des Monats".
+capture:
+  selection: "Unterlagen für die Steuererklärung 2025 bis Ende des Monats an den Steuerberater schicken"
+  app_name: Notes
+  window_title: "Admin"
+  method: accessibility
+  captured_at: 2026-11-09T12:00:00Z   # Mon
+expected:
+  title_keywords: [steuer]
+  project: home
+  target: notion:personal/home-tasks
+  assignees: [sam]
+  priority: [medium, high]
+  due: 2026-11-30

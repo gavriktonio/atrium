@@ -1,0 +1,16 @@
+id: 04_issue_double_booking
+description: Urgent bug in a browser issue tracker, handed to a teammate for today.
+capture:
+  selection: "Booking calendar shows berths as free after a cancellation, customers got double-booked. Tom, can you take this today?"
+  app_name: Google Chrome
+  window_title: "Berth shows free after cancellation · Issue #212 · harbor-app"
+  url: https://git.example/harbor-app/issues/212
+  method: browser
+  captured_at: 2026-11-10T13:05:00Z   # Tue
+expected:
+  title_keywords: [double|cancel]
+  project: harbor
+  target: notion:work/harbor-tasks
+  assignees: [tom]
+  priority: urgent
+  due: 2026-11-10

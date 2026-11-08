@@ -1,0 +1,17 @@
+id: 01_meeting_profile_shadow
+description: Action item in a dictated meeting note, assigned to a teammate, weekday deadline.
+capture:
+  selection: "Jonas to profile the shadow pass on the Steam Deck before Friday."
+  context_before: "PixEngine weekly sync. Frame time on handhelds is still above budget, mostly shadows."
+  context_after: "Mara is out Thursday."
+  app_name: OpenWhispr
+  window_title: "PixEngine weekly sync - notes"
+  method: accessibility
+  captured_at: 2026-11-11T09:30:00Z   # Wed
+expected:
+  title_keywords: [profile, shadow]
+  project: pixengine
+  target: notion:work/pix-tasks
+  assignees: [jonas]
+  priority: [medium, high]
+  due: 2026-11-13

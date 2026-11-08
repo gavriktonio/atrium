@@ -1,0 +1,16 @@
+id: 06_meeting_rfc_next_week
+description: Meeting action item for a teammate, due next week.
+capture:
+  selection: "Mara will send the shader cache RFC to the team next week."
+  context_before: "Shader compile stutter on first launch is the top complaint in the beta."
+  app_name: OpenWhispr
+  window_title: "Rendering roadmap - notes"
+  method: accessibility
+  captured_at: 2026-11-12T10:00:00Z   # Thu
+expected:
+  title_keywords: [shader cache, rfc]
+  project: pixengine
+  target: [notion:work/pix-tasks]
+  assignees: [mara]
+  priority: [medium, low, null]
+  due: 2026-11-20

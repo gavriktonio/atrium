@@ -1,0 +1,16 @@
+id: 08_band_rehearsal_room
+description: Band chat; "for the 20th" is the event date, not necessarily a deadline.
+capture:
+  selection: "can someone book the rehearsal room for the 20th? I can't this week"
+  context_before: "Kai: new setlist is in the drive"
+  app_name: Telegram
+  window_title: "Night Shift"
+  method: accessibility
+  captured_at: 2026-11-09T21:10:00Z   # Mon
+expected:
+  title_keywords: [rehearsal room]
+  project: band
+  target: notion:personal/band-tasks
+  assignees: [[sam], []]   # "can someone" is asked of the group
+  priority: [medium, high, null]
+  due: [2026-11-20, null]

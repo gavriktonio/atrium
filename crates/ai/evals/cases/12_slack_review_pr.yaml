@@ -1,0 +1,16 @@
+id: 12_slack_review_pr
+description: Low-priority review request in a chat DM.
+capture:
+  selection: "could you review my PR for the Vulkan memory allocator when you get a chance? no rush"
+  context_before: "Jonas: morning!"
+  app_name: Slack
+  window_title: "Jonas Weber (DM) - Pix Studio"
+  method: accessibility
+  captured_at: 2026-11-10T08:30:00Z   # Tue
+expected:
+  title_keywords: [review]
+  project: pixengine
+  target: [notion:work/pix-tasks]
+  assignees: [sam]
+  priority: low
+  due: null

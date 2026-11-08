@@ -1,0 +1,16 @@
+id: 13_meeting_push_crash
+description: Release blocker from a meeting note; ASAP plus a release date tomorrow.
+capture:
+  selection: "We agreed Tom fixes the push notification crash on Android ASAP since it's blocking the release tomorrow."
+  context_before: "Harbor release check-in."
+  app_name: OpenWhispr
+  window_title: "Harbor release check-in - notes"
+  method: accessibility
+  captured_at: 2026-11-11T14:00:00Z   # Wed
+expected:
+  title_keywords: [push, crash]
+  project: harbor
+  target: notion:work/harbor-tasks
+  assignees: [tom]
+  priority: urgent
+  due: [2026-11-11, 2026-11-12]
