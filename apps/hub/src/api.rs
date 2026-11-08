@@ -2,14 +2,19 @@
 //! flow's form options, captures → suggestions, accept/dismiss, and the
 //! rendered model input for debugging captures.
 //!
-//! Every route needs the bearer token named by `hub.api_token_env`. Accepted
-//! suggestions are written through the outbox, so they are retried and
-//! audited like every other external write.
+//! Every route needs a bearer token: a per-client token from
+//! [`crate::tokens`], or the legacy one named by `hub.api_token_env` (scope
+//! `*`). [`auth`] resolves it to a [`Principal`], which handlers take as an
+//! extractor and check with [`Principal::require`]: an unknown, revoked or
+//! expired token is 401, a missing scope 403. Accepted suggestions are
+//! written through the outbox, so they are retried and audited like every
+//! other external write, with the principal's name as the actor.
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -33,6 +38,7 @@ use uuid::Uuid;
 use crate::notion::{self, Sent, Write};
 use crate::registry::Registry;
 use crate::suggestions::{self, GuessMeta};
+use crate::tokens::{self, Forbidden, Principal, Scope};
 
 /// Longest accepted selection and context, in characters. The edge app
 /// trims well below this; anything bigger is a bug or abuse.
@@ -46,7 +52,9 @@ pub struct Api {
     pub suggestions: suggestions::Store,
     pub registry: Arc<RwLock<Registry>>,
     pub ai: Option<Arc<lifehub_ai::Router>>,
-    pub token: String,
+    /// The legacy token from `hub.api_token_env`, if set.
+    pub token: Option<String>,
+    pub tokens: tokens::Store,
     /// `hub.me` from the config, resolved against the people directory.
     pub me: Option<String>,
     pub timezone: Tz,
@@ -84,6 +92,12 @@ impl IntoResponse for ApiErr {
     }
 }
 
+impl From<Forbidden> for ApiErr {
+    fn from(e: Forbidden) -> Self {
+        Self(StatusCode::FORBIDDEN, e.to_string())
+    }
+}
+
 impl From<anyhow::Error> for ApiErr {
     fn from(e: anyhow::Error) -> Self {
         tracing::error!(error = %e, "api error");
@@ -101,21 +115,53 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-async fn auth(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response {
-    let ok = req
+/// Middleware for every `/v1` route (and later ones such as MCP): resolves
+/// the bearer token to a [`Principal`] and puts it in the request extensions,
+/// or answers 401.
+pub async fn auth(State(api): State<Arc<Api>>, mut req: Request, next: Next) -> Response {
+    let token = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| same_secret(t.trim().as_bytes(), api.token.as_bytes()));
-    if ok {
-        next.run(req).await
-    } else {
-        ApiErr::new(StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response()
+        .map(str::trim);
+    match token.map(|t| api.authenticate(t)).transpose() {
+        Ok(Some(Some(principal))) => {
+            req.extensions_mut().insert(principal);
+            next.run(req).await
+        }
+        Ok(_) => {
+            ApiErr::new(StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response()
+        }
+        Err(e) => ApiErr::from(e).into_response(),
+    }
+}
+
+/// The caller, as resolved by [`auth`]. Handlers check scopes with
+/// `principal.require(&Scope::...)?`, which turns into a 403.
+impl<S: Send + Sync> FromRequestParts<S> for Principal {
+    type Rejection = ApiErr;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiErr> {
+        parts
+            .extensions
+            .get::<Principal>()
+            .cloned()
+            .ok_or_else(|| ApiErr::new(StatusCode::UNAUTHORIZED, "missing or wrong bearer token"))
     }
 }
 
 impl Api {
+    /// The legacy token, then per-client tokens.
+    fn authenticate(&self, token: &str) -> anyhow::Result<Option<Principal>> {
+        if let Some(legacy) = &self.token
+            && same_secret(token.as_bytes(), legacy.as_bytes())
+        {
+            return Ok(Some(Principal::legacy()));
+        }
+        self.tokens.authenticate(token)
+    }
+
     fn registry(&self) -> Registry {
         self.registry.read().expect("registry lock").clone()
     }
@@ -187,7 +233,8 @@ impl Api {
     }
 }
 
-async fn form_options(State(api): State<Arc<Api>>) -> ApiResult<FormOptions> {
+async fn form_options(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<FormOptions> {
+    caller.require(&Scope::Capture)?;
     let reg = api.registry();
     let me = api.me.as_deref().and_then(|m| reg.resolve_me(m));
     Ok(Json(reg.form_options(me)))
@@ -222,8 +269,10 @@ fn plain_draft(c: &CapturePayload) -> TaskDraft {
 
 async fn capture(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Json(req): Json<CaptureRequest>,
 ) -> ApiResult<CaptureResponse> {
+    caller.require(&Scope::Capture)?;
     check_capture(&req.capture)?;
     if let Some(row) = api.suggestions.by_client_id(req.client_id)? {
         return Ok(Json(CaptureResponse {
@@ -296,8 +345,10 @@ async fn capture(
 /// [`capture`]. Calls no model and stores nothing.
 async fn llm_input(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Json(req): Json<LlmInputRequest>,
 ) -> ApiResult<LlmInput> {
+    caller.require(&Scope::Capture)?;
     check_capture(&req.capture)?;
     let reg = api.registry();
     let me = api.me.as_deref().and_then(|m| reg.resolve_me(m));
@@ -326,8 +377,10 @@ struct ListQuery {
 
 async fn list_suggestions(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Vec<Suggestion>> {
+    caller.require(&Scope::SuggestionsReview)?;
     let status = match q.status.as_deref() {
         None => SuggestionStatus::Pending,
         Some(s) => suggestions::parse_status(s)
@@ -339,8 +392,10 @@ async fn list_suggestions(
 
 async fn get_suggestion(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Suggestion> {
+    caller.require(&Scope::SuggestionsReview)?;
     Ok(Json(api.row(id)?.suggestion))
 }
 
@@ -403,9 +458,15 @@ fn prepare_draft(
 
 async fn accept(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Path(id): Path<Uuid>,
     Json(req): Json<AcceptRequest>,
 ) -> ApiResult<AcceptResponse> {
+    caller.require(&Scope::SuggestionsReview)?;
+    // A draft without a target is refused below (422).
+    if let Some(target) = &req.draft.target {
+        caller.require(&Scope::TasksWrite(Some(target.account.clone())))?;
+    }
     let row = api.row(id)?;
     match row.suggestion.status {
         SuggestionStatus::Dismissed => {
@@ -430,9 +491,12 @@ async fn accept(
     };
     let queued = api
         .hub
-        .queue(&account, "task.create", &write, &key)
+        .queue(&account, "task.create", &write, &key, &caller.name)
         .map_err(|e| ApiErr::new(StatusCode::FORBIDDEN, e.to_string()))?;
-    if !api.suggestions.accept(id, &draft, queued.id())? {
+    if !api
+        .suggestions
+        .accept(id, &draft, queued.id(), &caller.name)?
+    {
         // Decided by a concurrent request in the meantime.
         let row = api.row(id)?;
         return match row.suggestion.status {
@@ -463,8 +527,13 @@ fn already_accepted(api: &Api, id: Uuid, row: &suggestions::Row) -> anyhow::Resu
     Ok(result)
 }
 
-async fn dismiss(State(api): State<Arc<Api>>, Path(id): Path<Uuid>) -> ApiResult<Suggestion> {
-    if !api.suggestions.dismiss(id)? {
+async fn dismiss(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Suggestion> {
+    caller.require(&Scope::SuggestionsReview)?;
+    if !api.suggestions.dismiss(id, &caller.name)? {
         let row = api.row(id)?;
         if row.suggestion.status == SuggestionStatus::Accepted {
             return Err(ApiErr::new(
@@ -520,6 +589,7 @@ mod tests {
 
     struct Setup {
         server: MockServer,
+        db: Db,
         api: Arc<Api>,
         target: ContainerRef,
         ai: Option<Arc<MockProvider>>,
@@ -532,6 +602,26 @@ mod tests {
 
         async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
             call(self.app(), method, uri, Some(TOKEN), body).await
+        }
+
+        /// A per-client token with these scopes.
+        fn token(&self, name: &str, scopes: &[&str]) -> String {
+            let scopes: Vec<Scope> = scopes.iter().map(|s| s.parse().unwrap()).collect();
+            self.api.tokens.create(name, &scopes, None).unwrap().token
+        }
+
+        /// A pending suggestion made through the legacy token.
+        async fn suggestion(&self) -> String {
+            let (_, body) = self
+                .call("POST", "/v1/captures", Some(capture_body(Uuid::new_v4())))
+                .await;
+            body["suggestion"]["id"].as_str().unwrap().to_owned()
+        }
+
+        /// The actor in the newest audit record.
+        fn audited_actor(&self) -> Value {
+            let audit = self.db.recent_audit(1).unwrap();
+            audit[0].detail.as_ref().unwrap()["actor"].clone()
         }
 
         async fn pages_created(&self) -> usize {
@@ -685,14 +775,15 @@ mod tests {
         let ai = with_ai.then(|| Arc::new(MockProvider::fixed("ollama", guess_answer()).local()));
         let api = Arc::new(Api {
             hub,
-            suggestions: suggestions::Store::new(db),
+            suggestions: suggestions::Store::new(db.clone()),
             registry: Arc::new(RwLock::new(reg)),
             ai: ai.clone().map(|m| {
                 Arc::new(lifehub_ai::Router::new(vec![
                     m as Arc<dyn lifehub_ai::LlmProvider>,
                 ]))
             }),
-            token: TOKEN.into(),
+            token: Some(TOKEN.into()),
+            tokens: tokens::Store::new(db.clone()),
             me: Some("anton".into()),
             timezone: Tz::UTC,
             guess_timeout: Duration::from_secs(5),
@@ -700,6 +791,7 @@ mod tests {
         });
         Setup {
             server,
+            db,
             api,
             target,
             ai,
@@ -810,6 +902,158 @@ mod tests {
             s.api.hub.outbox().counts().unwrap(),
             vec![(Status::Done, 1)]
         );
+        // The legacy token is recorded as the actor.
+        assert_eq!(s.audited_actor(), tokens::LEGACY_PRINCIPAL);
+    }
+
+    #[tokio::test]
+    async fn scopes_decide_which_routes_a_token_may_use() {
+        let s = setup(false).await;
+        let id = s.suggestion().await;
+        let edge = s.token("edge", &["capture"]);
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&edge), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            s.app(),
+            "POST",
+            "/v1/captures",
+            Some(&edge),
+            Some(capture_body(Uuid::new_v4())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for (method, uri) in [
+            ("GET", "/v1/suggestions".to_owned()),
+            ("GET", format!("/v1/suggestions/{id}")),
+            ("POST", format!("/v1/suggestions/{id}/dismiss")),
+        ] {
+            let (status, body) = call(s.app(), method, &uri, Some(&edge), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(
+                body["error"],
+                "token \"edge\" lacks the scope suggestions:review"
+            );
+        }
+
+        let review = s.token("review", &["suggestions:review"]);
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&review), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = call(
+            s.app(),
+            "POST",
+            &format!("/v1/suggestions/{id}/dismiss"),
+            Some(&review),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "dismissed");
+        let id: Uuid = id.parse().unwrap();
+        assert_eq!(
+            s.api.suggestions.decided_by(id).unwrap().as_deref(),
+            Some("review")
+        );
+
+        // Revocation takes effect on the next request; unknown tokens are 401.
+        assert!(s.api.tokens.revoke("edge").unwrap());
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&edge), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let unknown = format!("lh_{}", "A".repeat(43));
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&unknown), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn accept_needs_write_access_to_the_target_account() {
+        let s = setup(false).await;
+        let id = s.suggestion().await;
+        let uri = format!("/v1/suggestions/{id}/accept");
+        let accept = json!(AcceptRequest {
+            draft: TaskDraft {
+                title: "Profile the shader cache".into(),
+                target: Some(s.target.clone()),
+                ..TaskDraft::default()
+            }
+        });
+        for (name, scopes) in [
+            ("no-write", &["suggestions:review"][..]),
+            ("read-only", &["suggestions:review", "tasks:read:work"]),
+            ("elsewhere", &["suggestions:review", "tasks:write:personal"]),
+            ("no-review", &["tasks:write:work"]),
+        ] {
+            let token = s.token(name, scopes);
+            let (status, body) =
+                call(s.app(), "POST", &uri, Some(&token), Some(accept.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
+        }
+        let (_, body) = call(
+            s.app(),
+            "POST",
+            &uri,
+            Some(&s.token("x", &["suggestions:review"])),
+            Some(accept.clone()),
+        )
+        .await;
+        assert_eq!(
+            body["error"],
+            "token \"x\" lacks the scope tasks:write:work"
+        );
+        assert_eq!(s.pages_created().await, 0);
+        assert!(s.api.hub.outbox().counts().unwrap().is_empty());
+
+        let hermes = s.token("hermes", &["suggestions:review", "tasks:write:work"]);
+        let (status, body) = call(s.app(), "POST", &uri, Some(&hermes), Some(accept)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "sent");
+        assert_eq!(s.pages_created().await, 1);
+        assert_eq!(s.audited_actor(), "hermes");
+        let id: Uuid = id.parse().unwrap();
+        assert_eq!(
+            s.api.suggestions.decided_by(id).unwrap().as_deref(),
+            Some("hermes")
+        );
+    }
+
+    #[tokio::test]
+    async fn without_any_token_every_request_is_refused() {
+        let s = setup(false).await;
+        let api = Arc::new(Api {
+            hub: s.api.hub.clone(),
+            suggestions: s.api.suggestions.clone(),
+            registry: s.api.registry.clone(),
+            ai: None,
+            token: None,
+            tokens: s.api.tokens.clone(),
+            me: None,
+            timezone: Tz::UTC,
+            guess_timeout: Duration::from_secs(5),
+            send_timeout: Duration::from_secs(10),
+        });
+        for token in [None, Some(TOKEN), Some("")] {
+            let (status, _) =
+                call(routes(api.clone()), "GET", "/v1/form-options", token, None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_writes_are_audited_as_cli() {
+        let s = setup(false).await;
+        let write = Write::Create {
+            draft: TaskDraft {
+                title: "From the terminal".into(),
+                target: Some(s.target.clone()),
+                ..TaskDraft::default()
+            },
+        };
+        s.api
+            .hub
+            .queue("work", "task.create", &write, "cli:test", tokens::CLI_ACTOR)
+            .unwrap();
+        let flush = s.api.hub.flush("work").await;
+        assert!(flush.refused.is_none());
+        assert!(matches!(flush.reports[0].sent, Sent::Done(_)));
+        assert_eq!(s.audited_actor(), "cli");
     }
 
     #[tokio::test]

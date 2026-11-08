@@ -6,6 +6,7 @@ mod checks;
 mod notion;
 mod registry;
 mod suggestions;
+mod tokens;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -64,6 +65,9 @@ enum Command {
     /// Read projects, writable task databases and people from Notion, save
     /// them for the API and print them.
     Registry,
+    /// Create, list and revoke per-client API tokens.
+    #[command(subcommand)]
+    Token(tokens::TokenCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -97,6 +101,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(notion::MIGRATIONS)?;
     db.migrate(registry::MIGRATIONS)?;
     db.migrate(suggestions::MIGRATIONS)?;
+    db.migrate(tokens::MIGRATIONS)?;
     Ok(())
 }
 
@@ -132,16 +137,28 @@ async fn refresh_registry(
 /// The API and the background jobs that serve it.
 type Started = (Arc<api::Api>, Vec<tokio::task::JoinHandle<()>>);
 
-/// The API and its background jobs (registry refresh, outbox flush), when
-/// `hub.api_token_env` is set.
-fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Option<Started>> {
-    let Some(token_env) = &config.hub.api_token_env else {
-        tracing::info!("hub.api_token_env is not set; serving /health only");
-        return Ok(None);
+/// The API and its background jobs (registry refresh, outbox flush). With
+/// no `hub.api_token_env` and no tokens in the database, every `/v1` request
+/// is answered 401.
+fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Started> {
+    let token = match &config.hub.api_token_env {
+        Some(token_env) => {
+            let token = lifehub_core::config::secret(token_env)?;
+            if token.trim().len() < 16 {
+                anyhow::bail!("the API token in {token_env} is shorter than 16 characters");
+            }
+            Some(token.trim().to_owned())
+        }
+        None => None,
     };
-    let token = lifehub_core::config::secret(token_env)?;
-    if token.trim().len() < 16 {
-        anyhow::bail!("the API token in {token_env} is shorter than 16 characters");
+    let tokens = tokens::Store::new(db.clone());
+    let active = tokens
+        .list()?
+        .iter()
+        .filter(|t| t.revoked_at.is_none())
+        .count();
+    if token.is_none() && active == 0 {
+        tracing::info!("no API tokens yet; /v1 answers 401 until one is created");
     }
     let timezone = checks::timezone(config).map_err(anyhow::Error::msg)?;
     let hub = Arc::new(notion::Hub::open(config.clone(), config_path, db.clone())?);
@@ -158,7 +175,8 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
         suggestions: suggestions::Store::new(db.clone()),
         registry: registry.clone(),
         ai,
-        token: token.trim().to_owned(),
+        token,
+        tokens,
         me: config.hub.me.clone(),
         timezone,
         guess_timeout: Duration::from_secs(90),
@@ -183,7 +201,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Opt
             hub.flush_all(false).await;
         }
     });
-    Ok(Some((api, vec![refresher, flusher])))
+    Ok((api, vec![refresher, flusher]))
 }
 
 fn db_path(config: &Config) -> PathBuf {
@@ -257,10 +275,7 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
     let db = Db::open(&db_path(&config))?;
     migrate(&db)?;
-    let (api, background) = match start_api(&config, config_path, &db)? {
-        Some((api, jobs)) => (Some(api), jobs),
-        None => (None, Vec::new()),
-    };
+    let (api, background) = start_api(&config, config_path, &db)?;
 
     let listener = tokio::net::TcpListener::bind(config.hub.bind)
         .await
@@ -270,7 +285,7 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
         version = env!("CARGO_PKG_VERSION"),
         "lifehub hub listening"
     );
-    axum::serve(listener, router(api))
+    axum::serve(listener, router(Some(api)))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     // A write cut off here keeps its outbox lease and idempotency key, and
@@ -359,6 +374,13 @@ async fn main() -> anyhow::Result<ExitCode> {
             let hub = notion::Hub::open(config, &args.config, db.clone())?;
             let reg = refresh_registry(&hub, &accounts, &db, &RwLock::default()).await?;
             print_registry(&reg);
+        }
+        Some(Command::Token(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            tokens::run(&config, &db, cmd)?;
         }
     }
     Ok(ExitCode::SUCCESS)
