@@ -242,11 +242,39 @@ pub(crate) fn canonical_name<T: Serialize>(v: &T) -> String {
 }
 
 /// Guesses a canonical status from an option name and, for status
-/// properties, its group.
+/// properties, its group. The group (`To-do`, `In progress`, `Complete`)
+/// decides; the name only refines it to `blocked` or `cancelled`. Without a
+/// group, the name alone decides.
 pub fn infer_status(option: &str, group: Option<&str>) -> Option<TaskStatus> {
     let n = option.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    let by_name = if has(&[
+    let blocked = has(&["block", "waiting", "on hold", "paused", "stuck"]);
+    let cancelled = has(&["cancel", "won't", "wont", "abandon", "dropped", "obsolete"]);
+    match group.map(str::to_lowercase).as_deref() {
+        Some("to-do") | Some("to do") => {
+            return Some(if blocked {
+                TaskStatus::Blocked
+            } else {
+                TaskStatus::Todo
+            });
+        }
+        Some("in progress") => {
+            return Some(if blocked {
+                TaskStatus::Blocked
+            } else {
+                TaskStatus::InProgress
+            });
+        }
+        Some("complete") => {
+            return Some(if cancelled {
+                TaskStatus::Cancelled
+            } else {
+                TaskStatus::Done
+            });
+        }
+        _ => {}
+    }
+    if has(&[
         "not started",
         "to do",
         "todo",
@@ -255,11 +283,14 @@ pub fn infer_status(option: &str, group: Option<&str>) -> Option<TaskStatus> {
         "inbox",
         "planned",
         "next up",
+        "soon",
+        "must be",
+        "idea",
     ]) {
         Some(TaskStatus::Todo)
-    } else if has(&["block", "waiting", "on hold", "paused", "stuck"]) {
+    } else if blocked {
         Some(TaskStatus::Blocked)
-    } else if has(&["cancel", "won't", "wont", "abandon", "dropped", "obsolete"]) {
+    } else if cancelled {
         Some(TaskStatus::Cancelled)
     } else if has(&[
         "done", "complete", "finished", "shipped", "closed", "resolved",
@@ -271,13 +302,7 @@ pub fn infer_status(option: &str, group: Option<&str>) -> Option<TaskStatus> {
         Some(TaskStatus::InProgress)
     } else {
         None
-    };
-    by_name.or_else(|| match group.map(str::to_lowercase).as_deref() {
-        Some("to-do") | Some("to do") => Some(TaskStatus::Todo),
-        Some("in progress") => Some(TaskStatus::InProgress),
-        Some("complete") => Some(TaskStatus::Done),
-        _ => None,
-    })
+    }
 }
 
 /// Guesses a canonical priority from an option name.

@@ -1,14 +1,21 @@
 //! Project discovery: project pages → child databases → data sources,
 //! classified as task or calendar containers.
 //!
-//! With `project_roots`, every child page of a root is a project, and the
-//! databases found under it (also inside columns, toggles and other
-//! container blocks, but not inside sub-pages) are its containers. Without
-//! roots, a search lists every data source shared with the integration, and
-//! the page that holds a data source's database is taken as its project.
+//! Two layouts are supported, and can be mixed:
+//! - **Project pages.** With `project_roots`, every child page of a root is
+//!   a project, and the databases found under it are its containers. That
+//!   includes databases inside columns, toggles and other container blocks,
+//!   and inside sub-pages named like a container (`Task list`, `Meetings`).
+//!   Without roots, a search lists every data source shared with the
+//!   integration, and the page that holds a data source's database is its
+//!   project. A container sub-page is skipped in favour of its parent page.
+//! - **A projects database.** When a task data source has a relation named
+//!   like `Project`, its target is a projects registry: every row is a
+//!   project, and the task data source is a shared task container of each
+//!   of them. A row page can also hold its own databases.
 //!
 //! Classification is a score over the schema, the name and a few sample
-//! rows; [`ClassifyOptions`] can add keywords or pin a data source's kind.
+//! rows; [`ClassifyOptions`] can change keywords or pin a data source's kind.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +32,9 @@ use crate::schema::{Schema, normalize_id};
 pub enum ContainerKind {
     Tasks,
     Calendar,
-    /// Neither; listed by the dev CLI but not attached to the project.
+    /// A database whose rows are projects (found through task relations).
+    Projects,
+    /// None of the above; listed by the dev CLI but not attached to a project.
     Other,
 }
 
@@ -39,6 +48,14 @@ pub struct ClassifyOptions {
     pub task_keywords: Vec<String>,
     /// Lower-case substrings of a data source name that suggest a calendar.
     pub calendar_keywords: Vec<String>,
+    /// Lower-case substrings of a data source name that rule it out
+    /// (shopping lists, finance, time tracking, ...).
+    pub ignore_keywords: Vec<String>,
+    /// Lower-case substrings of a sub-page title that mark it as a container
+    /// of a project's databases rather than a project itself.
+    pub container_page_keywords: Vec<String>,
+    /// Lower-case substrings of a relation name that point at projects.
+    pub project_relation_keywords: Vec<String>,
     /// Rows sampled to see whether dates carry times or ranges (0 = none).
     pub sample_rows: u32,
     /// How deep to look for databases inside container blocks of a project page.
@@ -72,6 +89,29 @@ impl Default for ClassifyOptions {
                 "встреч",
                 "календар",
             ]),
+            ignore_keywords: words(&[
+                "wish",
+                "shopping",
+                "order",
+                "email",
+                "income",
+                "spending",
+                "expense",
+                "invoice",
+                "time tracking",
+                "time entr",
+                "summar",
+            ]),
+            container_page_keywords: words(&[
+                "task list",
+                "tasks",
+                "todo",
+                "to-do",
+                "calendar",
+                "meetings",
+                "задачи",
+            ]),
+            project_relation_keywords: words(&["project", "проект"]),
             sample_rows: 10,
             max_block_depth: 3,
         }
@@ -111,6 +151,19 @@ pub fn classify(schema: &Schema, samples: &[Page], opts: &ClassifyOptions) -> Cl
 
     let (mut tasks, mut cal) = (0, 0);
     let name = schema.name.to_lowercase();
+    if let Some(k) = opts
+        .ignore_keywords
+        .iter()
+        .find(|k| name.contains(k.as_str()))
+    {
+        reasons.push(format!("name matches ignore keyword {k:?}"));
+        return Classification {
+            kind: ContainerKind::Other,
+            task_score: 0,
+            calendar_score: 0,
+            reasons,
+        };
+    }
     if opts.task_keywords.iter().any(|k| name.contains(k.as_str())) {
         tasks += 3;
         reasons.push(format!("name {:?} suggests tasks", schema.name));
@@ -133,10 +186,13 @@ pub fn classify(schema: &Schema, samples: &[Page], opts: &ClassifyOptions) -> Cl
     };
     let has_date = has(|k| matches!(k, PropertyKind::Date));
     let has_status = has(|k| matches!(k, PropertyKind::Status { .. }));
-    let has_checkbox = has(|k| matches!(k, PropertyKind::Checkbox));
+    let has_checkbox = named(
+        |k| matches!(k, PropertyKind::Checkbox),
+        &["done", "complete", "finished", "checked", "готово"],
+    );
     if has_date && (has_status || has_checkbox) {
         tasks += 3;
-        reasons.push("date plus status/checkbox".to_owned());
+        reasons.push("date plus status/done checkbox".to_owned());
     } else if has_status {
         tasks += 1;
         reasons.push("status property".to_owned());
@@ -167,17 +223,28 @@ pub fn classify(schema: &Schema, samples: &[Page], opts: &ClassifyOptions) -> Cl
         reasons.push("date without status".to_owned());
     }
 
+    // Bookkeeping dates (synced, received, ...) carry times without being events.
+    const BOOKKEEPING: &[&str] = &[
+        "sync", "updated", "created", "edited", "received", "captured", "surfaced", "last ",
+    ];
     let dates: Vec<_> = samples
         .iter()
-        .flat_map(|p| p.properties.values())
-        .filter_map(|v| match v {
+        .flat_map(|p| p.properties.iter())
+        .filter(|(name, _)| {
+            let n = name.to_lowercase();
+            !BOOKKEEPING.iter().any(|w| n.contains(w))
+        })
+        .filter_map(|(_, v)| match v {
             PropertyValue::Date(Some(d)) => Some(d),
             _ => None,
         })
         .collect();
-    if dates.iter().any(|d| d.is_range() || d.has_time()) {
+    if dates.iter().any(|d| d.is_range()) {
         cal += 3;
-        reasons.push("sample dates have times or ranges".to_owned());
+        reasons.push("sample dates are ranges".to_owned());
+    } else if dates.iter().any(|d| d.has_time()) {
+        cal += 2;
+        reasons.push("sample dates have times".to_owned());
     } else if !dates.is_empty() {
         tasks += 1;
         reasons.push("sample dates are whole days".to_owned());
@@ -215,6 +282,14 @@ pub struct DiscoveredProject {
     /// The root the project was found under, or `None` when found by search.
     pub root: Option<String>,
     pub containers: Vec<DiscoveredContainer>,
+    /// The projects database this project is a row of, if any.
+    pub registry: Option<String>,
+    /// The registry row, when it is a different page from `page_id` (a
+    /// project page and a row with the same title are merged). Relations
+    /// point at the row, so it becomes the canonical project page.
+    pub row_id: Option<String>,
+    /// Task data sources shared by all rows of the registry (by relation).
+    pub shared_task_containers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -227,6 +302,36 @@ pub struct Discovery {
     pub skipped: Vec<String>,
 }
 
+impl Discovery {
+    fn containers_mut(&mut self) -> impl Iterator<Item = &mut DiscoveredContainer> {
+        self.projects
+            .iter_mut()
+            .flat_map(|p| p.containers.iter_mut())
+            .chain(self.unattached.iter_mut())
+    }
+
+    pub fn containers(&self) -> impl Iterator<Item = &DiscoveredContainer> {
+        self.projects
+            .iter()
+            .flat_map(|p| p.containers.iter())
+            .chain(self.unattached.iter())
+    }
+
+    /// Task data sources linked to a projects registry: they belong to every
+    /// row project, not to the page that happens to hold them.
+    fn shared_task_ids(&self) -> Vec<String> {
+        self.projects
+            .iter()
+            .flat_map(|p| p.shared_task_containers.iter().cloned())
+            .collect()
+    }
+}
+
+fn matches_any(text: &str, words: &[String]) -> bool {
+    let t = text.to_lowercase();
+    words.iter().any(|w| t.contains(w.as_str()))
+}
+
 pub struct Discoverer<'a> {
     pub client: &'a NotionClient,
     pub opts: &'a ClassifyOptions,
@@ -234,11 +339,106 @@ pub struct Discoverer<'a> {
 
 impl Discoverer<'_> {
     pub async fn discover(&self, roots: &[String]) -> Result<Discovery> {
-        if roots.is_empty() {
-            self.discover_by_search().await
+        let mut out = if roots.is_empty() {
+            self.discover_by_search().await?
         } else {
-            self.discover_from_roots(roots).await
+            self.discover_from_roots(roots).await?
+        };
+        self.link_registries(&mut out).await?;
+        Ok(out)
+    }
+
+    /// Finds projects databases through the project relations of task data
+    /// sources and adds their rows as projects.
+    async fn link_registries(&self, out: &mut Discovery) -> Result<()> {
+        let mut registries: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for c in out.containers() {
+            if c.classification.kind != ContainerKind::Tasks {
+                continue;
+            }
+            for p in &c.schema.properties {
+                if let PropertyKind::Relation {
+                    data_source_id: Some(target),
+                    ..
+                } = &p.kind
+                    && matches_any(&p.name, &self.opts.project_relation_keywords)
+                    && normalize_id(target) != c.data_source_id
+                {
+                    registries
+                        .entry(normalize_id(target))
+                        .or_default()
+                        .push(c.data_source_id.clone());
+                }
+            }
         }
+        for (registry, task_ids) in registries {
+            for c in out.containers_mut() {
+                if c.data_source_id == registry {
+                    c.classification.kind = ContainerKind::Projects;
+                    c.classification
+                        .reasons
+                        .push("target of a task data source's project relation".to_owned());
+                }
+            }
+            let rows = match self
+                .client
+                .query_data_source_all(&registry, &Query::default())
+                .await
+            {
+                Ok(rows) => rows,
+                Err(NotionError::Api {
+                    status: 404 | 403, ..
+                }) => {
+                    out.skipped.push(registry.clone());
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            for row in rows.iter().filter(|r| !r.is_trashed()) {
+                let id = normalize_id(&row.id);
+                let title = row.title();
+                // A row named like a project page (not itself a row) is the same project.
+                let found = out
+                    .projects
+                    .iter()
+                    .position(|p| p.page_id == id)
+                    .or_else(|| {
+                        out.projects.iter().position(|p| {
+                            p.registry.is_none()
+                                && p.title.trim().eq_ignore_ascii_case(title.trim())
+                        })
+                    });
+                let project = match found {
+                    Some(i) => {
+                        let p = &mut out.projects[i];
+                        if p.page_id != id {
+                            p.row_id = Some(id);
+                        }
+                        p
+                    }
+                    None => {
+                        out.projects.push(DiscoveredProject {
+                            page_id: id,
+                            title,
+                            url: row.url.clone(),
+                            root: None,
+                            containers: Vec::new(),
+                            registry: None,
+                            row_id: None,
+                            shared_task_containers: Vec::new(),
+                        });
+                        out.projects.last_mut().expect("just pushed")
+                    }
+                };
+                project.registry = Some(registry.clone());
+                for t in &task_ids {
+                    if !project.shared_task_containers.contains(t) {
+                        project.shared_task_containers.push(t.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn discover_from_roots(&self, roots: &[String]) -> Result<Discovery> {
@@ -259,6 +459,9 @@ impl Discoverer<'_> {
                             url: None,
                             root: Some(root.clone()),
                             containers,
+                            registry: None,
+                            row_id: None,
+                            shared_task_containers: Vec::new(),
                         });
                     }
                     "child_database" => {
@@ -272,8 +475,8 @@ impl Discoverer<'_> {
         Ok(out)
     }
 
-    /// Database ids under a page, descending into container blocks but not
-    /// into sub-pages.
+    /// Database ids under a page, descending into container blocks and
+    /// container sub-pages, but not into other sub-pages.
     async fn databases_under(&self, block_id: &str, depth: u32) -> Result<Vec<String>> {
         let mut out = Vec::new();
         let mut stack: Vec<(String, u32)> = vec![(block_id.to_owned(), depth)];
@@ -282,7 +485,14 @@ impl Discoverer<'_> {
             for b in children {
                 match b.kind.as_str() {
                     "child_database" => out.push(b.id.clone()),
-                    "child_page" => {}
+                    "child_page" => {
+                        let title = b.child_title().unwrap_or_default();
+                        if depth < self.opts.max_block_depth
+                            && matches_any(title, &self.opts.container_page_keywords)
+                        {
+                            stack.push((b.id.clone(), depth + 1));
+                        }
+                    }
                     _ if b.has_children && depth < self.opts.max_block_depth => {
                         stack.push((b.id.clone(), depth + 1));
                     }
@@ -364,14 +574,27 @@ impl Discoverer<'_> {
             }
         }
         for (page_id, containers) in by_page {
-            let page = self.client.retrieve_page(&page_id).await?;
-            out.projects.push(DiscoveredProject {
-                title: page.title(),
-                url: page.url.clone(),
-                page_id,
-                root: None,
-                containers,
-            });
+            let mut page = self.client.retrieve_page(&page_id).await?;
+            // "Apollo / Task list / [Tasks]": the project is the parent page.
+            if matches_any(&page.title(), &self.opts.container_page_keywords)
+                && let Some(parent) = page.parent.page_id()
+            {
+                page = self.client.retrieve_page(parent).await?;
+            }
+            let page_id = normalize_id(&page.id);
+            match out.projects.iter_mut().find(|p| p.page_id == page_id) {
+                Some(p) => p.containers.extend(containers),
+                None => out.projects.push(DiscoveredProject {
+                    title: page.title(),
+                    url: page.url.clone(),
+                    page_id,
+                    root: None,
+                    containers,
+                    registry: None,
+                    row_id: None,
+                    shared_task_containers: Vec::new(),
+                }),
+            }
         }
         Ok(out)
     }
@@ -400,17 +623,21 @@ impl Discovery {
             account: account.to_owned(),
             container_id: id.to_owned(),
         };
+        let shared = self.shared_task_ids();
         let mut used: Vec<String> = Vec::new();
         let mut out = Vec::new();
         for p in &self.projects {
             let of = |k: ContainerKind| {
                 p.containers
                     .iter()
-                    .filter(|c| c.classification.kind == k)
+                    .filter(|c| c.classification.kind == k && !shared.contains(&c.data_source_id))
                     .map(|c| container(&c.data_source_id))
                     .collect::<Vec<_>>()
             };
-            let (tasks, calendars) = (of(ContainerKind::Tasks), of(ContainerKind::Calendar));
+            // The project's own task databases come first: they are the default target.
+            let mut tasks = of(ContainerKind::Tasks);
+            tasks.extend(p.shared_task_containers.iter().map(|id| container(id)));
+            let calendars = of(ContainerKind::Calendar);
             if tasks.is_empty() && calendars.is_empty() {
                 continue;
             }
@@ -431,7 +658,7 @@ impl Discovery {
                 keywords: Vec::new(),
                 page: Some(SourceRef {
                     container: container(p.root.as_deref().unwrap_or("workspace")),
-                    external_id: p.page_id.clone(),
+                    external_id: p.row_id.clone().unwrap_or_else(|| p.page_id.clone()),
                 }),
                 task_containers: tasks,
                 calendar_containers: calendars,
@@ -449,7 +676,7 @@ mod tests {
     use crate::schema::fixture_schema;
     use serde_json::{Value, json};
     use std::time::Duration;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn schema(name: &str, props: Value) -> Schema {
@@ -554,6 +781,42 @@ mod tests {
         assert_eq!(slugify("🚀"), "");
     }
 
+    #[test]
+    fn ignore_keywords_and_bookkeeping_dates() {
+        let s = schema(
+            "Anna Wish List",
+            json!({
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "Status": { "id": "a", "name": "Status", "type": "status", "status": {} },
+                "Due Date": { "id": "b", "name": "Due Date", "type": "date", "date": {} }
+            }),
+        );
+        assert_eq!(
+            classify(&s, &[], &ClassifyOptions::default()).kind,
+            ContainerKind::Other
+        );
+
+        // A "Paid" checkbox is not a done checkbox, and sync times are not events.
+        let s = schema(
+            "Ledger",
+            json!({
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "Paid": { "id": "a", "name": "Paid", "type": "checkbox", "checkbox": {} },
+                "Last Synced At": { "id": "b", "name": "Last Synced At", "type": "date", "date": {} }
+            }),
+        );
+        let synced: Page = serde_json::from_value(json!({
+            "id": "p", "created_time": "2026-11-01T00:00:00Z", "last_edited_time": "2026-11-01T00:00:00Z",
+            "parent": { "type": "workspace", "workspace": true },
+            "properties": { "Last Synced At": { "type": "date", "date": { "start": "2026-11-03T10:00:00.000Z" } } }
+        }))
+        .unwrap();
+        assert_eq!(
+            classify(&s, &[synced], &ClassifyOptions::default()).kind,
+            ContainerKind::Other
+        );
+    }
+
     fn list(results: Value) -> ResponseTemplate {
         ResponseTemplate::new(200).set_body_json(json!({
             "object": "list", "results": results, "next_cursor": null, "has_more": false
@@ -654,11 +917,166 @@ mod tests {
         assert_eq!(d.projects.len(), 1);
         assert_eq!(d.projects[0].title, "Apollo");
         assert_eq!(d.projects[0].containers.len(), 1);
-        assert_eq!(d.skipped, ["dddddddd-0000-4000-8000-000000000000"]);
+        // The linked view, and the fixture's projects registry (not shared here).
+        assert_eq!(
+            d.skipped,
+            [
+                "dddddddd-0000-4000-8000-000000000000",
+                "d5000000-0000-4000-8000-0000000000ff"
+            ]
+        );
 
         let projects = d.to_projects("work");
         assert_eq!(projects[0].id, "apollo");
         assert_eq!(projects[0].task_containers[0].container_id, ds);
         assert_eq!(projects[0].page.as_ref().unwrap().external_id, proj);
+    }
+
+    fn client(server: &MockServer) -> NotionClient {
+        NotionClient::with_options(
+            "t",
+            ClientOptions {
+                base_url: server.uri(),
+                min_interval: Duration::ZERO,
+                ..ClientOptions::default()
+            },
+        )
+    }
+
+    fn page(id: &str, title: &str, parent: Value) -> Value {
+        json!({
+            "object": "page", "id": id, "created_time": "2026-11-01T00:00:00Z",
+            "last_edited_time": "2026-11-01T00:00:00Z", "parent": parent,
+            "properties": { "Name": { "type": "title", "title": [{ "plain_text": title }] } }
+        })
+    }
+
+    /// Search mode, with both layouts: a shared task database related to a
+    /// projects database, and a project page holding "Task list / Tasks".
+    #[tokio::test]
+    async fn search_links_registry_and_climbs_container_pages() {
+        let server = MockServer::start().await;
+        let hub = "11111111-0000-4000-8000-000000000000";
+        let registry_ds = "22222222-0000-4000-8000-000000000000";
+        let shared_ds = "33333333-0000-4000-8000-000000000000";
+        let project = "44444444-0000-4000-8000-000000000000";
+        let task_list = "55555555-0000-4000-8000-000000000000";
+        let own_ds = "66666666-0000-4000-8000-000000000000";
+        let row_a = "77777777-0000-4000-8000-000000000000";
+        let row_b = "88888888-0000-4000-8000-000000000000";
+        let ds = |id: &str, name: &str, page: &str, props: Value| {
+            json!({
+                "object": "data_source", "id": id, "title": [{ "plain_text": name }],
+                "parent": { "type": "database_id", "database_id": id },
+                "database_parent": { "type": "page_id", "page_id": page },
+                "properties": props
+            })
+        };
+        let task_props = |relation: Option<&str>| {
+            let mut p = json!({
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "Status": { "id": "s", "name": "Status", "type": "status", "status": {} },
+                "Due": { "id": "d", "name": "Due", "type": "date", "date": {} }
+            });
+            if let Some(r) = relation {
+                p["Project"] = json!({ "id": "r", "name": "Project", "type": "relation",
+                    "relation": { "data_source_id": r, "database_id": r } });
+            }
+            p
+        };
+        Mock::given(method("POST"))
+            .and(path("/v1/search"))
+            .respond_with(list(json!([
+                ds(shared_ds, "Tasks v2", hub, task_props(Some(registry_ds))),
+                ds(
+                    registry_ds,
+                    "Projects",
+                    hub,
+                    json!({
+                        "Name": { "id": "title", "name": "Name", "type": "title", "title": {} }
+                    })
+                ),
+                ds(own_ds, "Tasks", task_list, task_props(None)),
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{registry_ds}/query")))
+            .respond_with(list(json!([
+                page(
+                    row_a,
+                    "Garden",
+                    json!({ "type": "data_source_id", "data_source_id": registry_ds })
+                ),
+                page(
+                    row_b,
+                    "Apollo",
+                    json!({ "type": "data_source_id", "data_source_id": registry_ds })
+                )
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_regex("/v1/data_sources/.*/query"))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        for (id, title, parent) in [
+            (
+                hub,
+                "Task Manager",
+                json!({ "type": "workspace", "workspace": true }),
+            ),
+            (
+                task_list,
+                "Apollo Task List",
+                json!({ "type": "page_id", "page_id": project }),
+            ),
+            (
+                project,
+                "Apollo",
+                json!({ "type": "workspace", "workspace": true }),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/pages/{id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(page(id, title, parent)))
+                .mount(&server)
+                .await;
+        }
+
+        let client = client(&server);
+        let opts = ClassifyOptions::default();
+        let d = Discoverer {
+            client: &client,
+            opts: &opts,
+        }
+        .discover(&[])
+        .await
+        .unwrap();
+        let kind_of = |id: &str| {
+            d.containers()
+                .find(|c| c.data_source_id == id)
+                .unwrap()
+                .classification
+                .kind
+        };
+        assert_eq!(kind_of(registry_ds), ContainerKind::Projects);
+        assert_eq!(kind_of(shared_ds), ContainerKind::Tasks);
+
+        let projects = d.to_projects("personal");
+        let names: Vec<_> = projects
+            .iter()
+            .map(|p| (p.id.as_str(), p.task_containers.len()))
+            .collect();
+        // "Task Manager" only holds the shared database, so it is not a
+        // project. The page "Apollo" and the registry row "Apollo" merge:
+        // own task list first, then the shared one; the row is the page,
+        // since relations point at it.
+        assert_eq!(names, [("apollo", 2), ("garden", 1)]);
+        assert_eq!(projects[0].task_containers[0].container_id, own_ds);
+        assert_eq!(projects[0].task_containers[1].container_id, shared_ds);
+        assert_eq!(projects[0].page.as_ref().unwrap().external_id, row_b);
+        assert_eq!(projects[1].page.as_ref().unwrap().external_id, row_a);
     }
 }

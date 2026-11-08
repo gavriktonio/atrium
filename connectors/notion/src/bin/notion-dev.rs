@@ -11,6 +11,7 @@ use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use lifehub_core::config::Config;
 use lifehub_core::connector::{TaskQuery, TaskSource};
+use lifehub_core::model::Task;
 use lifehub_notion::discovery::{DiscoveredContainer, Discovery};
 use lifehub_notion::draft::draft_mapping;
 use lifehub_notion::schema::{Schema, normalize_id};
@@ -64,6 +65,14 @@ enum Cmd {
         due_before: NaiveDate,
         #[arg(long)]
         include_done: bool,
+    },
+    /// Incremental changes in one data source since a cursor (RFC 3339).
+    Changes {
+        account: String,
+        data_source_id: String,
+        /// Cursor from a previous run; omit for a full sync.
+        #[arg(long)]
+        since: Option<String>,
     },
 }
 
@@ -169,23 +178,33 @@ fn container_json(c: &DiscoveredContainer) -> serde_json::Value {
     })
 }
 
-fn print_discovery(d: &Discovery, as_json: bool) -> Result<()> {
+fn print_discovery(d: &Discovery, account: &str, as_json: bool) -> Result<()> {
+    let canonical = d.to_projects(account);
     if as_json {
         let v = json!({
             "projects": d.projects.iter().map(|p| json!({
                 "title": p.title,
                 "page_id": p.page_id,
+                "registry": p.registry,
+                "shared_task_containers": p.shared_task_containers,
                 "containers": p.containers.iter().map(container_json).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "unattached": d.unattached.iter().map(container_json).collect::<Vec<_>>(),
             "skipped": d.skipped,
+            "canonical_projects": canonical,
         });
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
     for p in &d.projects {
         println!("Project: {}  page={}", p.title, p.page_id);
-        if p.containers.is_empty() {
+        if let Some(r) = &p.registry {
+            println!(
+                "  row of projects database {r}; shared tasks: {}",
+                p.shared_task_containers.join(", ")
+            );
+        }
+        if p.containers.is_empty() && p.registry.is_none() {
             println!("  (no databases)");
         }
         for c in &p.containers {
@@ -203,6 +222,22 @@ fn print_discovery(d: &Discovery, as_json: bool) -> Result<()> {
         println!(
             "Skipped (linked views or no access): {}",
             d.skipped.join(", ")
+        );
+    }
+    println!("\nCanonical projects:");
+    for p in &canonical {
+        let ids = |cs: &[lifehub_core::model::ContainerRef]| {
+            cs.iter()
+                .map(|c| c.container_id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        println!(
+            "  {}  ({})  tasks: [{}]  calendars: [{}]",
+            p.id,
+            p.name,
+            ids(&p.task_containers),
+            ids(&p.calendar_containers)
         );
     }
     Ok(())
@@ -224,7 +259,7 @@ async fn main() -> Result<()> {
             };
             let c = ctx.connector(account, roots)?;
             let d = c.discover(account).await?;
-            print_discovery(&d, *json)?;
+            print_discovery(&d, account, *json)?;
         }
         Cmd::DraftMapping {
             data_source_id,
@@ -261,22 +296,54 @@ async fn main() -> Result<()> {
                 include_done: *include_done,
             };
             for t in c.list_tasks(&q).await? {
-                let status = t
-                    .status
-                    .map(|s| format!("{s:?}"))
-                    .unwrap_or_else(|| "-".into());
-                let prio = t
-                    .priority
-                    .map(|p| format!("{p:?}"))
-                    .unwrap_or_else(|| "-".into());
-                let due = t.due.map(|d| d.to_string()).unwrap_or_else(|| "-".into());
-                println!(
-                    "{due}  {status:<10} {prio:<6} {}  [{}]",
-                    t.title,
-                    t.project.as_deref().unwrap_or("-")
-                );
+                print_task(&t);
             }
+        }
+        Cmd::Changes {
+            account,
+            data_source_id,
+            since,
+        } => {
+            let mut c = ctx.connector(account, vec![])?;
+            let dir = ctx
+                .cli
+                .mappings
+                .clone()
+                .unwrap_or_else(|| ctx.config_dir.join("mappings"));
+            c.load_mappings_dir(&dir)?;
+            let container = c.container(account, data_source_id);
+            let changes = c.task_changes(&container, since.as_ref()).await?;
+            for t in &changes.upserted {
+                print_task(t);
+            }
+            for r in &changes.removed {
+                println!("removed {}", r.external_id);
+            }
+            eprintln!(
+                "{} upserted, {} removed, cursor {}",
+                changes.upserted.len(),
+                changes.removed.len(),
+                changes.cursor
+            );
         }
     }
     Ok(())
+}
+
+fn print_task(t: &Task) {
+    let status = t
+        .status
+        .as_ref()
+        .map(|s| format!("{s:?}"))
+        .unwrap_or_else(|| "-".into());
+    let prio = t
+        .priority
+        .map(|p| format!("{p:?}"))
+        .unwrap_or_else(|| "-".into());
+    let due = t.due.map(|d| d.to_string()).unwrap_or_else(|| "-".into());
+    println!(
+        "{due}  {status:<10} {prio:<6} {}  [{}]",
+        t.title,
+        t.project.as_deref().unwrap_or("-")
+    );
 }
