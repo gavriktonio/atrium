@@ -13,6 +13,7 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use clap::Subcommand;
+use lifehub_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use lifehub_core::config::{Config, NotionAccount};
 use lifehub_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
 use lifehub_core::model::{Priority, SourceRef, Task, TaskDraft, TaskStatus};
@@ -201,6 +202,9 @@ pub enum Write {
         status: Option<TaskStatus>,
         priority: Option<Priority>,
         due: Option<NaiveDate>,
+        /// Removes the due date (`due` is then None).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_due: bool,
     },
 }
 
@@ -275,6 +279,8 @@ pub struct Hub {
     /// Where sent tasks are copied so reads see them before the next sync
     /// (the service sets it; the CLI has none).
     tasks: Option<crate::tasks::Cache>,
+    /// Where finished writes are announced (the service sets it).
+    events: Option<crate::events::Bus>,
 }
 
 impl Hub {
@@ -297,6 +303,7 @@ impl Hub {
             outbox: Outbox::new(db),
             flushing: tokio::sync::Mutex::new(()),
             tasks: None,
+            events: None,
         })
     }
 
@@ -317,6 +324,7 @@ impl Hub {
             outbox: Outbox::new(db),
             flushing: tokio::sync::Mutex::new(()),
             tasks: None,
+            events: None,
         })
     }
 
@@ -324,6 +332,48 @@ impl Hub {
     pub fn with_task_cache(mut self, cache: crate::tasks::Cache) -> Self {
         self.tasks = Some(cache);
         self
+    }
+
+    /// Announces every finished write on `events`.
+    pub fn with_events(mut self, events: crate::events::Bus) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    /// The configured Notion accounts.
+    pub fn accounts(&self) -> &[NotionAccount] {
+        &self.config.notion
+    }
+
+    /// Whether `id` is a configured account with `writable: true`.
+    pub fn is_writable(&self, id: &str) -> bool {
+        self.require_writable(id).is_ok()
+    }
+
+    fn emit(&self, event: HubEvent) {
+        if let Some(events) = &self.events {
+            events.emit(event);
+        }
+    }
+
+    fn finished(&self, outbox_id: i64, account: &str, task: Option<&SourceRef>) {
+        if let Some(t) = task {
+            self.emit(HubEvent::TaskChanged {
+                account: account.to_owned(),
+                database: database_ref(&t.container),
+                task: Some(task_ref(t)),
+            });
+        }
+        self.emit(HubEvent::WriteFinished {
+            outbox_id,
+            account: account.to_owned(),
+            status: if task.is_some() {
+                WriteStatus::Sent
+            } else {
+                WriteStatus::Failed
+            },
+            task: task.map(task_ref),
+        });
     }
 
     pub fn connector(&self) -> &NotionConnector {
@@ -414,6 +464,7 @@ impl Hub {
                     status: status.as_deref().map(parse).transpose()?,
                     priority: priority.as_deref().map(parse).transpose()?,
                     due,
+                    clear_due: false,
                 };
                 self.queue_and_send(&account, "task.update", write, key)
                     .await
@@ -612,6 +663,22 @@ impl Hub {
 
     async fn send(&self, account: &str, connector: &str, entry: Entry) -> anyhow::Result<Sent> {
         let claim = entry.claim();
+        let sent = self.send_entry(account, connector, entry).await;
+        match &sent {
+            Ok(Sent::Done(task)) => self.finished(claim.id(), account, Some(&task.source)),
+            Ok(Sent::WillRetry(_)) => {}
+            Ok(Sent::GaveUp(_)) | Err(_) => self.finished(claim.id(), account, None),
+        }
+        sent
+    }
+
+    async fn send_entry(
+        &self,
+        account: &str,
+        connector: &str,
+        entry: Entry,
+    ) -> anyhow::Result<Sent> {
+        let claim = entry.claim();
         if let Err(e) = self.require_writable(account) {
             self.outbox.fail(claim, &e.to_string(), Retry::Never)?;
             return Err(e);
@@ -649,12 +716,17 @@ impl Hub {
                     status,
                     priority,
                     due,
+                    clear_due,
                 } => {
                     let patch = TaskPatch {
                         title: title.clone(),
                         status: status.clone(),
                         priority: *priority,
-                        due: due.map(Some),
+                        due: if *clear_due {
+                            Some(None)
+                        } else {
+                            due.map(Some)
+                        },
                     };
                     self.connector.update_task(task, &patch).await
                 }

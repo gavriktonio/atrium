@@ -1,0 +1,980 @@
+//! The task, project, suggestion, search and event routes and the MCP tools,
+//! end to end through the router, against a mocked Notion with a writable
+//! `personal` account and a read-only `work` account. Invented data only.
+
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use chrono::{NaiveDate, Utc};
+use chrono_tz::Tz;
+use http_body_util::BodyExt;
+use lifehub_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
+use lifehub_core::config::Config;
+use lifehub_core::model::{ContainerRef, Identity, Person, Project, SourceRef, Task, TaskStatus};
+use lifehub_notion::client::ClientOptions;
+use lifehub_notion::content::{RenderLimits, Rendered};
+use lifehub_notion::{NotionClient, NotionConnector, NotionOptions};
+use lifehub_store::Db;
+use lifehub_store::outbox::Status;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::api::{Api, routes};
+use crate::knowledge::{Knowledge, PageInfo, PageSource};
+use crate::registry::{Registry, Target};
+use crate::tokens::Scope;
+
+const TOKEN: &str = "test-token-0123456789";
+/// The personal task database (the fixture data source).
+const DS: &str = "d5000000-0000-4000-8000-000000000001";
+/// The work task database (read-only account).
+const WORK_DS: &str = "d5000000-0000-4000-8000-0000000000f0";
+const NEW_PAGE: &str = "c0000000-0000-4000-8000-0000000000a1";
+const OLD_PAGE: &str = "c0000000-0000-4000-8000-0000000000b1";
+const HOME_PAGE: &str = "a0000000-0000-4000-8000-00000000000a";
+const HARBOR_PAGE: &str = "a0000000-0000-4000-8000-0000000000ff";
+
+fn fixture_page(id: &str) -> Value {
+    let mut p: Value = serde_json::from_str(include_str!(
+        "../../../../connectors/notion/tests/fixtures/page_task.json"
+    ))
+    .unwrap();
+    p["id"] = id.into();
+    p["url"] = format!("https://www.notion.so/{}", id.replace('-', "")).into();
+    p["last_edited_time"] = "2026-11-08T10:00:00.000Z".into();
+    p
+}
+
+fn container(account: &str, id: &str) -> ContainerRef {
+    ContainerRef {
+        connector: "notion".into(),
+        account: account.into(),
+        container_id: id.into(),
+    }
+}
+
+fn task(c: &ContainerRef, id: &str, title: &str, due: Option<NaiveDate>) -> Task {
+    Task {
+        source: SourceRef {
+            container: c.clone(),
+            external_id: id.into(),
+        },
+        title: title.into(),
+        status: Some(TaskStatus::Todo),
+        priority: None,
+        due,
+        project: None,
+        assignees: vec!["anton".into()],
+        url: None,
+        updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
+        extra: Default::default(),
+    }
+}
+
+fn project(id: &str, account: &str, page: &str, targets: Vec<ContainerRef>) -> Project {
+    Project {
+        id: id.into(),
+        name: id.to_uppercase(),
+        aliases: vec![],
+        keywords: vec![],
+        page: Some(SourceRef {
+            container: container(account, "workspace"),
+            external_id: page.into(),
+        }),
+        task_containers: targets,
+        calendar_containers: vec![],
+        people: vec!["anton".into()],
+    }
+}
+
+fn person(id: &str, accounts: &[&str]) -> Person {
+    Person {
+        id: id.into(),
+        name: id.to_uppercase(),
+        aliases: vec![],
+        emails: vec![],
+        identities: accounts
+            .iter()
+            .map(|a| Identity {
+                connector: "notion".into(),
+                account: (*a).into(),
+                external_id: format!("b0000000-0000-4000-8000-{id:0>12}"),
+            })
+            .collect(),
+    }
+}
+
+/// Invented project pages for the knowledge base.
+struct Pages;
+
+#[async_trait]
+impl PageSource for Pages {
+    fn has_account(&self, _: &str) -> bool {
+        true
+    }
+
+    async fn page(&self, _: &str, page_id: &str) -> anyhow::Result<PageInfo> {
+        let title = if page_id == HOME_PAGE {
+            "Home"
+        } else {
+            "Harbor"
+        };
+        Ok(PageInfo {
+            title: title.into(),
+            url: Some(format!(
+                "https://www.notion.so/{}",
+                page_id.replace('-', "")
+            )),
+            last_edited: "2026-11-01T10:00:00Z".parse().unwrap(),
+            trashed: false,
+        })
+    }
+
+    async fn render(&self, _: &str, page_id: &str, _: RenderLimits) -> anyhow::Result<Rendered> {
+        let markdown = if page_id == HOME_PAGE {
+            "# Home\n\nThe roof launch plan: fix the gutter before winter."
+        } else {
+            "# Harbor\n\nThe berth pricing launch is planned for March."
+        };
+        Ok(Rendered {
+            markdown: markdown.into(),
+            blocks: 1,
+            truncated: false,
+        })
+    }
+}
+
+struct Setup {
+    server: MockServer,
+    db: Db,
+    api: Arc<Api>,
+    personal: ContainerRef,
+    work: ContainerRef,
+    today: NaiveDate,
+}
+
+impl Setup {
+    fn app(&self) -> Router {
+        routes(self.api.clone())
+    }
+
+    fn token(&self, name: &str, scopes: &[&str]) -> String {
+        let scopes: Vec<Scope> = scopes.iter().map(|s| s.parse().unwrap()).collect();
+        self.api.tokens.create(name, &scopes, None).unwrap().token
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        uri: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let req = match body {
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        }
+        .unwrap();
+        let res = self.app().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// One MCP JSON-RPC request over Streamable HTTP; returns the `result`
+    /// (or the whole message for a protocol error).
+    async fn mcp(&self, token: &str, id: u64, method: &str, params: Value) -> (StatusCode, Value) {
+        let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let req = Request::post("/mcp")
+            .header(header::HOST, "hermes-live:7410")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = self.app().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let msg: Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        match msg.get("result") {
+            Some(r) => (status, r.clone()),
+            None => (status, msg),
+        }
+    }
+
+    fn audited_actor(&self) -> Value {
+        let audit = self.db.recent_audit(1).unwrap();
+        audit[0].detail.as_ref().unwrap()["actor"].clone()
+    }
+
+    async fn requests(&self, verb: &str, p: &str) -> usize {
+        let reqs = self.server.received_requests().await.unwrap();
+        reqs.iter()
+            .filter(|r| r.method.as_str() == verb && r.url.path() == p)
+            .count()
+    }
+
+    fn work_ref(&self) -> String {
+        task_ref(&SourceRef {
+            container: self.work.clone(),
+            external_id: "c0000000-0000-4000-8000-0000000000c1".into(),
+        })
+    }
+
+    fn old_ref(&self) -> String {
+        task_ref(&SourceRef {
+            container: self.personal.clone(),
+            external_id: OLD_PAGE.into(),
+        })
+    }
+}
+
+async fn setup() -> Setup {
+    let server = MockServer::start().await;
+    let ds: Value = serde_json::from_str(include_str!(
+        "../../../../connectors/notion/tests/fixtures/data_source_tasks.json"
+    ))
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/data_sources/{DS}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(ds))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/data_sources/{DS}/query")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "results": [], "next_cursor": null, "has_more": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/pages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_page(NEW_PAGE)))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/pages/{NEW_PAGE}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_page(NEW_PAGE)))
+        .mount(&server)
+        .await;
+    let mut undated = fixture_page(OLD_PAGE);
+    undated["properties"]["Deadline"]["date"] = Value::Null;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/pages/{OLD_PAGE}")))
+        .and(body_partial_json(
+            json!({ "properties": { "Deadline": { "date": null } } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(undated))
+        .mount(&server)
+        .await;
+
+    let client = || {
+        NotionClient::with_options(
+            "t",
+            ClientOptions {
+                base_url: server.uri(),
+                min_interval: Duration::ZERO,
+                ..ClientOptions::default()
+            },
+        )
+    };
+    let mut connector = NotionConnector::new(NotionOptions::default());
+    connector.add_account("personal", client(), vec![]);
+    connector.add_account_with("work", client(), vec![], false);
+    let yaml = include_str!("../../../../connectors/notion/tests/fixtures/mapping_tasks.yaml");
+    let mapping = |y: String| lifehub_core::mapping::Mapping::from_yaml(&y).unwrap();
+    connector
+        .add_mapping(mapping(yaml.replace("notion:work/", "notion:personal/")))
+        .unwrap();
+    connector
+        .add_mapping(mapping(yaml.replace(DS, WORK_DS)))
+        .unwrap();
+    let personal = connector.container("personal", DS);
+    let work = connector.container("work", WORK_DS);
+    let config = Config::from_yaml(
+        "hub: { bind: '127.0.0.1:7410', data_dir: /nonexistent }\n\
+         notion: [{ id: personal, token_env: PATH, writable: true },\n\
+                  { id: work, token_env: PATH, writable: false }]",
+    )
+    .unwrap();
+    let db = Db::open_in_memory().unwrap();
+    crate::migrate(&db).unwrap();
+    let tasks = crate::tasks::Cache::new(db.clone());
+    let events = crate::events::Bus::default();
+    let hub = Arc::new(
+        crate::notion::Hub::with_connector(config.clone(), connector, db.clone())
+            .unwrap()
+            .with_task_cache(tasks.clone())
+            .with_events(events.clone()),
+    );
+
+    let projects = vec![
+        project("home", "personal", HOME_PAGE, vec![personal.clone()]),
+        project("harbor", "work", HARBOR_PAGE, vec![]),
+    ];
+    let reg = Registry {
+        projects: projects.clone(),
+        people: vec![
+            person("anton", &["personal", "work"]),
+            person("sam", &["work"]),
+        ],
+        targets: vec![Target {
+            container: personal.clone(),
+            name: "Tasks".into(),
+            project: Some("HOME".into()),
+            people: vec!["anton".into()],
+            project_id: Some("home".into()),
+        }],
+        read_only: vec![Target {
+            container: work.clone(),
+            name: "Sprint board".into(),
+            project: Some("HARBOR".into()),
+            people: vec![],
+            project_id: Some("harbor".into()),
+        }],
+        refreshed_at: Some(Utc::now()),
+    };
+    hub.connector().set_directory(reg.directory());
+
+    let knowledge = Knowledge::open(db.clone(), &config).unwrap();
+    knowledge.ingest(&projects, &Pages).await.unwrap();
+
+    // Both databases have an assignee field; tasks are cached directly.
+    let today = Utc::now().date_naive();
+    for c in [&personal, &work] {
+        tasks.finish_incremental(c, true, Utc::now()).unwrap();
+    }
+    tasks
+        .upsert(&task(&personal, "p1", "Pay the rent", Some(today)))
+        .unwrap();
+    tasks
+        .upsert(&task(&personal, OLD_PAGE, "Fix the gutter", Some(today)))
+        .unwrap();
+    tasks
+        .upsert(&task(&personal, "p3", "Water the plants", None))
+        .unwrap();
+    tasks
+        .upsert(&task(
+            &work,
+            "c0000000-0000-4000-8000-0000000000c1",
+            "Review the berth contract",
+            Some(today),
+        ))
+        .unwrap();
+
+    let api = Arc::new(Api {
+        hub,
+        suggestions: crate::suggestions::Store::new(db.clone()),
+        registry: Arc::new(RwLock::new(reg)),
+        ai: None,
+        knowledge: Some(Arc::new(knowledge)),
+        token: Some(TOKEN.into()),
+        tokens: crate::tokens::Store::new(db.clone()),
+        me: Some("anton".into()),
+        timezone: Tz::UTC,
+        guess_timeout: Duration::from_secs(5),
+        send_timeout: Duration::from_secs(10),
+        tasks,
+        events,
+    });
+    Setup {
+        server,
+        db,
+        api,
+        personal,
+        work,
+        today,
+    }
+}
+
+fn titles(tasks: &Value) -> Vec<String> {
+    let mut t: Vec<String> = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap().to_owned())
+        .collect();
+    t.sort();
+    t
+}
+
+/// The next `n` SSE messages (event name, data) from a stream, skipping
+/// comments.
+async fn sse_events(body: Body, n: usize) -> Vec<(String, Value)> {
+    let mut body = body;
+    let mut buf = String::new();
+    let mut out = Vec::new();
+    while out.len() < n {
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("an event within 5 s")
+            .unwrap()
+            .unwrap();
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        buf.push_str(std::str::from_utf8(&data).unwrap());
+        while let Some(end) = buf.find("\n\n") {
+            let msg: String = buf.drain(..end + 2).collect();
+            let field = |name: &str| {
+                msg.lines()
+                    .find_map(|l| l.strip_prefix(&format!("{name}: ")))
+                    .map(str::to_owned)
+            };
+            if let (Some(event), Some(data)) = (field("event"), field("data")) {
+                out.push((event, serde_json::from_str(&data).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+async fn open_events(s: &Setup, token: &str) -> axum::response::Response {
+    let req = Request::get("/v1/events")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    s.app().oneshot(req).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_personal_only_token_sees_no_work_tasks_anywhere() {
+    let s = setup().await;
+    let t = s.token("personal", &["tasks:read:personal", "search", "events"]);
+
+    let (status, body) = s.call("GET", "/v1/today", &t, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["date"], s.today.to_string());
+    assert_eq!(body["me"], "anton");
+    assert_eq!(titles(&body["tasks"]), ["Fix the gutter", "Pay the rent"]);
+    // The `*` token sees the work task too.
+    let (_, all) = s.call("GET", "/v1/today", TOKEN, None).await;
+    assert_eq!(all["tasks"].as_array().unwrap().len(), 3);
+
+    let (_, body) = s.call("GET", "/v1/tasks", &t, None).await;
+    assert_eq!(
+        titles(&body["tasks"]),
+        ["Fix the gutter", "Pay the rent", "Water the plants"]
+    );
+    let (_, body) = s
+        .call("GET", "/v1/tasks?assignee=me&text=RENT", &t, None)
+        .await;
+    assert_eq!(titles(&body["tasks"]), ["Pay the rent"]);
+    let (_, body) = s.call("GET", "/v1/tasks?limit=1", &t, None).await;
+    assert_eq!(body["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(body["truncated"], true);
+    let (status, body) = s.call("GET", "/v1/tasks?account=work", &t, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, _) = s
+        .call("GET", "/v1/tasks?due_on_or_before=friday", &t, None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = s
+        .call("GET", &format!("/v1/tasks/{}", s.work_ref()), &t, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = s
+        .call("GET", &format!("/v1/tasks/{}", s.old_ref()), &t, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ref"], s.old_ref());
+    assert_eq!(body["writable"], true);
+    let (status, _) = s.call("GET", "/v1/tasks/not-a-ref", &t, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (_, body) = s.call("GET", "/v1/projects", &t, None).await;
+    let ids: Vec<&str> = body["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["home"]);
+    assert_eq!(body["databases"].as_array().unwrap().len(), 1);
+    assert_eq!(body["databases"][0]["ref"], database_ref(&s.personal));
+    let people: Vec<&str> = body["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(people, ["anton"], "sam is only in work");
+
+    let (_, body) = s.call("GET", "/v1/sync-status", &t, None).await;
+    assert_eq!(body.as_array().unwrap().len(), 1);
+    assert_eq!(body[0]["container"]["account"], "personal");
+
+    let (status, body) = s.call("GET", "/v1/search?q=launch", &t, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hits: Vec<&str> = body["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(hits, ["Home"]);
+    let (_, body) = s.call("GET", "/v1/search?q=launch", TOKEN, None).await;
+    assert_eq!(body["hits"].as_array().unwrap().len(), 2);
+
+    // Events: the work one is filtered out.
+    let res = open_events(&s, &t).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    for account in ["work", "personal"] {
+        s.api.events.emit(HubEvent::TaskChanged {
+            account: account.into(),
+            database: format!("notion:{account}:x"),
+            task: None,
+        });
+    }
+    let got = sse_events(res.into_body(), 1).await;
+    assert_eq!(got[0].0, "task.changed");
+    assert_eq!(got[0].1["account"], "personal");
+}
+
+#[tokio::test]
+async fn reads_need_a_tasks_read_scope() {
+    let s = setup().await;
+    let t = s.token("writer", &["tasks:write:personal", "suggestions:write"]);
+    for uri in [
+        "/v1/today",
+        "/v1/tasks",
+        "/v1/projects",
+        "/v1/sync-status",
+        "/v1/events",
+        "/v1/search?q=launch",
+    ] {
+        let (status, body) = s.call("GET", uri, &t, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+    }
+    let (_, body) = s.call("GET", "/v1/today", &t, None).await;
+    assert_eq!(body["error"], "token \"writer\" lacks the scope tasks:read");
+    // A scope for an account that is not configured reads nothing, never
+    // everything.
+    let ghost = s.token("ghost", &["tasks:read:ghost"]);
+    let (status, body) = s.call("GET", "/v1/today", &ghost, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["tasks"].as_array().unwrap().is_empty());
+    let (_, body) = s.call("GET", "/v1/tasks", &ghost, None).await;
+    assert!(body["tasks"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn create_task_writes_through_the_outbox_as_the_principal() {
+    let s = setup().await;
+    let t = s.token("claude-mac", &["tasks:write:personal"]);
+    let mut events = s.api.events.subscribe();
+    let req = json!({
+        "title": "  Clean the gutter  ",
+        "project": "home",
+        "due": "2026-11-20",
+        "assignees": ["anton"],
+        "source_link": "https://example.com/issue/1",
+        "idempotency_key": "k1",
+    });
+    let (status, body) = s.call("POST", "/v1/tasks", &t, Some(req.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "sent");
+    let task_ref = body["task"]["ref"].as_str().unwrap().to_owned();
+    assert_eq!(
+        task_ref,
+        format!("{}:{NEW_PAGE}", database_ref(&s.personal))
+    );
+    assert_eq!(s.audited_actor(), "claude-mac");
+    assert_eq!(
+        s.api.hub.outbox().counts().unwrap(),
+        vec![(Status::Done, 1)]
+    );
+    let entry = s
+        .api
+        .hub
+        .outbox()
+        .get(body["outbox_id"].as_i64().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.idempotency_key, "agent:claude-mac:k1");
+    assert_eq!(entry.payload["draft"]["title"], "Clean the gutter");
+
+    // The same key again: the same write, nothing new created.
+    let (status, again) = s.call("POST", "/v1/tasks", &t, Some(req)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["outbox_id"], body["outbox_id"]);
+    assert_eq!(again["status"], "sent");
+    assert_eq!(again["task"]["ref"], task_ref.as_str());
+    assert_eq!(s.requests("POST", "/v1/pages").await, 1);
+
+    let mut seen = Vec::new();
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(100), events.next()).await {
+        seen.push(e);
+    }
+    assert!(seen.contains(&HubEvent::WriteFinished {
+        outbox_id: body["outbox_id"].as_i64().unwrap(),
+        account: "personal".into(),
+        status: WriteStatus::Sent,
+        task: Some(task_ref.clone()),
+    }));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, HubEvent::TaskChanged { task: Some(r), .. } if *r == task_ref))
+    );
+}
+
+#[tokio::test]
+async fn create_task_is_refused_for_read_only_accounts_and_without_scope() {
+    let s = setup().await;
+    let work_db = database_ref(&s.work);
+    let writer = s.token("work-writer", &["tasks:write:work"]);
+    for (token, body) in [
+        (
+            writer.as_str(),
+            json!({ "title": "x", "database": work_db }),
+        ),
+        (TOKEN, json!({ "title": "x", "database": work_db })),
+        (TOKEN, json!({ "title": "x", "project": "harbor" })),
+    ] {
+        let (status, res) = s.call("POST", "/v1/tasks", token, Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{res}");
+        assert!(
+            res["error"].as_str().unwrap().contains("read-only"),
+            "{res}"
+        );
+    }
+    let reader = s.token("reader", &["tasks:read"]);
+    let (status, res) = s
+        .call(
+            "POST",
+            "/v1/tasks",
+            &reader,
+            Some(json!({ "title": "x", "project": "home" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        res["error"],
+        "token \"reader\" lacks the scope tasks:write:personal"
+    );
+    for bad in [
+        json!({ "title": "x" }),
+        json!({ "title": "  ", "project": "home" }),
+        json!({ "title": "x", "database": "nope" }),
+        json!({ "title": "x", "project": "home", "assignees": ["sam"] }),
+        json!({ "title": "x", "project": "home", "due": "next friday" }),
+    ] {
+        let (status, res) = s.call("POST", "/v1/tasks", TOKEN, Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    }
+    assert!(s.api.hub.outbox().counts().unwrap().is_empty());
+    assert_eq!(s.requests("POST", "/v1/pages").await, 0);
+}
+
+#[tokio::test]
+async fn update_task_can_clear_the_due_date() {
+    let s = setup().await;
+    let t = s.token("hermes", &["tasks:write:personal"]);
+    let uri = format!("/v1/tasks/{}", s.old_ref());
+    let (status, body) = s
+        .call("PATCH", &uri, &t, Some(json!({ "clear_due": true })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "sent", "{body}");
+    assert_eq!(body["task"]["ref"], s.old_ref());
+    assert!(body["task"].get("due").is_none(), "{body}");
+    assert_eq!(s.audited_actor(), "hermes");
+    let cached = s
+        .api
+        .tasks
+        .get(&lifehub_core::api::parse_task_ref(&s.old_ref()).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.due, None);
+    assert_eq!(
+        s.requests("PATCH", &format!("/v1/pages/{OLD_PAGE}")).await,
+        1
+    );
+
+    for (body, want) in [
+        (json!({}), StatusCode::BAD_REQUEST),
+        (
+            json!({ "due": "2026-12-01", "clear_due": true }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (json!({ "title": " " }), StatusCode::BAD_REQUEST),
+    ] {
+        let (status, res) = s.call("PATCH", &uri, &t, Some(body)).await;
+        assert_eq!(status, want, "{res}");
+    }
+    let missing = format!(
+        "/v1/tasks/{}:c0000000-0000-4000-8000-00000000dead",
+        database_ref(&s.personal)
+    );
+    let (status, _) = s
+        .call("PATCH", &missing, &t, Some(json!({ "title": "x" })))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = s
+        .call(
+            "PATCH",
+            &format!("/v1/tasks/{}", s.work_ref()),
+            TOKEN,
+            Some(json!({ "status": "done" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = s
+        .call(
+            "PATCH",
+            &format!("/v1/tasks/{}", s.work_ref()),
+            &t,
+            Some(json!({ "status": "done" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn agent_suggestions_wait_for_review_and_are_idempotent() {
+    let s = setup().await;
+    let rules = s.token(
+        "rules",
+        &["suggestions:write", "events", "tasks:read:personal"],
+    );
+    let res = open_events(&s, &rules).await;
+    s.api.events.emit(HubEvent::SuggestionCreated {
+        id: uuid::Uuid::new_v4(),
+        account: Some("work".into()),
+    });
+    let req = json!({
+        "title": "Follow up on the gutter quote",
+        "project": "home",
+        "body": "Noticed in the email thread.",
+        "idempotency_key": "quote-1",
+    });
+    let (status, first) = s
+        .call("POST", "/v1/suggestions", &rules, Some(req.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["status"], "pending");
+    assert_eq!(first["origin"]["kind"], "agent");
+    assert_eq!(first["origin"]["client"], "rules");
+    assert_eq!(
+        first["action"]["target"]["container_id"],
+        s.personal.container_id.as_str()
+    );
+    let (_, second) = s.call("POST", "/v1/suggestions", &rules, Some(req)).await;
+    assert_eq!(second["id"], first["id"]);
+
+    let (_, list) = s.call("GET", "/v1/suggestions", TOKEN, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["id"], first["id"]);
+
+    // Only the personal suggestion's event arrives, once.
+    let got = sse_events(res.into_body(), 1).await;
+    assert_eq!(got[0].0, "suggestion.created");
+    assert_eq!(got[0].1["id"], first["id"]);
+
+    let (status, _) = s
+        .call(
+            "POST",
+            "/v1/suggestions",
+            &s.token("reader", &["tasks:read"]),
+            Some(json!({ "title": "x" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = s
+        .call(
+            "POST",
+            "/v1/suggestions",
+            &rules,
+            Some(json!({ "title": "x", "database": database_ref(&s.work) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // A project without a writable database leaves the target open.
+    let (status, body) = s
+        .call(
+            "POST",
+            "/v1/suggestions",
+            &rules,
+            Some(json!({ "title": "Check the berth invoice", "project": "harbor" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["action"]["target"].is_null());
+}
+
+#[tokio::test]
+async fn mcp_tools_run_as_the_calling_token() {
+    let s = setup().await;
+    let agent = s.token(
+        "claude-mac",
+        &[
+            "tasks:read:personal",
+            "tasks:write:personal",
+            "suggestions:write",
+            "search",
+        ],
+    );
+
+    let (status, init) = s
+        .mcp(
+            &agent,
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0" }
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{init}");
+    assert_eq!(init["serverInfo"]["name"], "lifehub");
+    assert!(init["instructions"].as_str().unwrap().contains("read-only"));
+
+    let (_, list) = s.mcp(&agent, 2, "tools/list", json!({})).await;
+    let names: Vec<&str> = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "today",
+            "list_tasks",
+            "get_task",
+            "list_projects",
+            "create_task",
+            "update_task",
+            "create_suggestion",
+            "search_context"
+        ]
+    );
+    let create = &list["tools"][4];
+    assert!(create["inputSchema"]["properties"]["due"].is_object());
+    assert_eq!(create["inputSchema"]["required"], json!(["title"]));
+
+    let text = |r: &Value| -> Value {
+        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let (_, today) = s
+        .mcp(
+            &agent,
+            3,
+            "tools/call",
+            json!({ "name": "today", "arguments": {} }),
+        )
+        .await;
+    assert_eq!(today["isError"], false, "{today}");
+    let today = text(&today);
+    assert_eq!(titles(&today["tasks"]), ["Fix the gutter", "Pay the rent"]);
+    assert_eq!(today["date"], s.today.to_string());
+
+    let (_, created) = s
+        .mcp(
+            &agent,
+            4,
+            "tools/call",
+            json!({ "name": "create_task", "arguments": {
+                "title": "Order gutter guards", "project": "home", "due": "2026-11-20"
+            }}),
+        )
+        .await;
+    assert_eq!(created["isError"], false, "{created}");
+    let created = text(&created);
+    assert_eq!(created["status"], "sent");
+    assert!(
+        created["task"]["ref"]
+            .as_str()
+            .unwrap()
+            .starts_with("notion:personal:")
+    );
+    assert_eq!(s.audited_actor(), "claude-mac");
+
+    // Refusals are tool errors with a message, not protocol errors.
+    let (status, refused) = s
+        .mcp(
+            &agent,
+            5,
+            "tools/call",
+            json!({ "name": "create_task", "arguments": {
+                "title": "x", "database": database_ref(&s.work)
+            }}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        refused["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("lacks the scope tasks:write:work")
+    );
+    let reader = s.token("reader", &["tasks:read:personal"]);
+    let (_, refused) = s
+        .mcp(
+            &reader,
+            6,
+            "tools/call",
+            json!({ "name": "search_context", "arguments": { "query": "launch" } }),
+        )
+        .await;
+    assert_eq!(refused["isError"], true);
+    assert_eq!(
+        refused["content"][0]["text"],
+        "token \"reader\" lacks the scope search"
+    );
+    let (_, bad) = s
+        .mcp(
+            &agent,
+            7,
+            "tools/call",
+            json!({ "name": "list_tasks", "arguments": { "due_before": "2026-11-20" } }),
+        )
+        .await;
+    assert_eq!(bad["isError"], true);
+    assert!(
+        bad["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("due_before")
+    );
+
+    // The work task stays invisible through MCP as well.
+    let (_, got) = s
+        .mcp(
+            &agent,
+            8,
+            "tools/call",
+            json!({ "name": "get_task", "arguments": { "ref": s.work_ref() } }),
+        )
+        .await;
+    assert_eq!(got["isError"], true);
+
+    // Without a token: 401 before MCP sees the request.
+    let req = Request::post("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let res = s.app().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}

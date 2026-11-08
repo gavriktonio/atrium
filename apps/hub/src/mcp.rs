@@ -1,0 +1,457 @@
+//! The MCP server at `/mcp` (Streamable HTTP, stateless, JSON responses),
+//! built on the official Rust SDK `rmcp`. Its tools are thin wrappers over
+//! [`crate::service`], like the REST routes.
+//!
+//! `/mcp` sits behind the same bearer-token middleware as `/v1`
+//! ([`crate::api::auth`]), which puts the request's [`Principal`] in the
+//! HTTP request extensions. rmcp hands each handler the request's
+//! [`Parts`] in [`RequestContext::extensions`], so every tool call runs as
+//! the token that sent it. Stateless mode builds a fresh server per request
+//! and keeps no sessions, so nothing is shared between tokens.
+//!
+//! Refusals (a missing scope, a read-only account, bad input) come back as
+//! tool errors with a message for the model, not as protocol errors.
+
+use std::sync::Arc;
+
+use axum::http::request::Parts;
+use chrono::NaiveDate;
+use lifehub_core::api::{
+    CreateSuggestionRequest, CreateTaskRequest, TaskListQuery, UpdateTaskRequest,
+};
+use lifehub_core::model::{PersonId, Priority, ProjectId, TaskStatus};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ErrorData, RoleServer, ServerHandler};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::api::Api;
+use crate::service;
+use crate::tokens::Principal;
+
+/// Largest accepted MCP request body.
+const MAX_BODY: usize = 256 * 1024;
+
+const INSTRUCTIONS: &str = "lifehub is the user's personal hub: their tasks and projects live \
+in Notion, and lifehub caches them, writes to Notion through an audited outbox, and searches \
+project pages. Call `today` for the user's tasks due today or overdue; it also gives today's \
+date and the user's time zone, so resolve relative dates (\"Friday\") against it. Dates are \
+YYYY-MM-DD. Use `create_task` only for tasks the user asked for, and `create_suggestion` for \
+ones they did not. Some accounts are read-only in the hub's config: writes to them are \
+refused, and `list_projects` shows which task databases are writable. Task refs from \
+`today` and `list_tasks` can be passed to `get_task` and `update_task` unchanged.";
+
+/// The `/mcp` endpoint.
+pub fn service(api: Arc<Api>) -> StreamableHttpService<Server, NeverSessionManager> {
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_sse_keep_alive(None)
+        .with_max_request_body_bytes(MAX_BODY)
+        // The hub only listens on the tailnet and every request needs a
+        // bearer token, which a DNS-rebinding page cannot send; the Host is
+        // `hermes-live:7410` or the tailnet IP, not loopback.
+        .disable_allowed_hosts();
+    StreamableHttpService::new(
+        move || Ok(Server { api: api.clone() }),
+        Arc::new(NeverSessionManager::default()),
+        config,
+    )
+}
+
+#[derive(Clone)]
+pub struct Server {
+    api: Arc<Api>,
+}
+
+// ---- Tool arguments: what the model sees as each tool's input schema ----
+
+// Schema only; the argument is parsed as `TaskStatus`.
+/// Task status.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code, reason = "only its schema is used")]
+enum Status {
+    Todo,
+    InProgress,
+    Blocked,
+    Done,
+    Cancelled,
+}
+
+// Schema only; the argument is parsed as `Priority`.
+/// Task priority.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code, reason = "only its schema is used")]
+enum Prio {
+    Urgent,
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListTasksArgs {
+    /// Only this account, e.g. `personal`.
+    account: Option<String>,
+    /// A project id from list_projects.
+    project: Option<ProjectId>,
+    /// A person id from list_projects, or "me".
+    assignee: Option<String>,
+    /// Due on or before this date (YYYY-MM-DD).
+    due_on_or_before: Option<NaiveDate>,
+    /// Due on or after this date (YYYY-MM-DD).
+    due_on_or_after: Option<NaiveDate>,
+    /// Include done and cancelled tasks (default false).
+    #[serde(default)]
+    include_done: bool,
+    /// Case-insensitive part of the title.
+    text: Option<String>,
+    /// How many tasks to return (default 50, at most 200).
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetTaskArgs {
+    /// The task's ref, from today or list_tasks.
+    #[serde(rename = "ref")]
+    task_ref: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateTaskArgs {
+    /// Short and imperative, e.g. "Profile the shader cache".
+    title: String,
+    /// A database ref from list_projects (writable ones only). Give this or `project`.
+    database: Option<String>,
+    /// A project id from list_projects: the task goes to its default database.
+    project: Option<ProjectId>,
+    #[schemars(with = "Option<Status>")]
+    status: Option<TaskStatus>,
+    #[schemars(with = "Option<Prio>")]
+    priority: Option<Priority>,
+    /// A real deadline (YYYY-MM-DD). Leave out when there is none.
+    due: Option<NaiveDate>,
+    /// Person ids from list_projects that this database accepts.
+    #[serde(default)]
+    assignees: Vec<PersonId>,
+    /// Details, in Markdown.
+    body: Option<String>,
+    /// Where the task came from: a PR, an issue, a document URL.
+    source_link: Option<String>,
+    /// Reuse the same key when retrying, so the task is not created twice.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateTaskArgs {
+    /// The task's ref, from today, list_tasks or get_task.
+    #[serde(rename = "ref")]
+    task_ref: String,
+    title: Option<String>,
+    #[schemars(with = "Option<Status>")]
+    status: Option<TaskStatus>,
+    #[schemars(with = "Option<Prio>")]
+    priority: Option<Priority>,
+    /// New due date (YYYY-MM-DD).
+    due: Option<NaiveDate>,
+    /// Remove the due date.
+    #[serde(default)]
+    clear_due: bool,
+    /// Reuse the same key when retrying.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateSuggestionArgs {
+    /// Short and imperative.
+    title: String,
+    /// A database ref from list_projects, if you know it.
+    database: Option<String>,
+    /// A project id from list_projects, if you know it.
+    project: Option<ProjectId>,
+    #[schemars(with = "Option<Prio>")]
+    priority: Option<Priority>,
+    /// A real deadline (YYYY-MM-DD), if there is one.
+    due: Option<NaiveDate>,
+    #[serde(default)]
+    assignees: Vec<PersonId>,
+    /// Details and why you suggest it, in Markdown.
+    body: Option<String>,
+    /// Where it came from: a PR, an issue, a document URL.
+    source_link: Option<String>,
+    /// The same key never makes a second suggestion.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    /// What to look for, in words.
+    query: String,
+    /// Only this project (an id from list_projects).
+    project: Option<ProjectId>,
+    /// How many sections to return (default 5, at most 20).
+    limit: Option<usize>,
+}
+
+fn tool<T: JsonSchema + 'static>(name: &'static str, description: &'static str) -> Tool {
+    Tool::new(name, description, Arc::new(Default::default())).with_input_schema::<T>()
+}
+
+fn read_only() -> ToolAnnotations {
+    ToolAnnotations::new().read_only(true).open_world(false)
+}
+
+fn writes() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(false)
+        .open_world(true)
+}
+
+fn tools() -> Vec<Tool> {
+    vec![
+        tool::<NoArgs>(
+            "today",
+            "The user's open tasks that are due today or overdue, across every account this \
+             token may read, overdue first. Also returns today's date and the user's time zone: \
+             use them to resolve relative dates such as \"Friday\". Call this for \"what's on \
+             today?\" and before setting a due date relative to today.",
+        )
+        .with_annotations(read_only()),
+        tool::<ListTasksArgs>(
+            "list_tasks",
+            "Find the user's tasks (open ones unless include_done). Filters: account, project \
+             (an id from list_projects), assignee (a person id or \"me\"), due_on_or_before and \
+             due_on_or_after (YYYY-MM-DD, inclusive), text (part of the title). Soonest due \
+             first; `truncated` means more matched than `limit`. Each task's `ref` can be passed \
+             to get_task and update_task unchanged.",
+        )
+        .with_annotations(read_only()),
+        tool::<GetTaskArgs>(
+            "get_task",
+            "One task by its ref (from today or list_tasks).",
+        )
+        .with_annotations(read_only()),
+        tool::<NoArgs>(
+            "list_projects",
+            "The user's projects, their task databases and who can be assigned tasks there. \
+             Each database has a `ref` to pass to create_task as `database`, and `writable`: \
+             some accounts are read-only in the hub's config, so tasks cannot be created or \
+             changed in their databases. Call this before create_task when you don't know which \
+             database a task belongs in.",
+        )
+        .with_annotations(read_only()),
+        tool::<CreateTaskArgs>(
+            "create_task",
+            "Create a task in Notion that the user asked for in this conversation: their \
+             request is the confirmation. For a task they did not ask for, use \
+             create_suggestion instead. Give `database` (a writable ref from list_projects) or \
+             `project` (its default database). Dates are YYYY-MM-DD; set `due` only for a real \
+             deadline. Returns status `sent` with the task and its ref, `queued` (the hub keeps \
+             retrying: tell the user it is queued, not failed), or `failed` with an error. \
+             Writes to read-only accounts are refused. Reuse idempotency_key when retrying.",
+        )
+        .with_annotations(writes()),
+        tool::<UpdateTaskArgs>(
+            "update_task",
+            "Change a task the user asked you to change: title, status, priority or due date \
+             (YYYY-MM-DD), or clear_due to remove the due date. `ref` comes from today, \
+             list_tasks or get_task. Returns `sent`, `queued` or `failed` like create_task. \
+             Tasks in read-only accounts cannot be changed.",
+        )
+        .with_annotations(writes().idempotent(true)),
+        tool::<CreateSuggestionArgs>(
+            "create_suggestion",
+            "Propose a task the user did NOT ask for: a follow-up you noticed, a TODO in the \
+             code, an action item in a document. It waits in the lifehub app until the user \
+             accepts or dismisses it; nothing is written to Notion. Fields as in create_task, \
+             with database and project optional. Reuse idempotency_key to avoid proposing the \
+             same thing twice.",
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .open_world(false),
+        ),
+        tool::<SearchArgs>(
+            "search_context",
+            "Search the user's knowledge base (Notion project pages: goals, decisions, links, \
+             who is involved) for background on a project or topic. Returns the best-matching \
+             sections with their page title, URL and project.",
+        )
+        .with_annotations(read_only()),
+    ]
+}
+
+fn args<T: DeserializeOwned>(req: &CallToolRequestParams) -> Result<T, String> {
+    let value = serde_json::Value::Object(req.arguments.clone().unwrap_or_default());
+    serde_json::from_value(value).map_err(|e| format!("bad arguments for {}: {e}", req.name))
+}
+
+fn json_result<T: serde::Serialize>(r: service::Result<T>) -> CallToolResult {
+    match r {
+        Ok(v) => match serde_json::to_string(&v) {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
+        },
+        Err(e) => {
+            if let service::Error::Internal(e) = &e {
+                tracing::error!(error = %e, "mcp tool error");
+            }
+            CallToolResult::error(vec![ContentBlock::text(e.to_string())])
+        }
+    }
+}
+
+impl Server {
+    async fn call(
+        &self,
+        p: &Principal,
+        req: &CallToolRequestParams,
+    ) -> Result<CallToolResult, String> {
+        let api = &self.api;
+        Ok(match req.name.as_ref() {
+            "today" => {
+                args::<NoArgs>(req)?;
+                json_result(service::today(api, p))
+            }
+            "list_tasks" => {
+                let a: ListTasksArgs = args(req)?;
+                let q = TaskListQuery {
+                    account: a.account,
+                    project: a.project,
+                    assignee: a.assignee,
+                    due_on_or_before: a.due_on_or_before,
+                    due_on_or_after: a.due_on_or_after,
+                    include_done: a.include_done,
+                    text: a.text,
+                    limit: a.limit,
+                };
+                json_result(service::list_tasks(api, p, q))
+            }
+            "get_task" => {
+                let a: GetTaskArgs = args(req)?;
+                json_result(service::get_task(api, p, &a.task_ref))
+            }
+            "list_projects" => {
+                args::<NoArgs>(req)?;
+                json_result(service::list_projects(api, p))
+            }
+            "create_task" => {
+                let a: CreateTaskArgs = args(req)?;
+                let r = CreateTaskRequest {
+                    title: a.title,
+                    database: a.database,
+                    project: a.project,
+                    status: a.status,
+                    priority: a.priority,
+                    due: a.due,
+                    assignees: a.assignees,
+                    body: a.body,
+                    source_link: a.source_link,
+                    idempotency_key: a.idempotency_key,
+                };
+                json_result(service::create_task(api, p, r).await)
+            }
+            "update_task" => {
+                let a: UpdateTaskArgs = args(req)?;
+                let r = UpdateTaskRequest {
+                    title: a.title,
+                    status: a.status,
+                    priority: a.priority,
+                    due: a.due,
+                    clear_due: a.clear_due,
+                    idempotency_key: a.idempotency_key,
+                };
+                json_result(service::update_task(api, p, &a.task_ref, r).await)
+            }
+            "create_suggestion" => {
+                let a: CreateSuggestionArgs = args(req)?;
+                let r = CreateSuggestionRequest {
+                    title: a.title,
+                    database: a.database,
+                    project: a.project,
+                    priority: a.priority,
+                    due: a.due,
+                    assignees: a.assignees,
+                    body: a.body,
+                    source_link: a.source_link,
+                    idempotency_key: a.idempotency_key,
+                };
+                // The model only needs to know it was recorded.
+                json_result(
+                    service::create_suggestion(api, p, r)
+                        .map(|s| serde_json::json!({ "id": s.id, "status": s.status })),
+                )
+            }
+            "search_context" => {
+                let a: SearchArgs = args(req)?;
+                json_result(service::search(api, p, &a.query, a.project, a.limit).await)
+            }
+            other => return Err(format!("unknown tool {other:?}")),
+        })
+    }
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(INSTRUCTIONS);
+        config.server_info = Implementation::new("lifehub", env!("CARGO_PKG_VERSION"));
+        config
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(tools()))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        tools().into_iter().find(|t| t.name == name)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let principal = context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<Principal>());
+        // `auth` runs before every `/mcp` request, so this only fails if
+        // the route is ever mounted without it: refuse rather than guess.
+        let Some(principal) = principal else {
+            return Err(ErrorData::invalid_request("no authenticated caller", None));
+        };
+        let result = match self.call(principal, &request).await {
+            Ok(r) => r,
+            Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
+        };
+        Ok(result.into())
+    }
+}

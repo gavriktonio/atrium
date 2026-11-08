@@ -3,9 +3,12 @@
 mod api;
 mod backup;
 mod checks;
+mod events;
 mod knowledge;
+mod mcp;
 mod notion;
 mod registry;
+mod service;
 mod suggestions;
 mod sync;
 mod tasks;
@@ -174,8 +177,11 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
     }
     let timezone = checks::timezone(config).map_err(anyhow::Error::msg)?;
     let tasks = tasks::Cache::new(db.clone());
+    let events = events::Bus::default();
     let hub = Arc::new(
-        notion::Hub::open(config.clone(), config_path, db.clone())?.with_task_cache(tasks.clone()),
+        notion::Hub::open(config.clone(), config_path, db.clone())?
+            .with_task_cache(tasks.clone())
+            .with_events(events.clone()),
     );
     let saved = Registry::load(db)?.unwrap_or_default();
     hub.connector().set_directory(saved.directory());
@@ -205,8 +211,9 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         guess_timeout: Duration::from_secs(90),
         send_timeout: Duration::from_secs(20),
         tasks: tasks.clone(),
+        events: events.clone(),
     });
-    let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone()));
+    let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone(), events));
 
     let mut jobs = Vec::new();
     if let Some(k) = knowledge {
@@ -315,8 +322,13 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
         version = env!("CARGO_PKG_VERSION"),
         "lifehub hub listening"
     );
+    let events = api.events.clone();
     axum::serve(listener, router(Some(api)))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            // Open event streams would otherwise keep the server waiting.
+            events.close();
+        })
         .await?;
     // A write cut off here keeps its outbox lease and idempotency key, and
     // the next run reconciles it.
