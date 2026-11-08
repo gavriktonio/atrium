@@ -917,6 +917,12 @@ impl TaskMapper {
         Ok(())
     }
 
+    /// Whether the mapping has an assignee field at all. Without one (typical
+    /// for a personal database) every task in the data source is the owner's.
+    pub fn maps_assignee(&self) -> bool {
+        self.assignee.is_some()
+    }
+
     /// The assignee property's name, when it is a people property.
     pub fn assignee_people_property(&self) -> Option<&str> {
         self.assignee
@@ -1523,12 +1529,14 @@ passthrough: ["State"]
         assert!(!m.can_assign("guest", &dir));
         assert!(!m.can_assign("nobody", &dir));
         assert_eq!(m.assignee_people_property(), Some("Owner"));
+        assert!(m.maps_assignee());
 
         let mut unmapped = mapping();
         unmapped.fields.assignee = None;
         let m = TaskMapper::new(container(), &unmapped, fixture_schema()).unwrap();
         assert!(!m.can_assign("alex", &dir));
         assert_eq!(m.assignee_people_property(), None);
+        assert!(!m.maps_assignee());
     }
 
     #[test]

@@ -63,6 +63,9 @@ pub struct Api {
     pub guess_timeout: Duration,
     /// How long accept waits for the write before answering "queued".
     pub send_timeout: Duration,
+    /// Local copy of every mapped task, kept fresh by [`crate::sync`].
+    #[allow(dead_code, reason = "read by the task routes added in M4")]
+    pub tasks: crate::tasks::Cache,
 }
 
 pub fn routes(api: Arc<Api>) -> Router {
@@ -788,6 +791,7 @@ mod tests {
             timezone: Tz::UTC,
             guess_timeout: Duration::from_secs(5),
             send_timeout: Duration::from_secs(10),
+            tasks: crate::tasks::Cache::new(db.clone()),
         });
         Setup {
             server,
@@ -1028,6 +1032,7 @@ mod tests {
             timezone: Tz::UTC,
             guess_timeout: Duration::from_secs(5),
             send_timeout: Duration::from_secs(10),
+            tasks: s.api.tasks.clone(),
         });
         for token in [None, Some(TOKEN), Some("")] {
             let (status, _) =

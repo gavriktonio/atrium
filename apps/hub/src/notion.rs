@@ -272,6 +272,9 @@ pub struct Hub {
     /// One flush at a time, so a caller waiting for its own write sees the
     /// outcome instead of finding the entry claimed by another flush.
     flushing: tokio::sync::Mutex<()>,
+    /// Where sent tasks are copied so reads see them before the next sync
+    /// (the service sets it; the CLI has none).
+    tasks: Option<crate::tasks::Cache>,
 }
 
 impl Hub {
@@ -293,6 +296,7 @@ impl Hub {
             connector,
             outbox: Outbox::new(db),
             flushing: tokio::sync::Mutex::new(()),
+            tasks: None,
         })
     }
 
@@ -312,7 +316,14 @@ impl Hub {
             connector,
             outbox: Outbox::new(db),
             flushing: tokio::sync::Mutex::new(()),
+            tasks: None,
         })
+    }
+
+    /// Copies every task this hub writes into `cache`.
+    pub fn with_task_cache(mut self, cache: crate::tasks::Cache) -> Self {
+        self.tasks = Some(cache);
+        self
     }
 
     pub fn connector(&self) -> &NotionConnector {
@@ -669,6 +680,12 @@ impl Hub {
                         detail: Some(&detail),
                     },
                 )?;
+                if let Some(cache) = &self.tasks
+                    && let Err(e) = cache.upsert(&task)
+                {
+                    // The next sync picks it up anyway.
+                    tracing::warn!(error = %e, "cannot cache the written task");
+                }
                 Ok(Sent::Done(Box::new(task)))
             }
             Err(e) => {

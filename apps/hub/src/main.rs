@@ -6,6 +6,8 @@ mod checks;
 mod notion;
 mod registry;
 mod suggestions;
+mod sync;
+mod tasks;
 mod tokens;
 
 use std::path::{Path, PathBuf};
@@ -68,6 +70,9 @@ enum Command {
     /// Create, list and revoke per-client API tokens.
     #[command(subcommand)]
     Token(tokens::TokenCommand),
+    /// Sync and read the local task cache.
+    #[command(subcommand)]
+    Tasks(tasks::TasksCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -102,6 +107,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(registry::MIGRATIONS)?;
     db.migrate(suggestions::MIGRATIONS)?;
     db.migrate(tokens::MIGRATIONS)?;
+    db.migrate(tasks::MIGRATIONS)?;
     Ok(())
 }
 
@@ -161,7 +167,10 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         tracing::info!("no API tokens yet; /v1 answers 401 until one is created");
     }
     let timezone = checks::timezone(config).map_err(anyhow::Error::msg)?;
-    let hub = Arc::new(notion::Hub::open(config.clone(), config_path, db.clone())?);
+    let tasks = tasks::Cache::new(db.clone());
+    let hub = Arc::new(
+        notion::Hub::open(config.clone(), config_path, db.clone())?.with_task_cache(tasks.clone()),
+    );
     let saved = Registry::load(db)?.unwrap_or_default();
     hub.connector().set_directory(saved.directory());
     let registry = Arc::new(RwLock::new(saved));
@@ -181,7 +190,9 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         timezone,
         guess_timeout: Duration::from_secs(90),
         send_timeout: Duration::from_secs(20),
+        tasks: tasks.clone(),
     });
+    let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone()));
 
     let accounts = accounts(config);
     let refresher = {
@@ -201,7 +212,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
             hub.flush_all(false).await;
         }
     });
-    Ok((api, vec![refresher, flusher]))
+    Ok((api, vec![refresher, flusher, syncer]))
 }
 
 fn db_path(config: &Config) -> PathBuf {
@@ -381,6 +392,13 @@ async fn main() -> anyhow::Result<ExitCode> {
             let db = Db::open(&db_path(&config))?;
             migrate(&db)?;
             tokens::run(&config, &db, cmd)?;
+        }
+        Some(Command::Tasks(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            tasks::run(cmd, config, &args.config, db).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
