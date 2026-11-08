@@ -1,0 +1,618 @@
+<title>lifehub Plan</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a single reading column (~68rem) with full-width section bands; the system diagram and forms break into grids that stack on phones. */
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --fg: #16202c;
+  --muted: #5a6778;
+  --line: #d9dfe7;
+  --accent: #2650c0;
+  --accent-soft: #e4ebfb;
+  --amber: #a35f00;
+  --amber-soft: #fbefd9;
+  --green: #1d7a4c;
+  --green-soft: #def3e7;
+  --font-display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", -apple-system, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --step--1: 0.8125rem;
+  --step-0: 1rem;
+  --step-1: 1.1875rem;
+  --step-2: 1.5rem;
+  --step-3: 2.125rem;
+  --step-4: clamp(2.25rem, 5vw, 3.5rem);
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e131a; --surface: #151c25; --fg: #e5eaf1; --muted: #93a0b0; --line: #26313e;
+    --accent: #85a6ff; --accent-soft: #1b2645; --amber: #e5a743; --amber-soft: #33270f;
+    --green: #5cc58f; --green-soft: #12291d; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e131a; --surface: #151c25; --fg: #e5eaf1; --muted: #93a0b0; --line: #26313e;
+  --accent: #85a6ff; --accent-soft: #1b2645; --amber: #e5a743; --amber-soft: #33270f;
+  --green: #5cc58f; --green-soft: #12291d; color-scheme: dark;
+}
+
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: var(--step-0); line-height: 1.6; }
+.wrap { max-width: 68rem; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+section { padding-block: 3.5rem; border-top: 1px solid var(--line); }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; line-height: 1.15; margin: 0; }
+h1 { font-size: var(--step-4); font-weight: 700; letter-spacing: -0.02em; }
+h2 { font-size: var(--step-3); font-weight: 700; letter-spacing: -0.01em; }
+h3 { font-size: var(--step-1); font-weight: 500; }
+p { margin: 0; max-width: 65ch; }
+a { color: var(--accent); }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.875em; }
+.eyebrow { font-family: var(--font-mono); font-size: var(--step--1); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.lede { font-size: var(--step-1); color: var(--muted); }
+.stack { display: flex; flex-direction: column; gap: 1rem; }
+.section-head { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 2rem; }
+
+/* Header */
+header { padding-block: 3rem 2.5rem; }
+header .meta { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; color: var(--muted); font-size: var(--step--1); font-family: var(--font-mono); }
+nav.toc { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1.75rem; }
+nav.toc a { text-decoration: none; color: var(--fg); border: 1px solid var(--line); background: var(--surface); padding: 0.3rem 0.75rem; border-radius: 999px; font-size: var(--step--1); }
+nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+
+.callout { display: flex; gap: 1rem; align-items: flex-start; background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent); padding: 1rem 1.25rem; border-radius: var(--radius); margin-top: 2rem; }
+.callout strong { color: var(--amber); }
+.callout p { max-width: none; }
+
+/* Chips */
+.chip { display: inline-flex; align-items: center; gap: 0.35rem; font-family: var(--font-mono); font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.15rem 0.55rem; border-radius: 999px; white-space: nowrap; }
+.chip.ok { background: var(--green-soft); color: var(--green); }
+.chip.wait { background: var(--amber-soft); color: var(--amber); }
+.chip.info { background: var(--accent-soft); color: var(--accent); }
+.chip.plain { border: 1px solid var(--line); color: var(--muted); }
+
+/* Principles */
+.principles { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.5rem 2rem; }
+.principles div { display: flex; flex-direction: column; gap: 0.35rem; min-width: 0; }
+.principles h3 { font-size: var(--step-0); font-weight: 700; font-family: var(--font-body); }
+.principles p { color: var(--muted); font-size: 0.95rem; }
+
+/* System diagram */
+.diagram { display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 0; align-items: stretch; }
+.zone { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; display: flex; flex-direction: column; gap: 0.85rem; min-width: 0; }
+.zone.hub { border: 2px solid var(--accent); }
+.zone header { padding: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.zone h3 { font-weight: 700; }
+.zone .where { font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); }
+.nodes { display: flex; flex-direction: column; gap: 0.45rem; }
+.node { border: 1px solid var(--line); border-radius: 6px; padding: 0.45rem 0.65rem; font-size: 0.9rem; display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
+.node small { color: var(--muted); font-family: var(--font-mono); font-size: 0.7rem; text-align: right; }
+.hub .node.core { background: var(--accent-soft); border-color: transparent; }
+.link { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 0.25rem; padding: 0 0.5rem; color: var(--muted); font-family: var(--font-mono); font-size: 0.7rem; text-align: center; }
+.link .arrow { font-size: 1.25rem; color: var(--accent); line-height: 1; }
+.diagram-row { display: grid; grid-template-columns: 1fr auto 1.35fr auto 1fr; align-items: stretch; }
+.surfaces { margin-top: 1.25rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.surfaces .label { font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); margin-right: 0.25rem; }
+.surfaces span.s { border: 1px dashed var(--line); padding: 0.25rem 0.65rem; border-radius: 6px; font-size: 0.875rem; background: var(--surface); }
+
+/* Mapping example */
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; align-items: start; }
+.two-col > * { min-width: 0; }
+pre { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.15rem; overflow-x: auto; font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.6; }
+pre .k { color: var(--accent); }
+pre .c { color: var(--muted); }
+
+/* Capture mock */
+.capture { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; align-items: start; }
+.capture > * { min-width: 0; }
+.selection-demo { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.15rem; font-size: 0.92rem; color: var(--muted); }
+.selection-demo .app { font-family: var(--font-mono); font-size: 0.72rem; color: var(--muted); display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 0.5rem; margin-bottom: 0.75rem; gap: 0.5rem; flex-wrap: wrap; }
+.selection-demo mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--fg); padding: 0.05rem 0.1rem; border-radius: 2px; }
+.selection-demo .ctx { border-left: 2px dashed var(--line); padding-left: 0.75rem; }
+.form { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 30px -18px color-mix(in srgb, var(--fg) 45%, transparent); padding: 1.15rem; display: flex; flex-direction: column; gap: 0.75rem; }
+.form .top { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: var(--step--1); color: var(--muted); }
+.form .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.form input, .form select { font: inherit; font-size: 0.9rem; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0.45rem 0.55rem; width: 100%; box-sizing: border-box; }
+.form .guess { font-family: var(--font-mono); font-size: 0.68rem; color: var(--green); }
+.form .actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.btn { font: inherit; font-size: 0.875rem; border-radius: 6px; padding: 0.45rem 0.9rem; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; }
+.btn.primary { background: var(--accent); color: var(--surface); border-color: var(--accent); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toast { font-size: var(--step--1); color: var(--green); min-height: 1.2em; text-align: right; }
+.entry-points { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+
+/* Decisions */
+.adrs { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1rem; }
+.adr { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.15rem; display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; }
+.adr .top { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+.adr .num { font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); }
+.adr ul { margin: 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.92rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.adr.proposed { border-color: color-mix(in srgb, var(--amber) 55%, var(--line)); }
+
+/* Roadmap */
+.roadmap { display: flex; flex-direction: column; gap: 0; }
+.ms { display: grid; grid-template-columns: 4.5rem 1fr; gap: 1.25rem; padding-block: 1.15rem; border-bottom: 1px solid var(--line); }
+.ms:last-child { border-bottom: 0; }
+.ms .id { font-family: var(--font-display); font-weight: 700; font-size: var(--step-2); color: var(--muted); line-height: 1; padding-top: 0.15rem; }
+.ms.slice .id { color: var(--accent); }
+.ms .body { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.ms .title { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.ms h3 { font-weight: 700; }
+.ms ul { margin: 0; padding-left: 1.1rem; color: var(--muted); font-size: 0.92rem; columns: 2 20rem; column-gap: 2rem; }
+.ms li { break-inside: avoid; margin-bottom: 0.2rem; }
+.phase { font-family: var(--font-mono); font-size: var(--step--1); text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding-block: 1.25rem 0.25rem; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; padding: 0.7rem 0.9rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-family: var(--font-mono); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 500; }
+td.load { white-space: nowrap; }
+.bar { display: inline-block; height: 6px; border-radius: 3px; background: var(--accent); vertical-align: middle; margin-right: 0.4rem; }
+.bar.zero { background: var(--line); }
+
+/* Questions */
+ol.questions { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; }
+ol.questions li { padding-left: 0.25rem; }
+ol.questions li span { color: var(--muted); }
+
+footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--step--1); }
+
+@media (max-width: 860px) {
+  .diagram-row { grid-template-columns: 1fr; }
+  .link { flex-direction: row; padding: 0.5rem 0; }
+  .link .arrow { transform: rotate(90deg); }
+  .two-col, .capture { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .form .grid { grid-template-columns: 1fr; }
+  .ms { grid-template-columns: 1fr; gap: 0.5rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  nav.toc a, .btn { transition: border-color .15s, color .15s, background-color .15s; }
+}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="stack">
+      <span class="eyebrow">Project plan · draft 3</span>
+      <h1>lifehub</h1>
+      <p class="lede">A personal life-management hub. Tasks, meetings, notes, email and project context from several systems in one place, with local AI and many ways to control it, not only a chat window.</p>
+      <div class="meta">
+        <span>Updated 2026-11-08</span>
+        <span>Repo: <a href="https://github.com/gavriktonio/lifehub">gavriktonio/lifehub</a> (private)</span>
+        <span>Hub runs on hermes-live · develop on the Mac</span>
+      </div>
+    </div>
+    <nav class="toc" aria-label="Sections">
+      <a href="#principles">Principles</a>
+      <a href="#system">System</a>
+      <a href="#capture">Capture anywhere</a>
+      <a href="#decisions">Decisions</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="#vps">VPS load</a>
+      <a href="#rust">Rust</a>
+      <a href="#questions">Open questions</a>
+      <a href="#research">Prior art</a>
+    </nav>
+    <div class="callout" role="note">
+      <span class="chip wait">Waiting on you</span>
+      <p><strong>Confirm Rust</strong> for the hub and the Mac app, with TypeScript only for the web dashboard (ADR 0006). Once you confirm, M0 starts: install the toolchain, scaffold the workspace, add CI, and set up the <code>lifehub</code> user on the VPS.</p>
+    </div>
+  </header>
+
+  <section id="principles">
+    <div class="section-head">
+      <span class="eyebrow">Ground rules</span>
+      <h2>Five principles</h2>
+    </div>
+    <div class="principles">
+      <div><h3>Systems of record stay put</h3><p>Notion holds the tasks, projects and meetings. lifehub caches, links and acts on them, but never becomes the master copy.</p></div>
+      <div><h3>Everything is a plugin</h3><p>Every external tool is a connector with typed capabilities. Every surface is a client of one API. New tools plug in without touching the core.</p></div>
+      <div><h3>AI suggests, you confirm</h3><p>AI output becomes a suggestion card. Its guesses show up as editable dropdowns, and nothing is written until you press Submit.</p></div>
+      <div><h3>Local AI first</h3><p>Qwen on the Mac by default. OpenAI takes over when the Mac is offline or a job is too hard. That fallback is allowed for all data.</p></div>
+      <div><h3>Always on</h3><p>The hub lives on the VPS, so syncing, the dashboard and agent access keep working when every personal machine is off.</p></div>
+    </div>
+  </section>
+
+  <section id="system">
+    <div class="section-head">
+      <span class="eyebrow">Architecture</span>
+      <h2>Three places, one API</h2>
+      <p class="lede">The VPS holds the logins, the sync and the API. The Mac contributes the local model, OpenWhispr's data and the desktop capture tools.</p>
+    </div>
+
+    <div class="diagram-row">
+      <div class="zone">
+        <header><h3>Systems of record</h3><span class="where">external services</span></header>
+        <div class="nodes">
+          <div class="node">Notion · personal <small>projects, tasks</small></div>
+          <div class="node">Notion · work <small>up to 3 task DBs</small></div>
+          <div class="node">Google Calendar <small>personal acct</small></div>
+          <div class="node">Gmail <small>personal</small></div>
+          <div class="node">Toggl <small>time tracking</small></div>
+        </div>
+      </div>
+      <div class="link"><span class="arrow">⇄</span><span>sync<br>polling first</span></div>
+      <div class="zone hub">
+        <header><h3>lifehub hub</h3><span class="where">VPS · hermes-live · user lifehub · tailnet only</span></header>
+        <div class="nodes">
+          <div class="node core">Connectors + mapping engine <small>per-database YAML</small></div>
+          <div class="node core">Sync engine + SQLite store <small>links, outbox, audit</small></div>
+          <div class="node core">Rules / event bus <small>note captured → review</small></div>
+          <div class="node core">AI router <small>Qwen → OpenAI</small></div>
+          <div class="node core">Knowledge index <small>FTS5 + sqlite-vec</small></div>
+          <div class="node core">REST + SSE · MCP · Dashboard <small>scoped tokens</small></div>
+        </div>
+      </div>
+      <div class="link"><span class="arrow">⇄</span><span>tailnet</span></div>
+      <div class="zone">
+        <header><h3>Mac edge app</h3><span class="where">antons-macbook-pro</span></header>
+        <div class="nodes">
+          <div class="node">Capture hotkey <small>selection + context</small></div>
+          <div class="node">OpenWhispr watcher <small>read-only SQLite</small></div>
+          <div class="node">Notifications <small>review ready</small></div>
+          <div class="node">Ollama · qwen3.8:27b <small>M4 Max, 64 GB</small></div>
+          <div class="node">T3 Code agents <small>via MCP</small></div>
+        </div>
+      </div>
+    </div>
+    <div class="surfaces">
+      <span class="label">Clients of the API</span>
+      <span class="s">Web dashboard (PWA, phone too)</span>
+      <span class="s">Mac capture app</span>
+      <span class="s">T3 / Claude / Codex via MCP</span>
+      <span class="s">Hermes via MCP</span>
+      <span class="s">Raycast (later)</span>
+      <span class="s">Widgets (later)</span>
+      <span class="s">Discord (later, own ADR)</span>
+    </div>
+
+    <div class="two-col" style="margin-top: 3rem;">
+      <div class="stack">
+        <h3>Different databases, one task model</h3>
+        <p>Each Notion data source gets a mapping file that translates its properties to shared fields in both directions. Fields that don't map are kept and shown. When you add a project page in Notion, its task and calendar databases are discovered automatically. The AI can draft a new mapping for you to review.</p>
+        <p class="lede" style="font-size: var(--step-0);">Creating a task with <code>priority: high</code> in this database writes <code>P1</code>.</p>
+      </div>
+      <pre aria-label="Example mapping file"><span class="c"># config/mappings/work-tasks.yaml (example)</span>
+<span class="k">source:</span> notion:work/&lt;data_source_id&gt;
+<span class="k">fields:</span>
+  <span class="k">title:</span>    { property: "Name" }
+  <span class="k">status:</span>   { property: "Stage",
+              values: { "Backlog": todo,
+                        "Doing": in_progress,
+                        "Done ✅": done } }
+  <span class="k">priority:</span> { property: "Prio",
+              values: { "P0": urgent, "P1": high,
+                        "P2": medium, "P3": low } }
+  <span class="k">due:</span>      { property: "Deadline" }
+  <span class="k">project:</span>  { property: "Project", relation: projects }
+  <span class="k">assignee:</span> { property: "Owner", people: true }
+<span class="k">passthrough:</span> ["Sprint", "Estimate"]</pre>
+    </div>
+  </section>
+
+  <section id="capture">
+    <div class="section-head">
+      <span class="eyebrow">First user-facing slice · M3</span>
+      <h2>Add as task, from anywhere</h2>
+      <p class="lede">Select text in OpenWhispr, Notion, a browser or any other app and press the hotkey. lifehub reads the selection and the text around it, guesses the details, and opens one form.</p>
+    </div>
+    <div class="capture">
+      <div class="stack">
+        <div class="selection-demo" aria-label="Example selection in a meeting note">
+          <div class="app"><span>OpenWhispr · meeting note</span><span>example</span></div>
+          <p class="ctx">…we agreed the renderer refactor blocks the demo build. Marco said the shader cache is the main risk.</p>
+          <p style="margin-top: .6rem;"><mark>Anton to profile the shader cache on the Quest build before Friday</mark></p>
+          <p class="ctx" style="margin-top: .6rem;">Then we'll decide whether to ship the old pipeline for the demo…</p>
+        </div>
+        <p style="color: var(--muted); font-size: .92rem;">The highlighted line is what you selected. The dashed lines are the surrounding context sent along with it, plus the app name, the window title and the URL. These come from macOS's accessibility API. Chromium-based apps like Notion, OpenWhispr and Chrome expose their text through the same API, so it can behave the same in all of them. An early test confirms this before building on it.</p>
+        <div>
+          <span class="eyebrow">Ways in</span>
+          <div class="entry-points">
+            <span class="chip info">Hotkey on selection</span>
+            <span class="chip plain">lifehub:// link</span>
+            <span class="chip plain">Right-click menu</span>
+            <span class="chip plain">Raycast / Shortcuts / Stream Deck</span>
+            <span class="chip plain">Clipboard</span>
+            <span class="chip plain">Screenshot OCR</span>
+            <span class="chip plain">Voice via OpenWhispr</span>
+          </div>
+        </div>
+      </div>
+
+      <form class="form" id="capture-form" aria-label="Example capture form">
+        <div class="top"><h3 style="font-weight:700;">New task</h3><span class="chip plain">example</span></div>
+        <label for="f-title">Title
+          <input id="f-title" value="Profile the shader cache on the Quest build">
+        </label>
+        <div class="grid">
+          <label for="f-project">Project <span class="guess">guessed from context</span>
+            <select id="f-project"><option>PixEngine</option><option>VOPUS</option><option>XR-IT</option><option>Personal</option></select>
+          </label>
+          <label for="f-db">Task database <span class="guess">from the project</span>
+            <select id="f-db"><option>PixEngine · Tasks</option><option>Work · Tasks</option><option>Personal · Inbox</option></select>
+          </label>
+          <label for="f-assignee">Assignee <span class="guess">named in the text</span>
+            <select id="f-assignee"><option>Anton</option><option>Marco</option><option>Unassigned</option></select>
+          </label>
+          <label for="f-priority">Priority <span class="guess">"blocks the demo"</span>
+            <select id="f-priority"><option>High</option><option>Urgent</option><option>Medium</option><option>Low</option></select>
+          </label>
+          <label for="f-due">Due <span class="guess">"before Friday"</span>
+            <input id="f-due" type="date" value="2026-11-13">
+          </label>
+          <label for="f-source">Source link
+            <select id="f-source"><option>Link back to meeting note</option><option>No link</option></select>
+          </label>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="f-cancel">Dismiss</button>
+          <button type="submit" class="btn primary">Submit to Notion</button>
+        </div>
+        <div class="toast" id="f-toast" aria-live="polite"></div>
+      </form>
+    </div>
+  </section>
+
+  <section id="decisions">
+    <div class="section-head">
+      <span class="eyebrow">Architecture decision records · docs/adr</span>
+      <h2>What's decided</h2>
+    </div>
+    <div class="adrs">
+      <article class="adr">
+        <div class="top"><span class="num">ADR 0001</span><span class="chip ok">Accepted</span></div>
+        <h3>Systems of record</h3>
+        <ul>
+          <li>Notion is the source of truth for tasks, projects and meetings.</li>
+          <li>Projects are pages with child task and calendar databases, discovered automatically.</li>
+          <li>Meetings flow one way: OpenWhispr → Notion → Google Calendar as time blocks.</li>
+          <li>Tasks are deadlines only. Assignees are Notion users.</li>
+        </ul>
+      </article>
+      <article class="adr">
+        <div class="top"><span class="num">ADR 0002</span><span class="chip ok">Accepted</span></div>
+        <h3>Hosting and isolation</h3>
+        <ul>
+          <li>The hub runs on hermes-live under its own <code>lifehub</code> user, so it can't read Hermes's secrets and Hermes can't read its.</li>
+          <li>Reachable over Tailscale only. One narrow public path later for Notion webhooks.</li>
+          <li>The hub must stay light: 2 vCPU and 3.6 GiB RAM, shared with Hermes.</li>
+        </ul>
+      </article>
+      <article class="adr">
+        <div class="top"><span class="num">ADR 0003</span><span class="chip ok">Accepted</span></div>
+        <h3>AI providers</h3>
+        <ul>
+          <li>Qwen on the Mac first, with OpenAI as fallback for every job, work data included.</li>
+          <li>Embeddings use OpenAI's API by default, so the VPS runs no models.</li>
+          <li>Scanned-PDF OCR runs on the Mac or in the cloud.</li>
+        </ul>
+      </article>
+      <article class="adr">
+        <div class="top"><span class="num">ADR 0004</span><span class="chip ok">Accepted</span></div>
+        <h3>Hermes and outside surfaces</h3>
+        <ul>
+          <li>Hermes becomes an MCP client of lifehub, like any other agent.</li>
+          <li>The Notion task relay and the Toggl → Notion sync move into lifehub.</li>
+          <li>Work Discord and anything other people can reach comes later, with its own ADR.</li>
+        </ul>
+      </article>
+      <article class="adr">
+        <div class="top"><span class="num">ADR 0005</span><span class="chip ok">Accepted</span></div>
+        <h3>Capture on the Mac</h3>
+        <ul>
+          <li>Our own menu bar app is the main capture tool, because Raycast only gets the selection, not the text around it.</li>
+          <li>Accessibility API, with a clipboard fallback and an optional browser extension.</li>
+          <li>A <code>lifehub://</code> link lets Raycast, Shortcuts and others trigger it.</li>
+        </ul>
+      </article>
+      <article class="adr proposed">
+        <div class="top"><span class="num">ADR 0006</span><span class="chip wait">Proposed</span></div>
+        <h3>Language and stack</h3>
+        <ul>
+          <li>Rust for the hub and the Mac app (Tauri 2), TypeScript for the web dashboard.</li>
+          <li>Core connectors built in, and new tools as separate plugin programs in any language.</li>
+          <li>Needs your confirmation before M0.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="roadmap">
+    <div class="section-head">
+      <span class="eyebrow">Work breakdown · docs/roadmap.md</span>
+      <h2>Roadmap</h2>
+      <p class="lede">Each milestone ends in something you can use. The order runs toward add-as-task first, then widens out.</p>
+    </div>
+    <div class="roadmap">
+      <div class="phase">Foundation</div>
+      <div class="ms">
+        <div class="id">M0</div>
+        <div class="body">
+          <div class="title"><h3>Foundations</h3><span class="chip wait">Next · needs ADR 0006</span></div>
+          <ul><li>Workspace skeleton, lint, tests, GitHub CI</li><li>Config with schema validation; encrypted secrets</li><li>Hub service: health check, SQLite, migrations, logs</li><li>VPS: <code>lifehub</code> user, systemd, tailnet bind, nightly backups</li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">M1</div>
+        <div class="body">
+          <div class="title"><h3>Notion connectivity</h3><span class="chip plain">Planned</span></div>
+          <ul><li>Thin client for Notion API 2025-09-03, multi-workspace</li><li>Project discovery from project pages</li><li>Mapping engine + AI-drafted mapping wizard</li><li>Incremental sync, outbox and audit log</li><li>CLI: <code>lifehub tasks today</code></li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">M2</div>
+        <div class="body">
+          <div class="title"><h3>AI layer + knowledge base foundation</h3><span class="chip plain">Planned</span></div>
+          <ul><li>AI router: Qwen → OpenAI, structured output</li><li>Knowledge base core: ingestion interface, chunking, hybrid search</li><li>First source: personal Notion project pages</li><li>Guess task properties from text + context</li><li>Evaluation set from real captures</li></ul>
+        </div>
+      </div>
+      <div class="phase">First slice</div>
+      <div class="ms slice">
+        <div class="id">M3</div>
+        <div class="body">
+          <div class="title"><h3>Capture anywhere</h3><span class="chip info">Focus</span></div>
+          <ul><li>Test: selection + surrounding text in OpenWhispr, Notion, browsers, Mail</li><li>Menu bar app with global hotkey</li><li>Suggestion form → Submit to Notion</li><li><code>lifehub://capture</code> link and right-click menu item</li><li>Queue captures while offline</li></ul>
+        </div>
+      </div>
+      <div class="phase">Widening out</div>
+      <div class="ms">
+        <div class="id">M4</div>
+        <div class="body">
+          <div class="title"><h3>API, MCP, T3 and Hermes</h3><span class="chip plain">Planned</span></div>
+          <ul><li>REST + live updates with scoped tokens</li><li>MCP tools: today, tasks, search, suggestions</li><li>Registered in Claude Code / Codex on the Mac and PC</li><li>Hermes connects as an MCP client</li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">M5</div>
+        <div class="body">
+          <div class="title"><h3>Meetings</h3><span class="chip plain">Planned</span></div>
+          <ul><li>Watch OpenWhispr for new notes</li><li>Match note → event → Notion meeting page</li><li>One-click push of notes; action items use the capture form</li><li>Notion meetings → Google Calendar time blocks</li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">M6</div>
+        <div class="body">
+          <div class="title"><h3>Dashboard</h3><span class="chip plain">Planned</span></div>
+          <ul><li>Today: deadlines across databases, meetings, suggestions</li><li>Inbox / triage, projects</li><li>Installable on the phone over Tailscale</li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">M7</div>
+        <div class="body">
+          <div class="title"><h3>Move off Hermes</h3><span class="chip plain">Planned</span></div>
+          <ul><li>Notion task relay → lifehub</li><li>Toggl → Notion sync → lifehub</li><li>Retire the Hermes versions once verified</li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">M8</div>
+        <div class="body">
+          <div class="title"><h3>Email</h3><span class="chip plain">Planned</span></div>
+          <ul><li>Personal Gmail connector</li><li>Importance scoring, task suggestions, notifications</li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">M9</div>
+        <div class="body">
+          <div class="title"><h3>More knowledge sources</h3><span class="chip plain">Planned</span></div>
+          <ul><li>Meeting notes, email summaries, repo docs, PDFs, a notes folder</li></ul>
+        </div>
+      </div>
+      <div class="ms">
+        <div class="id">Later</div>
+        <div class="body">
+          <div class="title"><h3>Ideas parked for later</h3></div>
+          <ul><li>Raycast extension, widgets</li><li>Work Discord with its own access rules</li><li>Share sheet, screenshot OCR, voice commands</li><li>More connectors, rules editor, weekly review</li></ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="vps">
+    <div class="section-head">
+      <span class="eyebrow">Your question</span>
+      <h2>What will the VPS actually work hard on?</h2>
+      <p class="lede">Very little, because the AI runs on the Mac or at OpenAI. Memory is the real limit: 3.6 GiB, shared with two Hermes instances.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Part</th><th>Load on the VPS</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Chat and AI jobs</td><td class="load"><span class="bar zero" style="width:8px"></span>None</td><td>They run on the Mac (Qwen) or at OpenAI.</td></tr>
+          <tr><td>Knowledge-base embeddings</td><td class="load"><span class="bar" style="width:56px"></span>Heaviest, if local</td><td>Every chunk goes through a model. The first import is a CPU burst and a few hundred MB of RAM. With OpenAI embeddings (the default) this drops to none.</td></tr>
+          <tr><td>OCR of scanned PDFs</td><td class="load"><span class="bar" style="width:44px"></span>Heavy, rare</td><td>Image models. Sent to the Mac or the cloud instead.</td></tr>
+          <tr><td>Hub process memory</td><td class="load"><span class="bar" style="width:28px"></span>The real limit</td><td>Node ≈ 100–200 MB, Rust ≈ 10–30 MB, out of 3.6 GiB shared with Hermes.</td></tr>
+          <tr><td>Vector + text search</td><td class="load"><span class="bar" style="width:14px"></span>Low</td><td>Tens of thousands of text chunks is small for SQLite.</td></tr>
+          <tr><td>Syncing Notion, Google, Gmail</td><td class="load"><span class="bar" style="width:8px"></span>Tiny</td><td>Mostly waiting on the network. Notion allows about 3 requests a second anyway.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="rust">
+    <div class="section-head">
+      <span class="eyebrow">ADR 0006 · proposed</span>
+      <h2>Why Rust fits</h2>
+      <p class="lede">Rust for the hub and the Mac app, TypeScript only where UI speed matters. The small footprint suits the crowded VPS, and you already write C++.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th></th><th>Rust</th><th>TypeScript</th></tr></thead>
+        <tbody>
+          <tr><td>Memory on the VPS</td><td>~10–30 MB</td><td>~100–200 MB</td></tr>
+          <tr><td>Deploy</td><td>One binary + a systemd service</td><td>Node runtime or a container</td></tr>
+          <tr><td>Long-running sync</td><td>Strong types, explicit errors, no GC pauses</td><td>Fine</td></tr>
+          <tr><td>Notion</td><td>No current library; we write a small client</td><td>Official SDK</td></tr>
+          <tr><td>Google Calendar / Gmail</td><td>Generated crates + OAuth crate</td><td>Official library</td></tr>
+          <tr><td>MCP</td><td>Official Rust SDK (<code>rmcp</code>)</td><td>Official SDK</td></tr>
+          <tr><td>Mac capture app</td><td>Tauri 2: tray, hotkey, web-based form</td><td>Electron (heavy) or Swift</td></tr>
+          <tr><td>UI iteration</td><td>Slower, so the dashboard stays TypeScript</td><td>Faster</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p style="margin-top: 1.25rem; color: var(--muted);">Rust has no clean way to load plugins at runtime. So the core systems are built in, and other tools plug in as separate programs that talk to the hub over a documented protocol, possibly MCP itself. A plugin can then be written in any language without rebuilding the hub. Types are shared with the dashboard through generated TypeScript definitions.</p>
+  </section>
+
+  <section id="questions">
+    <div class="section-head">
+      <span class="eyebrow">docs/open-questions.md</span>
+      <h2>Still open</h2>
+      <p class="lede">Only the first one blocks work.</p>
+    </div>
+    <ol class="questions">
+      <li><strong>Confirm Rust</strong> for the hub and the Mac app. <span>Blocks M0.</span></li>
+      <li><strong>How consistent are the project sub-databases?</strong> <span>Checked automatically in M1 by reading their schemas.</span></li>
+      <li><strong>Where do work meetings without a project go?</strong> <span>The work meetings database, or per-project calendars only.</span></li>
+      <li><strong>What can come off the VPS</strong> to free memory and disk? <span>For example, the three dashboards.</span></li>
+      <li><strong>Notion webhook path:</strong> <span>reuse Hermes's existing Caddy route, or give lifehub its own.</span></li>
+    </ol>
+  </section>
+
+  <section id="research">
+    <div class="section-head">
+      <span class="eyebrow">docs/research.md</span>
+      <h2>Prior art</h2>
+      <p class="lede">No existing tool covers the whole thing. The plan builds a thin core and reuses good pieces around it.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Tool</th><th>What it covers</th><th>Gap</th></tr></thead>
+        <tbody>
+          <tr><td>Morgen, Akiflow, Motion, Sunsama</td><td>Tasks + calendar in one app</td><td>Closed source, cloud AI, little control over field mapping. As of March 2026, Morgen couldn't read Notion databases with several data sources.</td></tr>
+          <tr><td>Notion Calendar</td><td>Shows Notion databases beside your calendar</td><td>Display only. Doesn't write events into Google Calendar.</td></tr>
+          <tr><td><a href="https://github.com/AdventureX-RGE/CaleNotion">CaleNotion</a></td><td>Self-hosted Notion → calendar</td><td>One direction only, no AI.</td></tr>
+          <tr><td><a href="https://open-assistant.org/">Open Assistant</a></td><td>Self-hosted assistant with calendar, notes, tasks, Ollama</td><td>BSL license, not built for this kind of extension.</td></tr>
+          <tr><td>n8n, Activepieces, Windmill</td><td>Workflow automation</td><td>Good for one-off automations, a poor fit for the core. Can hook in later.</td></tr>
+          <tr><td>Hermes (yours)</td><td>Chat agent, Discord and Telegram, Google tools, Notion relay</td><td>A great chat surface. Becomes a client of lifehub.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <p>Source of truth for this plan: <code>docs/</code> in <a href="https://github.com/gavriktonio/lifehub">gavriktonio/lifehub</a>. The capture form above is an interactive example with made-up content; it doesn't send anything.</p>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var form = document.getElementById('capture-form');
+  var toast = document.getElementById('f-toast');
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var db = document.getElementById('f-db').value;
+    toast.textContent = 'Example only: in lifehub this would create the task in ' + db + '.';
+  });
+  document.getElementById('f-cancel').addEventListener('click', function () {
+    toast.textContent = 'Example only: in lifehub this would dismiss the suggestion.';
+  });
+})();
+</script>

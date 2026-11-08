@@ -23,6 +23,7 @@ and several control surfaces (dashboard, hotkeys, MCP for agents, chat).
 
 ## Docs
 
+- [Plan overview (web page)](https://claude.ai/artifact/9KW3iJJYVVejgHBV9Pe4L2), source in `docs/plan.html`
 - [Architecture](docs/architecture.md)
 - [Roadmap and work breakdown](docs/roadmap.md)
 - [Open questions](docs/open-questions.md)
