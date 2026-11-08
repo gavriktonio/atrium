@@ -42,6 +42,10 @@ pub struct NotionAccount {
     /// Pages whose children are project pages. Empty = search all shared pages.
     #[serde(default)]
     pub project_roots: Vec<String>,
+    /// Whether lifehub may write to this workspace. Off by default: an
+    /// account is read-only unless the config says `writable: true`.
+    #[serde(default)]
+    pub writable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

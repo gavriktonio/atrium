@@ -9,9 +9,11 @@ notion:
   - id: personal
     token_env: LIFEHUB_NOTION_PERSONAL_TOKEN
     project_roots: []
+    writable: true          # lifehub may create and update tasks here
   - id: work
     token_env: LIFEHUB_NOTION_WORK_TOKEN
     project_roots: []
+    # writable defaults to false: read-only
 
 ai:
   ollama_url: http://antons-macbook-pro:11434
