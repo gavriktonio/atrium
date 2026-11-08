@@ -97,6 +97,8 @@ impl Default for NotionOptions {
 struct Account {
     client: NotionClient,
     project_roots: Vec<String>,
+    /// Writes (create/update) are refused before any request when false.
+    writable: bool,
 }
 
 type Key = (String, String);
@@ -214,23 +216,58 @@ impl NotionConnector {
     pub fn from_config(accounts: &[NotionAccount], options: NotionOptions) -> Result<Self> {
         let mut c = Self::new(options);
         for a in accounts {
-            c.add_account(
+            if c.accounts.contains_key(&a.id) {
+                return Err(Error::Config(format!(
+                    "duplicate notion account {:?}",
+                    a.id
+                )));
+            }
+            c.add_account_with(
                 &a.id,
                 NotionClient::new(secret(&a.token_env)?),
                 a.project_roots.clone(),
+                a.writable,
             );
         }
         Ok(c)
     }
 
+    /// Adds a writable account (tools and tests). The hub uses
+    /// [`Self::from_config`], which honours each account's `writable` flag.
     pub fn add_account(&mut self, id: &str, client: NotionClient, project_roots: Vec<String>) {
+        self.add_account_with(id, client, project_roots, true);
+    }
+
+    pub fn add_account_with(
+        &mut self,
+        id: &str,
+        client: NotionClient,
+        project_roots: Vec<String>,
+        writable: bool,
+    ) {
         self.accounts.insert(
             id.to_owned(),
             Account {
                 client,
                 project_roots,
+                writable,
             },
         );
+    }
+
+    /// Fails unless writes to `account` are allowed.
+    fn ensure_writable(&self, account: &str) -> Result<()> {
+        let a = self
+            .accounts
+            .get(account)
+            .ok_or_else(|| Error::Config(format!("unknown notion account {account:?}")))?;
+        if a.writable {
+            Ok(())
+        } else {
+            Err(Error::Config(format!(
+                "notion account {account:?} is read-only"
+            )))
+        }
     }
 
     pub fn add_mapping(&mut self, mapping: Mapping) -> Result<()> {
@@ -826,6 +863,7 @@ impl TaskSink for NotionConnector {
             .target
             .as_ref()
             .ok_or_else(|| Error::Mapping("draft.target must be set".into()))?;
+        self.ensure_writable(&target.account)?;
         let scoped = scoped_key(target, idempotency_key);
         let lock = self.key_lock(&scoped);
         let result = {
@@ -838,6 +876,7 @@ impl TaskSink for NotionConnector {
     }
 
     async fn update_task(&self, task: &SourceRef, patch: &TaskPatch) -> Result<Task> {
+        self.ensure_writable(&task.container.account)?;
         let mapper = self.mapper(&task.container).await?;
         let client = self.client(&task.container.account)?;
         let props = mapper.patch_properties(patch)?;
@@ -954,6 +993,33 @@ mod tests {
             source_link: Some("https://example.com/thread/1".into()),
             ..TaskDraft::default()
         }
+    }
+
+    #[tokio::test]
+    async fn read_only_accounts_refuse_writes_before_any_request() {
+        let server = MockServer::start().await;
+        let client = NotionClient::with_options(
+            "t",
+            ClientOptions {
+                base_url: server.uri(),
+                min_interval: Duration::ZERO,
+                ..ClientOptions::default()
+            },
+        );
+        let mut c = NotionConnector::new(NotionOptions::default());
+        c.add_account_with("work", client, vec![], false);
+        let err = c.create_task(&draft(&c), "k-ro").await.unwrap_err();
+        assert!(err.to_string().contains("read-only"), "{err}");
+        let task = SourceRef {
+            container: c.container("work", DS),
+            external_id: "p1".into(),
+        };
+        let err = c
+            .update_task(&task, &TaskPatch::default())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("read-only"), "{err}");
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[test]

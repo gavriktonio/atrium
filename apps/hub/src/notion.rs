@@ -36,7 +36,9 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
 }];
 
 /// How long one attempt may hold an outbox entry before it can be reclaimed.
-const LEASE: Duration = Duration::from_secs(120);
+/// Entries are claimed one at a time, right before they are sent, so this
+/// only has to cover one write including the client's own retries.
+const LEASE: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub enum NotionCommand {
@@ -306,8 +308,18 @@ impl Hub {
                     .await
             }
             NotionCommand::Flush => {
-                for a in self.config.notion.iter().filter(|a| a.writable) {
-                    self.flush(&a.id).await?;
+                // Read-only accounts too: their queued writes are failed
+                // permanently instead of waiting to be sent if the account
+                // is made writable again later.
+                let mut errors = 0;
+                for a in &self.config.notion {
+                    if let Err(e) = self.flush(&a.id).await {
+                        eprintln!("{}: {e}", a.id);
+                        errors += 1;
+                    }
+                }
+                if errors > 0 {
+                    bail!("{errors} account(s) had refused writes");
                 }
                 Ok(())
             }
@@ -404,18 +416,18 @@ impl Hub {
         self.flush(account).await
     }
 
-    /// Sends every due write queued for `account`.
+    /// Sends every due write queued for `account`, one claim at a time.
+    /// Refused writes are failed permanently; the first refusal is returned
+    /// after the rest of the queue has been processed.
     async fn flush(&self, account: &str) -> anyhow::Result<()> {
         let connector = format!("notion:{account}");
-        loop {
-            let claimed = self.outbox.claim(Some(&connector), 10, LEASE)?;
-            if claimed.is_empty() {
-                return Ok(());
-            }
-            for entry in claimed {
-                self.send(account, &connector, entry).await?;
+        let mut refused = None;
+        while let Some(entry) = self.outbox.claim(Some(&connector), 1, LEASE)?.pop() {
+            if let Err(e) = self.send(account, &connector, entry).await {
+                refused.get_or_insert(e);
             }
         }
+        refused.map_or(Ok(()), Err)
     }
 
     async fn send(&self, account: &str, connector: &str, entry: Entry) -> anyhow::Result<()> {
@@ -641,7 +653,8 @@ mod tests {
                 payload: &payload,
             })
             .unwrap();
-        assert!(hub.flush("personal").await.is_err());
+        // The public `flush` command covers read-only accounts too.
+        assert!(hub.run(NotionCommand::Flush).await.is_err());
         assert_eq!(hub.outbox.counts().unwrap(), vec![(Status::Failed, 1)]);
     }
 }
