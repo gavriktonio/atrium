@@ -247,7 +247,11 @@ fn db_path(config: &Config) -> PathBuf {
 
 fn init_logging(format: LogFormat) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    // Logs go to stderr so CLI output (e.g. a new token) stays clean on
+    // stdout; journald collects both.
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr);
     match format {
         LogFormat::Text => builder.init(),
         // journald adds its own timestamps.
