@@ -223,6 +223,11 @@ fn split_section(s: &Section, cfg: &ChunkConfig) -> Vec<Chunk> {
 /// the target size; long sections are split with overlap. A chunk never
 /// starts in the middle of a section, except for pieces of a long one.
 pub fn chunk_markdown(body: &str, cfg: &ChunkConfig) -> Vec<Chunk> {
+    // A target above the maximum would let merged sections exceed it.
+    let cfg = &ChunkConfig {
+        target_tokens: cfg.target_tokens.min(cfg.max_tokens),
+        ..*cfg
+    };
     let mut out: Vec<Chunk> = Vec::new();
     let mut pending: Option<Chunk> = None;
     for s in sections(body) {
@@ -260,6 +265,28 @@ mod tests {
 
     fn para(word: &str, words: usize) -> String {
         vec![word; words].join(" ") + "."
+    }
+
+    #[test]
+    fn a_target_above_the_maximum_is_clamped() {
+        let cfg = ChunkConfig {
+            target_tokens: 600,
+            max_tokens: 100,
+            overlap_tokens: 10,
+        };
+        let body: String = (0..8)
+            .map(|i| format!("## S{i}\n\n{}", para("word", 20)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let c = chunk_markdown(&body, &cfg);
+        assert!(c.len() > 1);
+        for chunk in &c {
+            assert!(
+                estimate_tokens(&chunk.text) <= cfg.max_tokens,
+                "{}",
+                chunk.text
+            );
+        }
     }
 
     #[test]

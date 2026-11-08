@@ -403,10 +403,13 @@ fn vector_ranked(
     sources: &[String],
     candidates: usize,
 ) -> Result<Vec<i64>> {
-    let per_source: Vec<Option<&str>> = if sources.is_empty() {
+    let mut unique: Vec<&str> = sources.iter().map(String::as_str).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    let per_source: Vec<Option<&str>> = if unique.is_empty() {
         vec![None]
     } else {
-        sources.iter().map(|s| Some(s.as_str())).collect()
+        unique.into_iter().map(Some).collect()
     };
     let mut found: Vec<(f64, i64)> = Vec::new();
     for source in per_source {

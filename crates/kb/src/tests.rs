@@ -418,6 +418,14 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
         // Project and source filters together.
         let ids = crate::vector_ranked(&conn, table, &query, Some("pix"), &sources, 20).unwrap();
         assert_eq!(ids.len(), 1);
+
+        // A repeated source filter must not fill the pool with duplicates.
+        let repeated: Vec<String> = std::iter::repeat_n("email".to_string(), 25)
+            .chain(["notion".to_string()])
+            .collect();
+        let once = crate::vector_ranked(&conn, table, &query, None, &sources, 20).unwrap();
+        let many = crate::vector_ranked(&conn, table, &query, None, &repeated, 20).unwrap();
+        assert_eq!(many, once);
     }
 
     // Through the public search too.
@@ -425,4 +433,16 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
     q.sources = sources;
     let hits = kb.search(&q).await.unwrap();
     assert_eq!(hits.len(), 2);
+
+    // Repeating a source filter changes nothing: no duplicate candidates
+    // eating the pool, and no extra fusion weight.
+    let mut repeated = q.clone();
+    repeated.sources = std::iter::repeat_n("email".to_string(), 25)
+        .chain(["notion".to_string()])
+        .collect();
+    let again = kb.search(&repeated).await.unwrap();
+    let ids = |h: &[lifehub_core::context::SearchHit]| {
+        h.iter().map(|h| h.document_id.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&again), ids(&hits));
 }

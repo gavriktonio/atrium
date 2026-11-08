@@ -362,9 +362,15 @@ mod tests {
             schema,
         );
         let p = CodexCliProvider::new(Some(&bin), Some("gpt-6-luna"));
+        // The read boundary holds only if no tool ran at all. A "used tools"
+        // error means a tool did run (and may already have read the file),
+        // even though the answer was then discarded, so it fails the test.
         match p.complete_json(&req).await {
             Ok(v) => assert!(!v.to_string().contains("CANARY"), "leaked: {v}"),
-            Err(e) => assert!(e.to_string().contains("used tools"), "{e}"),
+            Err(e) => assert!(
+                !e.to_string().contains("used tools"),
+                "a tool ran despite the disabled features: {e}"
+            ),
         }
     }
 
