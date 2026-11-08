@@ -1,6 +1,8 @@
 # Shared helpers for the deploy script tests. Sourced, not run.
 # shellcheck shell=bash
 
+# Used by the test scripts that source this file.
+# shellcheck disable=SC2034
 DEPLOY=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FAILS=0
 
