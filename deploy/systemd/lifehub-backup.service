@@ -1,0 +1,45 @@
+# Nightly online SQLite backup, keeping the newest 14. Started by lifehub-backup.timer.
+[Unit]
+Description=lifehub SQLite backup
+Documentation=https://github.com/gavriktonio/lifehub/blob/main/docs/deploy.md
+ConditionPathExists=/var/lib/lifehub/lifehub.sqlite
+
+[Service]
+Type=oneshot
+User=lifehub
+Group=lifehub
+WorkingDirectory=/var/lib/lifehub
+Environment=LIFEHUB_CONFIG=/etc/lifehub/hub.yaml
+Environment=LIFEHUB_LOG_FORMAT=json
+ExecStart=/opt/lifehub/current/lifehub-hub backup --dir /var/lib/lifehub/backups --keep 14
+UMask=0027
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=128M
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ReadWritePaths=/var/lib/lifehub
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

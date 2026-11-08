@@ -1,6 +1,8 @@
 # 0003: AI provider policy
 
-Status: Accepted (2026-11-08)
+Status: Accepted (2026-11-08). Amended by [0008](0008-subscription-fallback-and-portable-embeddings.md):
+the cloud fallback is the ChatGPT subscription via the Codex CLI, and
+embeddings use Qwen3-Embedding-0.6B on the user's machines.
 
 - Default provider: local Qwen (`qwen3.8:27b` on the Mac's Ollama, reached
   over the tailnet).

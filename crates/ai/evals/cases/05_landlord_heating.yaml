@@ -1,0 +1,17 @@
+id: 05_landlord_heating
+description: Personal message from the user's partner; deadline "before the weekend".
+capture:
+  selection: "don't forget to call the landlord about the heating before the weekend!"
+  context_before: "Lena: it's freezing in the bedroom again"
+  app_name: WhatsApp
+  window_title: "Lena"
+  method: accessibility
+  captured_at: 2026-11-11T17:20:00Z   # Wed
+expected:
+  title_keywords: [landlord]
+  project: home
+  target: notion:personal/home-tasks
+  assignees: [sam]
+  priority: [medium, high]
+  due: 2026-11-13
+  due_phrase: "before the weekend"

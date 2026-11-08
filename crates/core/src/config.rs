@@ -52,14 +52,38 @@ pub struct AiConfig {
     pub ollama_model: Option<String>,
     pub openai_model: Option<String>,
     pub openai_key_env: Option<String>,
+    /// Cloud fallback after Ollama: `codex` (ChatGPT subscription through the
+    /// Codex CLI, the default), `openai` (API key) or `none`.
+    pub cloud: Option<String>,
+    /// Path to the `codex` binary; defaults to `codex` on `PATH`.
+    pub codex_bin: Option<String>,
+    pub codex_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KbConfig {
-    /// `openai` (default) or `ollama`.
+    /// `openai` (default) or `ollama`. Ignored when `embedders` is set.
     pub embedder: Option<String>,
     pub embedding_model: Option<String>,
+    /// Vector size of the embedding space; must match every endpoint.
+    pub embedding_dimensions: Option<usize>,
+    /// Endpoints serving the same embedding model, tried in order
+    /// (e.g. the Mac, then the desktop PC, then a cloud host).
+    #[serde(default)]
+    pub embedders: Vec<EmbedderEndpoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbedderEndpoint {
+    pub name: String,
+    /// `ollama` (`/api/embed`) or `openai` (any OpenAI-compatible `/v1/embeddings`).
+    pub kind: String,
+    pub url: String,
+    /// The endpoint's own name for the model, e.g. `qwen3-embedding:0.6b`.
+    pub model: String,
+    pub key_env: Option<String>,
 }
 
 impl Config {
@@ -71,6 +95,17 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
         Self::from_yaml(&text)
+    }
+
+    /// Names of every secret env var the config refers to (`*_env` fields).
+    /// When you add an `_env` field, add it here too.
+    pub fn secret_env_vars(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.notion.iter().map(|n| n.token_env.as_str()).collect();
+        names.extend(self.ai.as_ref().and_then(|ai| ai.openai_key_env.as_deref()));
+        if let Some(kb) = &self.kb {
+            names.extend(kb.embedders.iter().filter_map(|e| e.key_env.as_deref()));
+        }
+        names
     }
 }
 
@@ -89,5 +124,21 @@ mod tests {
         let c = Config::from_yaml(include_str!("../../../config/example.yaml")).unwrap();
         assert_eq!(c.notion.len(), 2);
         assert_eq!(c.notion[1].id, "work");
+        assert_eq!(
+            c.secret_env_vars(),
+            [
+                "LIFEHUB_NOTION_PERSONAL_TOKEN",
+                "LIFEHUB_NOTION_WORK_TOKEN",
+                "LIFEHUB_OPENAI_API_KEY"
+            ]
+        );
+    }
+
+    #[test]
+    fn embedder_keys_are_secrets() {
+        let mut c = Config::from_yaml(include_str!("../../../config/example.yaml")).unwrap();
+        let kb = c.kb.as_mut().unwrap();
+        kb.embedders[0].key_env = Some("LIFEHUB_EMBED_KEY".into());
+        assert!(c.secret_env_vars().contains(&"LIFEHUB_EMBED_KEY"));
     }
 }

@@ -1,0 +1,18 @@
+id: 10_notion_pricing_sheet
+description: Meeting page in the work Notion; the client owns the action.
+capture:
+  selection: "Action: Priya to share the new berth pricing sheet with us by Tuesday"
+  context_before: "Harbor x Pix sync, decisions:\n- Seasonal pricing goes live in March"
+  app_name: Notion
+  window_title: "Harbor sync 2026-11-12"
+  url: https://www.notion.so/harbor-sync-0000example
+  method: accessibility
+  captured_at: 2026-11-12T15:00:00Z   # Thu
+expected:
+  title_keywords: [pricing]
+  project: harbor
+  target: notion:work/harbor-tasks
+  assignees: [priya]
+  priority: [medium, null]
+  due: 2026-11-17
+  due_phrase: "by Tuesday"
