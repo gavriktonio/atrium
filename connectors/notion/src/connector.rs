@@ -6,28 +6,32 @@
 //! rate-limit handling.
 //!
 //! ## Idempotent `create_task`
-//! The outbox passes the same idempotency key on every retry. Before
-//! creating, the connector looks for a page that already carries the key:
-//! 1. If the data source has a rich-text key property (configured with
-//!    [`NotionOptions::idempotency_property`], or named `lifehub_id` /
-//!    `lifehub key`), the key is written there and found with an exact
-//!    filter. The property can be hidden in every Notion view.
-//! 2. Otherwise the key is written as the last paragraph of the page body
-//!    (`lifehub-key: <key>`, in grey), and candidates are pages with the same
-//!    title created within [`NotionOptions::dedupe_window_days`]; their
-//!    bodies are searched for the marker.
-//!
-//! Notion's query index can lag a write by a few seconds, so a retry fired
-//! immediately after a timed-out create may still miss the first page. The
-//! outbox's backoff (seconds to minutes) covers that window.
+//! The outbox passes the same idempotency key on every retry.
+//! - Calls with the same key are serialised in-process (per account, data
+//!   source and key).
+//! - An [`IdempotencyStore`] records the key: `Pending` before the create
+//!   is sent, then `Committed` with the page id. A committed key returns
+//!   its page without writing.
+//! - The key is also written to Notion, so it can be found when the store
+//!   has no record (e.g. an in-memory store after a restart). If the data
+//!   source has a rich-text key property ([`NotionOptions::idempotency_property`],
+//!   or one named `lifehub_id` / `lifehub key`), the key goes there and is
+//!   found with an exact filter. Otherwise it becomes the last paragraph of
+//!   the page body (`lifehub-key: <key>`), matched exactly. The scan covers
+//!   every page created since a pending create started (any title), or
+//!   same-title pages from the last [`NotionOptions::dedupe_window_days`]
+//!   when there is no record. All result pages are followed.
+//! - A create with an ambiguous outcome (timeout, or a 5xx after sending)
+//!   is never repeated on the spot. If Notion reports
+//!   `additional_data.committed_resource_id`, that page is the result.
+//!   Otherwise the call fails with [`Error::NeedsReconciliation`] and the
+//!   key stays `Pending`. Later attempts look for the page again, and only
+//!   create a new one once [`NotionOptions::reconcile_after_secs`] have
+//!   passed without it appearing, which covers Notion's index lag.
 //!
 //! ## Incremental sync
-//! The cursor is the newest `last_edited_time` seen (RFC 3339). Each poll
-//! asks for pages edited on or after `cursor - sync_overlap_secs`, so pages
-//! seen before can come back; upserts must be idempotent. Pages moved to
-//! the trash are reported in `removed` when they show up; pages deleted
-//! for good never show up again, so the hub should reconcile with a
-//! periodic full sync (`cursor = None`).
+//! See [`TaskSource::task_changes`] on [`NotionConnector`] and
+//! [`NotionConnector::reconcile`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -47,9 +51,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{Page, PropertyKind, PropertySchema, write};
-use crate::client::{CONNECTOR_ID, NotionClient, Query};
+use crate::client::{CONNECTOR_ID, NotionClient, NotionError, Query};
 use crate::discovery::{ClassifyOptions, Discoverer, Discovery};
 use crate::engine::{Directory, TaskMapper};
+use crate::idempotency::{IdempotencyStore, KeyState, MemoryIdempotencyStore};
 use crate::schema::{Schema, normalize_id};
 
 /// Property names (lower-case) used for the idempotency key when
@@ -66,8 +71,12 @@ pub struct NotionOptions {
     pub idempotency_property: Option<String>,
     /// Overlap when polling by `last_edited_time`, to cover index lag.
     pub sync_overlap_secs: i64,
-    /// How far back to look for a duplicate marked in the page body.
+    /// How far back to look for a duplicate marked in the page body when
+    /// the idempotency store has no record of the key.
     pub dedupe_window_days: i64,
+    /// After a create with an unknown outcome, how long to keep refusing
+    /// to create again while no page carries the key.
+    pub reconcile_after_secs: i64,
 }
 
 impl Default for NotionOptions {
@@ -77,6 +86,7 @@ impl Default for NotionOptions {
             idempotency_property: None,
             sync_overlap_secs: 60,
             dedupe_window_days: 7,
+            reconcile_after_secs: 600,
         }
     }
 }
@@ -95,6 +105,21 @@ pub struct NotionConnector {
     mappers: Mutex<HashMap<Key, Arc<TaskMapper>>>,
     directory: RwLock<Directory>,
     options: NotionOptions,
+    store: Arc<dyn IdempotencyStore>,
+    key_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// What [`NotionConnector::check_pages`] found for one page id.
+#[derive(Debug, Clone)]
+pub enum PageCheck {
+    /// The page is in this data source.
+    Live(Box<Task>),
+    /// The page is in the trash.
+    Trashed,
+    /// Deleted, or no longer shared with the integration.
+    Gone,
+    /// The page now belongs to another data source (or is not in one).
+    Moved { data_source_id: Option<String> },
 }
 
 /// Splits `notion:<account>/<id>`.
@@ -115,6 +140,11 @@ fn key_of(c: &ContainerRef) -> Key {
 
 fn marker(key: &str) -> String {
     format!("lifehub-key: {key}")
+}
+
+/// The marker paragraph carries the key and nothing else.
+fn is_marker_block(block: &crate::api::Block, key: &str) -> bool {
+    block.kind == "paragraph" && block.text().trim() == marker(key)
 }
 
 fn timestamp(t: DateTime<Utc>) -> String {
@@ -156,7 +186,15 @@ impl NotionConnector {
             mappers: Mutex::new(HashMap::new()),
             directory: RwLock::new(Directory::default()),
             options,
+            store: Arc::new(MemoryIdempotencyStore::default()),
+            key_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Uses `store` for idempotency records (the hub passes a durable one).
+    pub fn with_idempotency_store(mut self, store: Arc<dyn IdempotencyStore>) -> Self {
+        self.store = store;
+        self
     }
 
     /// Builds a connector from the hub config, reading each token from the
@@ -308,12 +346,15 @@ impl NotionConnector {
         }
     }
 
+    /// Looks in Notion for a page that carries `key`. `pending_since` is
+    /// when an earlier create with this key was sent, if one was.
     async fn find_existing(
         &self,
         client: &NotionClient,
         mapper: &TaskMapper,
         title: &str,
         key: &str,
+        pending_since: Option<DateTime<Utc>>,
     ) -> Result<Option<Page>> {
         let schema = mapper.schema();
         let ds = &schema.data_source_id;
@@ -330,26 +371,258 @@ impl NotionConnector {
                 .into_iter()
                 .next());
         }
-        let Some(title_prop) = schema.title_property() else {
-            return Ok(None);
+        let filter = match pending_since {
+            // Every page created since the earlier attempt, whatever its
+            // title is now (created_time is rounded to the minute).
+            Some(t) => {
+                let since = t - ChronoDuration::minutes(2);
+                json!({ "timestamp": "created_time", "created_time": { "on_or_after": timestamp(since) } })
+            }
+            None => {
+                let Some(title_prop) = schema.title_property() else {
+                    return Ok(None);
+                };
+                let since = Utc::now() - ChronoDuration::days(self.options.dedupe_window_days);
+                json!({ "and": [
+                    { "property": title_prop.name, "title": { "equals": title } },
+                    { "timestamp": "created_time", "created_time": { "on_or_after": timestamp(since) } }
+                ] })
+            }
         };
-        let since = Utc::now() - ChronoDuration::days(self.options.dedupe_window_days);
         let q = Query {
-            filter: Some(json!({ "and": [
-                { "property": title_prop.name, "title": { "equals": title } },
-                { "timestamp": "created_time", "created_time": { "on_or_after": timestamp(since) } }
-            ] })),
-            page_size: Some(10),
+            filter: Some(filter),
+            page_size: Some(100),
             ..Query::default()
         };
-        let needle = marker(key);
-        for page in client.query_data_source(ds, &q, None).await?.results {
+        for page in client.query_data_source_all(ds, &q).await? {
             let blocks = client.block_children_all(&page.id).await?;
-            if blocks.iter().any(|b| b.text().contains(&needle)) {
+            if blocks.iter().any(|b| is_marker_block(b, key)) {
                 return Ok(Some(page));
             }
         }
         Ok(None)
+    }
+
+    /// Fetches the full value of properties the page object cut short
+    /// (relations with `has_more`, people lists at the 25-entry limit).
+    async fn complete(&self, client: &NotionClient, mut page: Page) -> Result<Page> {
+        for name in page.truncated.clone() {
+            let Some(prop_id) = page.property_ids.get(&name).cloned() else {
+                continue;
+            };
+            let items = client.property_items_all(&page.id, &prop_id).await?;
+            let raw = match page.properties.get(&name) {
+                Some(crate::api::PropertyValue::Relation { .. }) => json!({
+                    "id": prop_id, "type": "relation", "has_more": false,
+                    "relation": items.iter().filter_map(|i| i.get("relation").cloned()).collect::<Vec<_>>(),
+                }),
+                Some(crate::api::PropertyValue::People(_)) => json!({
+                    "id": prop_id, "type": "people",
+                    "people": items.iter().filter_map(|i| i.get("people").cloned()).collect::<Vec<_>>(),
+                }),
+                _ => continue,
+            };
+            page.set_property(&name, raw);
+            page.truncated.retain(|n| n != &name);
+        }
+        Ok(page)
+    }
+
+    async fn complete_all(&self, client: &NotionClient, pages: Vec<Page>) -> Result<Vec<Page>> {
+        let mut out = Vec::with_capacity(pages.len());
+        for p in pages {
+            out.push(self.complete(client, p).await?);
+        }
+        Ok(out)
+    }
+
+    fn key_lock(&self, scoped: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.key_locks
+            .lock()
+            .expect("key locks")
+            .entry(scoped.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn release_key_lock(&self, scoped: &str, lock: Arc<tokio::sync::Mutex<()>>) {
+        let mut locks = self.key_locks.lock().expect("key locks");
+        // Only the map and this caller hold it: nobody is waiting.
+        if Arc::strong_count(&lock) == 2 {
+            locks.remove(scoped);
+        }
+    }
+
+    async fn create_locked(
+        &self,
+        draft: &TaskDraft,
+        target: &ContainerRef,
+        key: &str,
+        scoped: &str,
+    ) -> Result<Task> {
+        let mapper = self.mapper(target).await?;
+        let client = self.client(&target.account)?;
+        let dir = self.directory();
+        let pending_since = match self.store.get(scoped).await? {
+            Some(KeyState::Committed { page_id }) => {
+                let page = client.retrieve_page(&page_id).await?;
+                let page = self.complete(client, page).await?;
+                return mapper.to_task(&page, &dir);
+            }
+            Some(KeyState::Pending { started_at }) => Some(started_at),
+            None => None,
+        };
+        if let Some(page) = self
+            .find_existing(client, &mapper, &draft.title, key, pending_since)
+            .await?
+        {
+            tracing::info!(page = %page.id, "create_task: found page for idempotency key, not creating");
+            self.store
+                .put(
+                    scoped,
+                    KeyState::Committed {
+                        page_id: normalize_id(&page.id),
+                    },
+                )
+                .await?;
+            let page = self.complete(client, page).await?;
+            return mapper.to_task(&page, &dir);
+        }
+        if let Some(started) = pending_since {
+            let waited = Utc::now() - started;
+            if waited < ChronoDuration::seconds(self.options.reconcile_after_secs) {
+                return Err(Error::NeedsReconciliation(format!(
+                    "create with idempotency key {key:?} sent {}s ago has an unknown outcome, and no page carries the key yet",
+                    waited.num_seconds()
+                )));
+            }
+            tracing::warn!(%key, "create_task: earlier create never appeared; creating again");
+        }
+
+        let mut props = mapper.draft_properties(draft, &dir)?;
+        let mut children = body_blocks(draft.body.as_deref(), draft.source_link.as_deref());
+        match self.key_property(mapper.schema()) {
+            Some(p) => {
+                props.insert(
+                    p.name.clone(),
+                    json!({ "rich_text": write::rich_text(key) }),
+                );
+            }
+            None => children.push(json!({
+                "object": "block", "type": "paragraph",
+                "paragraph": { "rich_text": [{
+                    "type": "text", "text": { "content": marker(key) },
+                    "annotations": { "color": "gray" }
+                }] }
+            })),
+        }
+        let mut body = json!({
+            "parent": { "type": "data_source_id", "data_source_id": mapper.schema().data_source_id },
+            "properties": props,
+        });
+        if !children.is_empty() {
+            body["children"] = Value::Array(children);
+        }
+
+        self.store
+            .put(
+                scoped,
+                KeyState::Pending {
+                    started_at: Utc::now(),
+                },
+            )
+            .await?;
+        let page = match client.create_page(&body).await {
+            Ok(page) => page,
+            // Saved, but the response could not be built: read it instead.
+            Err(NotionError::Api {
+                committed_resource_id: Some(id),
+                ..
+            }) => client.retrieve_page(&id).await?,
+            Err(e) if e.is_ambiguous() => {
+                return Err(Error::NeedsReconciliation(format!(
+                    "create with idempotency key {key:?} may or may not have been saved: {e}"
+                )));
+            }
+            Err(e) => {
+                // Rejected: nothing was created, so the key is free again.
+                self.store.remove(scoped).await?;
+                return Err(e.into());
+            }
+        };
+        self.store
+            .put(
+                scoped,
+                KeyState::Committed {
+                    page_id: normalize_id(&page.id),
+                },
+            )
+            .await?;
+        let page = self.complete(client, page).await?;
+        mapper.to_task(&page, &dir)
+    }
+
+    /// Checks known page ids one by one (e.g. pages a full sync no longer
+    /// returned): still here, trashed, gone, or moved elsewhere.
+    pub async fn check_pages(
+        &self,
+        container: &ContainerRef,
+        ids: &[String],
+    ) -> Result<Vec<(String, PageCheck)>> {
+        let mapper = self.mapper(container).await?;
+        let client = self.client(&container.account)?;
+        let dir = self.directory();
+        let ds = &mapper.schema().data_source_id;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let check = match client.retrieve_page(id).await {
+                Err(NotionError::Api {
+                    status: 404 | 403, ..
+                }) => PageCheck::Gone,
+                Err(e) => return Err(e.into()),
+                Ok(page) if page.is_trashed() => PageCheck::Trashed,
+                Ok(page) => match page.parent.data_source_id() {
+                    Some(parent) if crate::schema::same_id(parent, ds) => {
+                        let page = self.complete(client, page).await?;
+                        PageCheck::Live(Box::new(mapper.to_task(&page, &dir)?))
+                    }
+                    other => PageCheck::Moved {
+                        data_source_id: other.map(normalize_id),
+                    },
+                },
+            };
+            out.push((normalize_id(id), check));
+        }
+        Ok(out)
+    }
+
+    /// Full sync plus a diff against the page ids the caller already knows
+    /// for this container. Known pages missing from the full inventory
+    /// (deleted, unshared, moved to another data source) are reported in
+    /// `removed`, together with trashed pages. Use it periodically next to
+    /// incremental `task_changes`, which cannot see disappearances.
+    pub async fn reconcile(
+        &self,
+        container: &ContainerRef,
+        known_ids: &[String],
+    ) -> Result<TaskChanges> {
+        let mut full = self.task_changes(container, None).await?;
+        let live: Vec<String> = full
+            .upserted
+            .iter()
+            .map(|t| normalize_id(&t.source.external_id))
+            .collect();
+        for id in known_ids {
+            let id = normalize_id(id);
+            let already = full.removed.iter().any(|r| r.external_id == id);
+            if !live.contains(&id) && !already {
+                full.removed.push(SourceRef {
+                    container: self.container(&container.account, &container.container_id),
+                    external_id: id,
+                });
+            }
+        }
+        Ok(full)
     }
 
     fn mapped_containers(&self) -> Vec<ContainerRef> {
@@ -396,10 +669,11 @@ impl TaskSource for NotionConnector {
                     .and_then(|d| mapper.due_on_or_before_filter(d)),
                 ..Query::default()
             };
-            let pages = self
-                .client(&c.account)?
+            let client = self.client(&c.account)?;
+            let pages = client
                 .query_data_source_all(&mapper.schema().data_source_id, &q)
                 .await?;
+            let pages = self.complete_all(client, pages).await?;
             for page in pages.iter().filter(|p| !p.is_trashed()) {
                 let t = mapper.to_task(page, &dir)?;
                 if let Some(limit) = query.due_on_or_before
@@ -421,6 +695,19 @@ impl TaskSource for NotionConnector {
         Ok(out)
     }
 
+    /// Changes in one data source.
+    ///
+    /// - `cursor = None` is a **full sync**: `upserted` is the complete
+    ///   inventory of live pages, and `removed` lists pages found in the
+    ///   trash. Any page the caller knew about that is in neither list has
+    ///   disappeared (deleted, unshared or moved to another data source).
+    ///   [`NotionConnector::reconcile`] does that diff.
+    /// - `cursor = Some(_)` is **incremental**: pages edited since the cursor
+    ///   (minus `sync_overlap_secs`), so pages seen before can come back and
+    ///   upserts must be idempotent. Pages that vanish without an edit are
+    ///   *not* reported here, so pair it with periodic reconciliation.
+    ///
+    /// The returned cursor is the newest `last_edited_time` seen (RFC 3339).
     async fn task_changes(
         &self,
         container: &ContainerRef,
@@ -442,10 +729,11 @@ impl TaskSource for NotionConnector {
             sorts: vec![json!({ "timestamp": "last_edited_time", "direction": "ascending" })],
             page_size: Some(100),
         };
-        let pages = self
-            .client(&container.account)?
+        let client = self.client(&container.account)?;
+        let pages = client
             .query_data_source_all(&mapper.schema().data_source_id, &q)
             .await?;
+        let pages = self.complete_all(client, pages).await?;
         let dir = self.directory();
         let mut newest = since;
         let mut upserted = Vec::new();
@@ -476,42 +764,19 @@ impl TaskSink for NotionConnector {
             .target
             .as_ref()
             .ok_or_else(|| Error::Mapping("draft.target must be set".into()))?;
-        let mapper = self.mapper(target).await?;
-        let client = self.client(&target.account)?;
-        let dir = self.directory();
-        if let Some(page) = self
-            .find_existing(client, &mapper, &draft.title, idempotency_key)
-            .await?
-        {
-            tracing::info!(page = %page.id, "create_task: found page for idempotency key, not creating");
-            return mapper.to_task(&page, &dir);
-        }
-        let mut props = mapper.draft_properties(draft, &dir)?;
-        let mut children = body_blocks(draft.body.as_deref(), draft.source_link.as_deref());
-        match self.key_property(mapper.schema()) {
-            Some(p) => {
-                props.insert(
-                    p.name.clone(),
-                    json!({ "rich_text": write::rich_text(idempotency_key) }),
-                );
-            }
-            None => children.push(json!({
-                "object": "block", "type": "paragraph",
-                "paragraph": { "rich_text": [{
-                    "type": "text", "text": { "content": marker(idempotency_key) },
-                    "annotations": { "color": "gray" }
-                }] }
-            })),
-        }
-        let mut body = json!({
-            "parent": { "type": "data_source_id", "data_source_id": mapper.schema().data_source_id },
-            "properties": props,
-        });
-        if !children.is_empty() {
-            body["children"] = Value::Array(children);
-        }
-        let page = client.create_page(&body).await?;
-        mapper.to_task(&page, &dir)
+        let scoped = format!(
+            "{CONNECTOR_ID}:{}/{}/{idempotency_key}",
+            target.account,
+            normalize_id(&target.container_id)
+        );
+        let lock = self.key_lock(&scoped);
+        let result = {
+            let _guard = lock.lock().await;
+            self.create_locked(draft, target, idempotency_key, &scoped)
+                .await
+        };
+        self.release_key_lock(&scoped, lock);
+        result
     }
 
     async fn update_task(&self, task: &SourceRef, patch: &TaskPatch) -> Result<Task> {
@@ -525,6 +790,7 @@ impl TaskSink for NotionConnector {
                 .update_page(&task.external_id, &json!({ "properties": props }))
                 .await?
         };
+        let page = self.complete(client, page).await?;
         mapper.to_task(&page, &self.directory())
     }
 }
@@ -546,7 +812,7 @@ mod tests {
     use crate::client::ClientOptions;
     use chrono::NaiveDate;
     use std::time::Duration;
-    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     const DS: &str = "d5000000-0000-4000-8000-000000000001";
@@ -578,6 +844,21 @@ mod tests {
     }
 
     async fn setup(with_key: bool) -> (MockServer, NotionConnector) {
+        setup_with(
+            with_key,
+            NotionOptions::default(),
+            Duration::from_secs(30),
+            None,
+        )
+        .await
+    }
+
+    async fn setup_with(
+        with_key: bool,
+        options: NotionOptions,
+        timeout: Duration,
+        store: Option<Arc<dyn IdempotencyStore>>,
+    ) -> (MockServer, NotionConnector) {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(format!("/v1/data_sources/{DS}")))
@@ -589,10 +870,14 @@ mod tests {
             ClientOptions {
                 base_url: server.uri(),
                 min_interval: Duration::ZERO,
+                timeout,
                 ..ClientOptions::default()
             },
         );
-        let mut c = NotionConnector::new(NotionOptions::default());
+        let mut c = NotionConnector::new(options);
+        if let Some(store) = store {
+            c = c.with_idempotency_store(store);
+        }
         c.add_account("work", client, vec![]);
         c.add_mapping(
             Mapping::from_yaml(include_str!("../tests/fixtures/mapping_tasks.yaml")).unwrap(),
@@ -656,7 +941,27 @@ mod tests {
         let t = c.create_task(&draft(&c), "k-1").await.unwrap();
         assert_eq!(t.title, "Write quarterly report");
 
-        // Retry: the key is found, nothing is created.
+        // Retry: the store knows the page; it is read, not created again.
+        Mock::given(method("GET"))
+            .and(path("/v1/pages/c0000000-0000-4000-8000-000000000001"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page_json(
+                "c0000000-0000-4000-8000-000000000001",
+                "2026-11-08T10:00:00.000Z",
+            )))
+            .mount(&server)
+            .await;
+        let again = c.create_task(&draft(&c), "k-1").await.unwrap();
+        assert_eq!(again.source, t.source);
+
+        // Without a store record (e.g. after a restart with the in-memory
+        // store), the key property in Notion finds it.
+        let mut fresh = NotionConnector::new(NotionOptions::default());
+        fresh.add_account("work", c.client("work").unwrap().clone(), vec![]);
+        fresh
+            .add_mapping(
+                Mapping::from_yaml(include_str!("../tests/fixtures/mapping_tasks.yaml")).unwrap(),
+            )
+            .unwrap();
         Mock::given(method("POST"))
             .and(path(&query))
             .respond_with(list(json!([page_json(
@@ -665,8 +970,8 @@ mod tests {
             )])))
             .mount(&server)
             .await;
-        let again = c.create_task(&draft(&c), "k-1").await.unwrap();
-        assert_eq!(again.source, t.source);
+        let found = fresh.create_task(&draft(&fresh), "k-1").await.unwrap();
+        assert_eq!(found.source, t.source);
         let requests = server.received_requests().await.unwrap();
         let creates = requests
             .iter()
@@ -886,6 +1191,505 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    fn count(requests: &[Request], method_name: &str, p: &str) -> usize {
+        requests
+            .iter()
+            .filter(|r| r.method.as_str() == method_name && r.url.path() == p)
+            .count()
+    }
+
+    fn marker_block(id: &str, text: &str) -> Value {
+        json!({ "object": "block", "id": id, "type": "paragraph", "has_children": false,
+            "paragraph": { "rich_text": [{ "type": "text", "plain_text": text }] } })
+    }
+
+    const NEW_PAGE: &str = "c0000000-0000-4000-8000-0000000000a1";
+
+    async fn mount_new_page(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/pages/{NEW_PAGE}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(NEW_PAGE, "2026-11-08T10:00:00.000Z")),
+            )
+            .mount(server)
+            .await;
+    }
+
+    /// #1: two concurrent calls with one key create one page, even while
+    /// Notion's index does not show the first page yet.
+    #[tokio::test]
+    async fn concurrent_creates_with_one_key_create_once() {
+        let (server, c) = setup(true).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(NEW_PAGE, "2026-11-08T10:00:00.000Z"))
+                    .set_delay(Duration::from_millis(200)),
+            )
+            .mount(&server)
+            .await;
+        mount_new_page(&server).await;
+        let d = draft(&c);
+        let (a, b) = tokio::join!(c.create_task(&d, "k-c"), c.create_task(&d, "k-c"));
+        assert_eq!(a.unwrap().source, b.unwrap().source);
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(count(&reqs, "POST", "/v1/pages"), 1);
+    }
+
+    /// #1: a 503 that says the page was saved returns that page; the
+    /// create is not repeated.
+    #[tokio::test]
+    async fn committed_resource_id_is_used_after_503() {
+        let (server, c) = setup(true).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+                "object": "error", "status": 503, "code": "service_unavailable",
+                "message": "The change was saved, but the response could not be built in time.",
+                "additional_data": { "committed_resource_id": NEW_PAGE }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        mount_new_page(&server).await;
+        let t = c.create_task(&draft(&c), "k-503").await.unwrap();
+        assert_eq!(t.source.external_id, NEW_PAGE);
+        // The key is committed: a retry reads the page, nothing else.
+        c.create_task(&draft(&c), "k-503").await.unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(count(&reqs, "POST", "/v1/pages"), 1);
+    }
+
+    /// #1: a timed-out create (committed or not, we cannot tell) is not
+    /// repeated: the call and an immediate retry report NeedsReconciliation.
+    #[tokio::test]
+    async fn timed_out_create_needs_reconciliation() {
+        let store: Arc<dyn IdempotencyStore> = Arc::new(MemoryIdempotencyStore::default());
+        let (server, c) = setup_with(
+            true,
+            NotionOptions::default(),
+            Duration::from_millis(300),
+            Some(store.clone()),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(NEW_PAGE, "2026-11-08T10:00:00.000Z"))
+                    .set_delay(Duration::from_secs(2)),
+            )
+            .mount(&server)
+            .await;
+        let first = c.create_task(&draft(&c), "k-t").await.unwrap_err();
+        assert!(matches!(first, Error::NeedsReconciliation(_)), "{first:?}");
+        let retry = c.create_task(&draft(&c), "k-t").await.unwrap_err();
+        assert!(matches!(retry, Error::NeedsReconciliation(_)), "{retry:?}");
+
+        // Once the page shows up in Notion, the next attempt returns it.
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([page_json(
+                NEW_PAGE,
+                "2026-11-08T10:00:00.000Z"
+            )])))
+            .mount(&server)
+            .await;
+        let t = c.create_task(&draft(&c), "k-t").await.unwrap();
+        assert_eq!(t.source.external_id, NEW_PAGE);
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(count(&reqs, "POST", "/v1/pages"), 1);
+        let scoped = format!("notion:work/{DS}/k-t");
+        assert_eq!(
+            store.get(&scoped).await.unwrap(),
+            Some(KeyState::Committed {
+                page_id: NEW_PAGE.into()
+            })
+        );
+    }
+
+    /// #1: a pending key whose page never appeared is created again only
+    /// after `reconcile_after_secs`.
+    #[tokio::test]
+    async fn stale_pending_key_creates_again() {
+        let store: Arc<dyn IdempotencyStore> = Arc::new(MemoryIdempotencyStore::default());
+        let scoped = format!("notion:work/{DS}/k-old");
+        store
+            .put(
+                &scoped,
+                KeyState::Pending {
+                    started_at: Utc::now() - ChronoDuration::hours(1),
+                },
+            )
+            .await
+            .unwrap();
+        let (server, c) = setup_with(
+            true,
+            NotionOptions::default(),
+            Duration::from_secs(30),
+            Some(store.clone()),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(NEW_PAGE, "2026-11-08T10:00:00.000Z")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        c.create_task(&draft(&c), "k-old").await.unwrap();
+        assert!(matches!(
+            store.get(&scoped).await.unwrap(),
+            Some(KeyState::Committed { .. })
+        ));
+    }
+
+    /// #1: a rejected create (4xx) frees the key instead of leaving it pending.
+    #[tokio::test]
+    async fn rejected_create_clears_the_pending_key() {
+        let store: Arc<dyn IdempotencyStore> = Arc::new(MemoryIdempotencyStore::default());
+        let (server, c) = setup_with(
+            true,
+            NotionOptions::default(),
+            Duration::from_secs(30),
+            Some(store.clone()),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "object": "error", "status": 400, "code": "validation_error", "message": "bad"
+            })))
+            .mount(&server)
+            .await;
+        let err = c.create_task(&draft(&c), "k-bad").await.unwrap_err();
+        assert!(matches!(err, Error::Connector { .. }), "{err:?}");
+        assert_eq!(
+            store.get(&format!("notion:work/{DS}/k-bad")).await.unwrap(),
+            None
+        );
+    }
+
+    /// #2 and #8: the marker scan follows every result page and matches the
+    /// marker paragraph exactly (not `k-20` for `k-2`, not captured text
+    /// that happens to contain the marker).
+    #[tokio::test]
+    async fn marker_scan_paginates_and_matches_exactly() {
+        let (server, c) = setup(false).await;
+        let (p1, p2, p3) = (
+            "c0000000-0000-4000-8000-0000000000b1",
+            "c0000000-0000-4000-8000-0000000000b2",
+            "c0000000-0000-4000-8000-0000000000b3",
+        );
+        let query = format!("/v1/data_sources/{DS}/query");
+        Mock::given(method("POST"))
+            .and(path(&query))
+            .and(body_partial_json(json!({ "start_cursor": "next" })))
+            .respond_with(list(json!([page_json(p3, "2026-11-08T10:00:00.000Z")])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(&query))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "list", "has_more": true, "next_cursor": "next",
+                "results": [page_json(p1, "2026-11-08T10:00:00.000Z"), page_json(p2, "2026-11-08T10:00:00.000Z")]
+            })))
+            .mount(&server)
+            .await;
+        for (id, text) in [
+            (p1, "lifehub-key: k-20"),
+            (p2, "Captured: please see lifehub-key: k-2 in the thread"),
+            (p3, "lifehub-key: k-2"),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/blocks/{id}/children")))
+                .respond_with(list(json!([marker_block("b", text)])))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let t = c.create_task(&draft(&c), "k-2").await.unwrap();
+        assert_eq!(t.source.external_id, p3);
+    }
+
+    /// #8: prefix and embedded matches alone do not count; a page is created.
+    #[tokio::test]
+    async fn near_miss_markers_do_not_match() {
+        let (server, c) = setup(false).await;
+        let (p1, p2) = (
+            "c0000000-0000-4000-8000-0000000000b1",
+            "c0000000-0000-4000-8000-0000000000b2",
+        );
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([
+                page_json(p1, "2026-11-08T10:00:00.000Z"),
+                page_json(p2, "2026-11-08T10:00:00.000Z")
+            ])))
+            .mount(&server)
+            .await;
+        for (id, text) in [(p1, "lifehub-key: k-10"), (p2, "note: lifehub-key: k-1")] {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/blocks/{id}/children")))
+                .respond_with(list(json!([marker_block("b", text)])))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/pages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(NEW_PAGE, "2026-11-08T10:00:00.000Z")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let t = c.create_task(&draft(&c), "k-1").await.unwrap();
+        assert_eq!(t.source.external_id, NEW_PAGE);
+    }
+
+    /// #2: after an ambiguous create, the scan covers every page created
+    /// since, whatever its title is now (the user may have renamed it).
+    #[tokio::test]
+    async fn pending_scan_does_not_depend_on_title() {
+        let store: Arc<dyn IdempotencyStore> = Arc::new(MemoryIdempotencyStore::default());
+        let started = Utc::now() - ChronoDuration::seconds(30);
+        let scoped = format!("notion:work/{DS}/k-r");
+        store
+            .put(
+                &scoped,
+                KeyState::Pending {
+                    started_at: started,
+                },
+            )
+            .await
+            .unwrap();
+        let (server, c) = setup_with(
+            false,
+            NotionOptions::default(),
+            Duration::from_secs(30),
+            Some(store),
+        )
+        .await;
+        let renamed = "c0000000-0000-4000-8000-0000000000c1";
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .and(body_partial_json(
+                json!({ "filter": { "timestamp": "created_time" } }),
+            ))
+            .respond_with(list(json!([page_json(
+                renamed,
+                "2026-11-08T10:00:00.000Z"
+            )])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/blocks/{renamed}/children")))
+            .respond_with(list(json!([marker_block("b", "lifehub-key: k-r")])))
+            .mount(&server)
+            .await;
+        let mut d = draft(&c);
+        d.title = "Original title".into();
+        let t = c.create_task(&d, "k-r").await.unwrap();
+        assert_eq!(t.source.external_id, renamed);
+    }
+
+    /// #4: a page synced before and missing from a later full sync is
+    /// reported as removed, and check_pages explains why.
+    #[tokio::test]
+    async fn reconcile_reports_vanished_pages() {
+        let (server, c) = setup(true).await;
+        let (kept, deleted, moved, trashed) = (
+            "c0000000-0000-4000-8000-0000000000d0",
+            "c0000000-0000-4000-8000-0000000000d1",
+            "c0000000-0000-4000-8000-0000000000d2",
+            "c0000000-0000-4000-8000-0000000000d3",
+        );
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([page_json(kept, "2026-11-08T09:00:00.000Z")])))
+            .mount(&server)
+            .await;
+        let container = c.container("work", DS);
+        let changes = c
+            .reconcile(&container, &[kept.into(), deleted.replace('-', "")])
+            .await
+            .unwrap();
+        assert_eq!(changes.upserted.len(), 1);
+        let removed: Vec<_> = changes
+            .removed
+            .iter()
+            .map(|r| r.external_id.as_str())
+            .collect();
+        assert_eq!(removed, [deleted]);
+
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/pages/{deleted}")))
+            .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+                "object": "error", "status": 404, "code": "object_not_found", "message": "gone"
+            })))
+            .mount(&server)
+            .await;
+        let mut elsewhere = page_json(moved, "2026-11-08T09:00:00.000Z");
+        elsewhere["parent"] = json!({ "type": "data_source_id",
+            "data_source_id": "d5000000-0000-4000-8000-0000000000ee", "database_id": "x" });
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/pages/{moved}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(elsewhere))
+            .mount(&server)
+            .await;
+        let mut binned = page_json(trashed, "2026-11-08T09:00:00.000Z");
+        binned["in_trash"] = true.into();
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/pages/{trashed}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(binned))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/pages/{kept}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(kept, "2026-11-08T09:00:00.000Z")),
+            )
+            .mount(&server)
+            .await;
+        let checks = c
+            .check_pages(
+                &container,
+                &[deleted.into(), moved.into(), trashed.into(), kept.into()],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(checks[0].1, PageCheck::Gone));
+        assert!(matches!(
+            &checks[1].1,
+            PageCheck::Moved { data_source_id: Some(d) } if d == "d5000000-0000-4000-8000-0000000000ee"
+        ));
+        assert!(matches!(checks[2].1, PageCheck::Trashed));
+        assert!(matches!(checks[3].1, PageCheck::Live(_)));
+    }
+
+    /// #6: relations with `has_more` and people lists at the 25-entry limit
+    /// are completed from the paginated property endpoint.
+    #[tokio::test]
+    async fn truncated_relations_and_people_are_completed() {
+        let (server, c) = setup(true).await;
+        const PROJECT_PAGE: &str = "b0000000-0000-4000-8000-00000000a001";
+        const ALEX: &str = "a5000000-0000-4000-8000-000000000001";
+        let page_id = "c0000000-0000-4000-8000-0000000000f9";
+        let mut page = page_json(page_id, "2026-11-08T09:00:00.000Z");
+        let others: Vec<Value> = (0..25)
+            .map(|i| json!({ "object": "user", "id": format!("a5000000-0000-4000-8000-0000000001{i:02}") }))
+            .collect();
+        page["properties"]["Owner"]["people"] = Value::Array(others.clone());
+        page["properties"]["Project"] = json!({ "id": "pj%3A1", "type": "relation",
+            "relation": [{ "id": "b0000000-0000-4000-8000-00000000ff00" }], "has_more": true });
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/data_sources/{DS}/query")))
+            .respond_with(list(json!([page])))
+            .mount(&server)
+            .await;
+        let item =
+            |kind: &str, v: Value| json!({ "object": "property_item", "type": kind, kind: v });
+        // Relation: two pages of property items; the project is on the second.
+        Mock::given(method("GET"))
+            .and(path_regex(format!("^/v1/pages/{page_id}/properties/pj")))
+            .and(query_param("start_cursor", "r2"))
+            .respond_with(list(json!([item(
+                "relation",
+                json!({ "id": PROJECT_PAGE })
+            )])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(format!("^/v1/pages/{page_id}/properties/pj")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "list", "type": "property_item", "has_more": true, "next_cursor": "r2",
+                "results": [item("relation", json!({ "id": "b0000000-0000-4000-8000-00000000ff00" }))]
+            })))
+            .mount(&server)
+            .await;
+        // People: the 26th person is the one the directory knows.
+        let mut all: Vec<Value> = others.iter().map(|u| item("people", u.clone())).collect();
+        all.push(item("people", json!({ "object": "user", "id": ALEX })));
+        Mock::given(method("GET"))
+            .and(path_regex(format!("^/v1/pages/{page_id}/properties/ow")))
+            .respond_with(list(Value::Array(all)))
+            .mount(&server)
+            .await;
+
+        let mut dir = Directory::default();
+        dir.people.push(lifehub_core::model::Person {
+            id: "alex".into(),
+            name: "Alex".into(),
+            aliases: vec![],
+            emails: vec![],
+            identities: vec![lifehub_core::model::Identity {
+                connector: "notion".into(),
+                account: "work".into(),
+                external_id: ALEX.into(),
+            }],
+        });
+        dir.projects.push(Project {
+            id: "apollo".into(),
+            name: "Apollo".into(),
+            aliases: vec![],
+            keywords: vec![],
+            page: Some(SourceRef {
+                container: c.container("work", "workspace"),
+                external_id: PROJECT_PAGE.into(),
+            }),
+            task_containers: vec![],
+            calendar_containers: vec![],
+            people: vec![],
+        });
+        c.set_directory(dir);
+        let changes = c
+            .task_changes(&c.container("work", DS), None)
+            .await
+            .unwrap();
+        let t = &changes.upserted[0];
+        assert_eq!(t.project.as_deref(), Some("apollo"));
+        assert_eq!(t.assignees.len(), 26);
+        assert!(t.assignees.contains(&"alex".to_owned()));
     }
 
     #[test]

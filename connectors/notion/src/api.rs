@@ -29,6 +29,8 @@ pub struct ApiErrorBody {
     pub code: String,
     #[serde(default)]
     pub message: String,
+    #[serde(default)]
+    pub additional_data: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +82,9 @@ pub struct RichText {
     pub plain_text: String,
     #[serde(default)]
     pub href: Option<String>,
+    /// `text`, `mention` or `equation`.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
 }
 
 pub fn plain_text(items: &[RichText]) -> String {
@@ -272,6 +277,23 @@ impl PropertyValue {
         }
     }
 
+    /// `true` when [`PropertyValue::simplify`] drops information: links,
+    /// mentions or equations in text, file URLs, a date's time zone, or a
+    /// type lifehub does not model.
+    pub fn is_lossy(&self) -> bool {
+        match self {
+            PropertyValue::Title(t) | PropertyValue::RichText(t) => t
+                .iter()
+                .any(|r| r.href.is_some() || r.kind.as_deref().is_some_and(|k| k != "text")),
+            PropertyValue::Files(names) => !names.is_empty(),
+            PropertyValue::Date(Some(d)) | PropertyValue::Formula(FormulaValue::Date(Some(d))) => {
+                d.time_zone.is_some()
+            }
+            PropertyValue::Formula(FormulaValue::Other(_)) | PropertyValue::Other { .. } => true,
+            _ => false,
+        }
+    }
+
     /// A compact JSON form for `Task::extra` and the dev CLI: strings for
     /// text and options, arrays for multi-values, ids for people/relations.
     pub fn simplify(&self) -> Value {
@@ -320,35 +342,89 @@ impl PropertyValue {
     }
 }
 
-fn properties_from_map<'de, D>(d: D) -> Result<BTreeMap<String, PropertyValue>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = BTreeMap::<String, Value>::deserialize(d)?;
-    Ok(raw
-        .into_iter()
-        .map(|(k, v)| (k, PropertyValue::parse(&v)))
-        .collect())
+/// Page objects cap people at 25 entries (without a flag) and relations at
+/// 25 references (with `has_more`).
+pub const PAGE_REFERENCE_LIMIT: usize = 25;
+
+#[derive(Deserialize)]
+struct RawPage {
+    id: String,
+    created_time: DateTime<Utc>,
+    last_edited_time: DateTime<Utc>,
+    #[serde(default)]
+    in_trash: bool,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    url: Option<String>,
+    parent: Parent,
+    #[serde(default)]
+    properties: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(from = "RawPage")]
 pub struct Page {
     pub id: String,
     pub created_time: DateTime<Utc>,
     pub last_edited_time: DateTime<Utc>,
-    #[serde(default)]
     pub in_trash: bool,
     /// Pre-2025 name for `in_trash`; still sent by some responses.
-    #[serde(default)]
     pub archived: bool,
-    #[serde(default)]
     pub url: Option<String>,
     pub parent: Parent,
-    #[serde(default, deserialize_with = "properties_from_map")]
     pub properties: BTreeMap<String, PropertyValue>,
+    /// Each property exactly as Notion sent it, for lossless `extra` values.
+    pub raw_properties: BTreeMap<String, Value>,
+    /// Property name → property id (URL-encoded, as the API returns it).
+    pub property_ids: BTreeMap<String, String>,
+    /// Properties whose values the page object may have cut short.
+    pub truncated: Vec<String>,
+}
+
+impl From<RawPage> for Page {
+    fn from(r: RawPage) -> Self {
+        let mut page = Page {
+            id: r.id,
+            created_time: r.created_time,
+            last_edited_time: r.last_edited_time,
+            in_trash: r.in_trash,
+            archived: r.archived,
+            url: r.url,
+            parent: r.parent,
+            properties: BTreeMap::new(),
+            raw_properties: BTreeMap::new(),
+            property_ids: BTreeMap::new(),
+            truncated: Vec::new(),
+        };
+        for (name, raw) in r.properties {
+            if let Some(id) = raw.get("id").and_then(Value::as_str) {
+                page.property_ids.insert(name.clone(), id.to_owned());
+            }
+            page.set_property(&name, raw);
+        }
+        page
+    }
 }
 
 impl Page {
+    /// Replaces one property value (parsed and raw) and recomputes whether
+    /// it may be truncated.
+    pub fn set_property(&mut self, name: &str, raw: Value) {
+        let value = PropertyValue::parse(&raw);
+        let truncated = match &value {
+            PropertyValue::Relation { has_more, .. } => *has_more,
+            PropertyValue::People(users) => users.len() >= PAGE_REFERENCE_LIMIT,
+            _ => false,
+        };
+        self.truncated.retain(|n| n != name);
+        if truncated {
+            self.truncated.push(name.to_owned());
+        }
+        self.properties.insert(name.to_owned(), value);
+        self.raw_properties.insert(name.to_owned(), raw);
+    }
+
     pub fn is_trashed(&self) -> bool {
         self.in_trash || self.archived
     }

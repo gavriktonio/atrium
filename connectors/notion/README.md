@@ -22,7 +22,8 @@ the hub config:
 ```yaml
 idempotency_property: lifehub_id   # rich-text property; default: one named lifehub_id / "lifehub key"
 sync_overlap_secs: 60               # re-read window when polling by last_edited_time
-dedupe_window_days: 7               # how far back to look for a body-marked duplicate
+dedupe_window_days: 7               # same-title marker scan window when the store has no record
+reconcile_after_secs: 600           # after an ambiguous create, refuse to create again this long
 classify:
   overrides:                         # data source or database id → tasks | calendar | projects | other
     "1f2e...": calendar
@@ -36,11 +37,35 @@ and `connector.rs`.
 
 ## Idempotent creates
 
-The outbox retries `create_task` with the same key. If the data source has a
-rich-text key property, the key is stored there and looked up with an exact
-filter. Otherwise it is written as the last paragraph of the page body
-(`lifehub-key: <key>`, in grey), and same-title pages from the last week
-are checked for it. A hidden `lifehub_id` property is the cheaper option.
+The outbox retries `create_task` with the same key.
+- Calls with the same key are serialised in-process.
+- An `IdempotencyStore` records `Pending` before sending and `Committed`
+  (page id) after. The hub should pass a SQLite-backed store with
+  `with_idempotency_store`; the default `MemoryIdempotencyStore` forgets on
+  restart.
+- The key is also written to Notion: in a rich-text key property if the
+  data source has one (exact filter), otherwise as an exact
+  `lifehub-key: <key>` marker paragraph at the end of the body. The marker
+  scan follows every result page. After an ambiguous attempt it checks all
+  pages created since that attempt, whatever their title.
+- A create that times out or fails with a 5xx after sending is never
+  repeated on the spot. If Notion reports
+  `additional_data.committed_resource_id`, that page is returned.
+  Otherwise the call fails with `Error::NeedsReconciliation`. Later
+  attempts look again and only create once `reconcile_after_secs` have
+  passed without the page appearing.
+
+A hidden `lifehub_id` property is the cheaper fallback.
+
+## Sync and reconciliation
+
+- `task_changes(container, None)` is a full inventory.
+- `task_changes` with a cursor returns pages edited since the cursor. It
+  cannot see pages that vanish: deleted, unshared or moved.
+- `reconcile(container, known_ids)` diffs a full sync against the ids the
+  hub already has, and reports missing pages in `removed`.
+- `check_pages` reports for each id whether it is live, trashed, gone or
+  moved.
 
 ## Dev CLI
 

@@ -7,6 +7,7 @@
 //! - [`discovery`]: project pages → databases → data sources, classified.
 //! - [`connector`]: the `lifehub_core` connector traits.
 //! - [`draft`]: mapping YAML skeletons for the mapping wizard.
+//! - [`idempotency`]: key → page records for idempotent creates.
 //!
 //! Owned by track M1.
 
@@ -16,6 +17,7 @@ pub mod connector;
 pub mod discovery;
 pub mod draft;
 pub mod engine;
+pub mod idempotency;
 pub mod schema;
 
 pub use client::{NotionClient, NotionError};

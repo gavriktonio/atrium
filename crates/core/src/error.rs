@@ -18,6 +18,11 @@ pub enum Error {
     RateLimited(u64),
     #[error("unavailable: {0}")]
     Unavailable(String),
+    /// A write may or may not have been applied (timeout or server error
+    /// after it was sent). Retry later with the same idempotency key; the
+    /// connector checks the target before writing again.
+    #[error("needs reconciliation: {0}")]
+    NeedsReconciliation(String),
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
 }

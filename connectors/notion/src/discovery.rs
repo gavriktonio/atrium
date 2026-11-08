@@ -437,6 +437,11 @@ impl Discoverer<'_> {
             let root = normalize_id(root);
             for block in self.client.block_children_all(&root).await? {
                 match block.kind.as_str() {
+                    "child_page"
+                        if matches_any(
+                            block.child_title().unwrap_or_default(),
+                            &self.opts.archive_keywords,
+                        ) => {}
                     "child_page" => {
                         let mut containers = Vec::new();
                         for db in self.databases_under(&block.id, 0).await? {
@@ -912,6 +917,14 @@ mod tests {
             format!("/v1/blocks/{root}/children"),
             list(json!([
                 block(proj, "child_page", "Apollo", true),
+                // An archive page directly under the root is not a project
+                // (no mock for its children: crawling it would fail the test).
+                block(
+                    "abababab-0000-4000-8000-000000000000",
+                    "child_page",
+                    "Archive",
+                    true
+                ),
                 block(
                     "dddddddd-0000-4000-8000-000000000000",
                     "child_database",

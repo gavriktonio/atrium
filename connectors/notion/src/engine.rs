@@ -93,14 +93,20 @@ impl Directory {
         })
     }
 
-    fn project_for_container(&self, container: &ContainerRef) -> Option<&Project> {
-        self.projects.iter().find(|p| {
+    /// The project a container implies: only when exactly one project
+    /// lists it. A task database shared by several projects implies none.
+    fn sole_project_for_container(&self, container: &ContainerRef) -> Option<&Project> {
+        let mut owners = self.projects.iter().filter(|p| {
             p.task_containers.iter().any(|c| {
                 c.connector == container.connector
                     && c.account == container.account
                     && same_id(&c.container_id, &container.container_id)
             })
-        })
+        });
+        match (owners.next(), owners.next()) {
+            (Some(p), None) => Some(p),
+            _ => None,
+        }
     }
 }
 
@@ -492,26 +498,40 @@ impl TaskMapper {
     pub fn to_task(&self, page: &Page, dir: &Directory) -> Result<Task> {
         let mut extra = Map::new();
         let get = |b| bound_value(b, page);
-        // Keeps a mapped value that did not resolve, so nothing is lost.
+        // Keeps the original payload of a mapped value whenever the
+        // canonical field does not capture all of it, so nothing is lost.
         let mut keep = |b: &Bound, v: &PropertyValue| {
             if !is_empty(v) {
-                extra.insert(b.name().to_owned(), v.simplify());
+                let raw = page
+                    .raw_properties
+                    .get(b.name())
+                    .cloned()
+                    .unwrap_or_else(|| v.simplify());
+                extra.insert(b.name().to_owned(), raw);
             }
         };
 
-        let title = get(&self.title)
-            .map(|(_, v)| match v {
-                PropertyValue::Formula(FormulaValue::String(s)) => s.clone().unwrap_or_default(),
-                other => match other.simplify() {
-                    Value::String(s) => s,
-                    _ => String::new(),
-                },
-            })
-            .unwrap_or_else(|| page.title());
+        let title = match get(&self.title) {
+            Some((b, v)) => {
+                if v.is_lossy() {
+                    keep(b, v);
+                }
+                match v {
+                    PropertyValue::Formula(FormulaValue::String(s)) => {
+                        s.clone().unwrap_or_default()
+                    }
+                    other => match other.simplify() {
+                        Value::String(s) => s,
+                        _ => String::new(),
+                    },
+                }
+            }
+            None => page.title(),
+        };
 
         let status = get(&self.status).and_then(|(b, v)| {
             let r = self.read_status(b, v);
-            if r.is_none() {
+            if r.is_none() || multi_valued(v) {
                 keep(b, v);
             }
             r
@@ -524,30 +544,33 @@ impl TaskMapper {
                     b.mapping.values.get(&n).and_then(|c| canonical(c))
                 }
             });
-            if r.is_none() {
+            if r.is_none() || multi_valued(v) {
                 keep(b, v);
             }
             r
         });
         let due = get(&self.due).and_then(|(b, v)| {
             let r = read_date(v);
-            if r.is_none() {
+            // A time, an end or a time zone does not fit a due date.
+            if r.is_none() || date_has_detail(v) {
                 keep(b, v);
             }
             r
         });
-        let project = get(&self.project)
-            .and_then(|(b, v)| {
+        let project = match get(&self.project) {
+            Some((b, v)) if !is_empty(v) => {
                 let r = self.read_project(b, v, dir);
-                if r.is_none() {
+                if r.is_none() || multi_valued(v) {
                     keep(b, v);
                 }
+                // A value that does not resolve stays unresolved; it does not
+                // fall back to the container's project.
                 r
-            })
-            .or_else(|| {
-                dir.project_for_container(&self.container)
-                    .map(|p| p.id.clone())
-            });
+            }
+            _ => dir
+                .sole_project_for_container(&self.container)
+                .map(|p| p.id.clone()),
+        };
         let assignees = get(&self.assignee)
             .map(|(b, v)| {
                 let (ids, unresolved) = self.read_people(b, v, dir);
@@ -560,7 +583,11 @@ impl TaskMapper {
 
         for name in &self.passthrough {
             if let Some(v) = page.properties.get(name) {
-                extra.insert(name.clone(), v.simplify());
+                let value = match page.raw_properties.get(name) {
+                    Some(raw) if v.is_lossy() => raw.clone(),
+                    _ => v.simplify(),
+                };
+                extra.insert(name.clone(), value);
             }
         }
 
@@ -800,7 +827,7 @@ impl TaskMapper {
     ) -> Result<()> {
         let Some(b) = self.project.as_ref() else {
             // A project's own task database implies the project.
-            return match dir.project_for_container(&self.container) {
+            return match dir.sole_project_for_container(&self.container) {
                 Some(p) if p.id == project => Ok(()),
                 _ => Err(Error::Mapping(format!(
                     "project is not mapped for data source {:?}, and it does not belong to project {project:?}",
@@ -897,6 +924,30 @@ impl TaskMapper {
                     .map(|p| p.name.clone())
             })
             .ok_or_else(|| b.err(format!("no source value for person {person:?}")))
+    }
+}
+
+/// More than one option or reference: a single canonical value drops the rest.
+fn multi_valued(v: &PropertyValue) -> bool {
+    match v {
+        PropertyValue::MultiSelect(os) => os.len() > 1,
+        PropertyValue::Relation { ids, .. } => ids.len() > 1,
+        _ => false,
+    }
+}
+
+fn date_has_detail(v: &PropertyValue) -> bool {
+    match v {
+        PropertyValue::Date(Some(d)) | PropertyValue::Formula(FormulaValue::Date(Some(d))) => {
+            d.has_time() || d.is_range() || d.time_zone.is_some()
+        }
+        PropertyValue::Rollup(r) => r.get("date").is_some_and(|d| {
+            d.get("end").is_some_and(|e| !e.is_null())
+                || d.get("start")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.len() > 10)
+        }),
+        _ => false,
     }
 }
 
@@ -1009,8 +1060,7 @@ passthrough: ["Sprint", "Estimate", "Ticket"]
     }
 
     fn set(page: &mut Page, name: &str, raw: Value) {
-        page.properties
-            .insert(name.into(), PropertyValue::parse(&raw));
+        page.set_property(name, raw);
     }
 
     #[test]
@@ -1050,8 +1100,161 @@ passthrough: ["Sprint", "Estimate", "Ticket"]
         let t = mapper().to_task(&p, &directory()).unwrap();
         assert_eq!(t.status, None);
         assert_eq!(t.project, None);
-        assert_eq!(t.extra["Stage"], json!("Triage"));
-        assert_eq!(t.extra["Project"], json!(["unknown"]));
+        // The original payloads, exactly as Notion sent them.
+        assert_eq!(
+            t.extra["Stage"],
+            json!({ "type": "status", "status": { "name": "Triage" } })
+        );
+        assert_eq!(
+            t.extra["Project"],
+            json!({ "type": "relation", "relation": [{ "id": "unknown" }] })
+        );
+    }
+
+    fn two_projects_sharing(c: ContainerRef) -> Directory {
+        let mut dir = directory();
+        let mut other = dir.projects[0].clone();
+        other.id = "zeus".into();
+        other.page = None;
+        dir.projects[0].task_containers.push(c.clone());
+        other.task_containers.push(c);
+        dir.projects.push(other);
+        dir
+    }
+
+    #[test]
+    fn shared_container_implies_no_project() {
+        let mut p = page();
+        set(
+            &mut p,
+            "Project",
+            json!({ "type": "relation", "relation": [] }),
+        );
+        let t = mapper()
+            .to_task(&p, &two_projects_sharing(container()))
+            .unwrap();
+        assert_eq!(t.project, None);
+
+        // Unmapped project field, shared container: writing a project fails
+        // instead of silently picking one.
+        let mut m = mapping();
+        m.fields.project = None;
+        let unmapped = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let draft = TaskDraft {
+            title: "x".into(),
+            project: Some("apollo".into()),
+            ..TaskDraft::default()
+        };
+        assert!(
+            unmapped
+                .draft_properties(&draft, &two_projects_sharing(container()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unresolved_relation_does_not_fall_back_to_container() {
+        let mut dir = directory();
+        dir.projects[0].task_containers.push(container());
+        let mut p = page();
+        set(
+            &mut p,
+            "Project",
+            json!({ "type": "relation", "relation": [{ "id": "b0000000-0000-4000-8000-00000000ffff" }] }),
+        );
+        let t = mapper().to_task(&p, &dir).unwrap();
+        assert_eq!(t.project, None);
+        assert!(t.extra.contains_key("Project"));
+    }
+
+    #[test]
+    fn timed_and_ranged_due_dates_keep_the_original() {
+        let m = mapper();
+        let dir = directory();
+        for date in [
+            json!({ "start": "2026-11-20T09:30:00.000+01:00", "end": null, "time_zone": null }),
+            json!({ "start": "2026-11-20", "end": "2026-11-22", "time_zone": null }),
+            json!({ "start": "2026-11-20T09:30:00.000", "end": null, "time_zone": "Europe/Amsterdam" }),
+        ] {
+            let raw = json!({ "id": "dl%3A1", "type": "date", "date": date });
+            let mut p = page();
+            set(&mut p, "Deadline", raw.clone());
+            let t = m.to_task(&p, &dir).unwrap();
+            assert_eq!(t.due, NaiveDate::from_ymd_opt(2026, 11, 20));
+            assert_eq!(t.extra["Deadline"], raw);
+        }
+        // A plain date is fully captured by `due`.
+        let t = m.to_task(&page(), &dir).unwrap();
+        assert!(!t.extra.contains_key("Deadline"));
+    }
+
+    #[test]
+    fn multi_values_keep_the_original() {
+        let ds: crate::api::DataSource = serde_json::from_value(json!({
+            "id": "ds-tags", "parent": { "type": "database_id", "database_id": "db-tags" },
+            "title": [{ "plain_text": "Tags" }],
+            "properties": {
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "Tags": { "id": "t", "name": "Tags", "type": "multi_select",
+                    "multi_select": { "options": [{ "name": "P1" }, { "name": "Weird" }] } },
+                "Project": { "id": "r", "name": "Project", "type": "relation", "relation": {} }
+            }
+        }))
+        .unwrap();
+        let m = Mapping::from_yaml(
+            r#"
+source: notion:work/ds-tags
+fields:
+  priority: { property: "Tags", values: { "P1": high } }
+  project:  { property: "Project", relation: projects }
+"#,
+        )
+        .unwrap();
+        let mapper = TaskMapper::new(container(), &m, Schema::from_data_source(&ds)).unwrap();
+        let tags = json!({ "type": "multi_select", "multi_select": [{ "name": "P1" }, { "name": "Weird" }] });
+        let relation = json!({ "type": "relation", "relation": [
+            { "id": PROJECT_PAGE }, { "id": "b0000000-0000-4000-8000-00000000ffff" }
+        ] });
+        let page: Page = serde_json::from_value(json!({
+            "id": "p1", "created_time": "2026-11-01T00:00:00Z", "last_edited_time": "2026-11-02T00:00:00Z",
+            "parent": { "type": "data_source_id", "data_source_id": "ds-tags" },
+            "properties": {
+                "Name": { "type": "title", "title": [{ "plain_text": "Mixed" }] },
+                "Tags": tags, "Project": relation
+            }
+        }))
+        .unwrap();
+        let t = mapper.to_task(&page, &directory()).unwrap();
+        assert_eq!(t.priority, Some(Priority::High));
+        assert_eq!(t.project.as_deref(), Some("apollo"));
+        assert_eq!(t.extra["Tags"], tags);
+        assert_eq!(t.extra["Project"], relation);
+    }
+
+    #[test]
+    fn lossy_passthrough_keeps_the_original() {
+        let mut m = mapping();
+        m.passthrough = vec!["Notes".into(), "Files".into(), "Plain".into()];
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let notes = json!({ "type": "rich_text", "rich_text": [
+            { "type": "text", "plain_text": "see ", "href": null },
+            { "type": "text", "plain_text": "spec", "href": "https://example.com/spec" }
+        ] });
+        let files = json!({ "type": "files", "files": [
+            { "name": "plan.pdf", "type": "external", "external": { "url": "https://example.com/plan.pdf" } }
+        ] });
+        let mut p = page();
+        set(&mut p, "Notes", notes.clone());
+        set(&mut p, "Files", files.clone());
+        set(
+            &mut p,
+            "Plain",
+            json!({ "type": "rich_text", "rich_text": [{ "type": "text", "plain_text": "just text" }] }),
+        );
+        let t = mapper.to_task(&p, &directory()).unwrap();
+        assert_eq!(t.extra["Notes"], notes);
+        assert_eq!(t.extra["Files"], files);
+        assert_eq!(t.extra["Plain"], json!("just text"));
     }
 
     #[test]

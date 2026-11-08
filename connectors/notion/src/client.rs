@@ -29,11 +29,16 @@ pub enum NotionError {
         status: u16,
         code: String,
         message: String,
+        /// `additional_data.committed_resource_id`: Notion saved the write
+        /// (e.g. created this page) but could not build the response.
+        committed_resource_id: Option<String>,
     },
     #[error("notion rate limited, retry after {retry_after}s")]
     RateLimited { retry_after: u64 },
-    #[error("notion transport: {0}")]
-    Transport(String),
+    /// No usable response. `maybe_sent` is false only when the request
+    /// certainly never reached Notion (connection refused, bad request).
+    #[error("notion transport: {message}")]
+    Transport { message: String, maybe_sent: bool },
     #[error("notion response: {0}")]
     Decode(String),
 }
@@ -45,6 +50,16 @@ impl NotionError {
             _ => None,
         }
     }
+
+    /// For a write: Notion may or may not have applied it (timeout, or a
+    /// 5xx after the request was sent). Repeating the write is unsafe.
+    pub fn is_ambiguous(&self) -> bool {
+        match self {
+            NotionError::Transport { maybe_sent, .. } => *maybe_sent,
+            NotionError::Api { status, .. } => matches!(status, 500 | 502 | 503 | 504),
+            _ => false,
+        }
+    }
 }
 
 impl From<NotionError> for lifehub_core::Error {
@@ -52,11 +67,14 @@ impl From<NotionError> for lifehub_core::Error {
         use lifehub_core::Error;
         match e {
             NotionError::RateLimited { retry_after } => Error::RateLimited(retry_after),
-            NotionError::Transport(m) => Error::Unavailable(format!("notion: {m}")),
+            NotionError::Transport { message, .. } => {
+                Error::Unavailable(format!("notion: {message}"))
+            }
             NotionError::Api {
                 status,
                 code,
                 message,
+                ..
             } => match (status, code.as_str()) {
                 (404, _) | (_, "object_not_found") => Error::NotFound(message),
                 (429, _) => Error::RateLimited(1),
@@ -71,36 +89,62 @@ impl From<NotionError> for lifehub_core::Error {
 type NResult<T> = std::result::Result<T, NotionError>;
 
 /// Spaces requests at least `min_interval` apart and lets a `Retry-After`
-/// pause every request on the same token.
+/// pause every request on the same token, including requests that already
+/// hold a slot: the cooldown is checked again at dispatch time.
 #[derive(Debug)]
 pub struct RateLimiter {
     min_interval: Duration,
-    next: Mutex<Instant>,
+    state: Mutex<LimiterState>,
+}
+
+#[derive(Debug)]
+struct LimiterState {
+    /// Earliest time for the next reserved slot.
+    next: Instant,
+    /// No request is dispatched before this.
+    paused_until: Instant,
 }
 
 impl RateLimiter {
     pub fn new(min_interval: Duration) -> Self {
+        let now = Instant::now();
         Self {
             min_interval,
-            next: Mutex::new(Instant::now()),
+            state: Mutex::new(LimiterState {
+                next: now,
+                paused_until: now,
+            }),
         }
     }
 
-    /// Waits for this caller's slot.
+    /// Waits for this caller's slot, then for any cooldown that started
+    /// while it was waiting.
     pub async fn acquire(&self) {
-        let at = {
-            let mut next = self.next.lock().expect("rate limiter poisoned");
-            let at = (*next).max(Instant::now());
-            *next = at + self.min_interval;
-            at
-        };
-        sleep_until(at).await;
+        loop {
+            let at = {
+                let mut st = self.state.lock().expect("rate limiter poisoned");
+                let at = st.next.max(st.paused_until).max(Instant::now());
+                st.next = at + self.min_interval;
+                at
+            };
+            sleep_until(at).await;
+            let paused_until = self
+                .state
+                .lock()
+                .expect("rate limiter poisoned")
+                .paused_until;
+            if Instant::now() >= paused_until {
+                return;
+            }
+            // A Retry-After arrived while we slept: take a slot after it.
+        }
     }
 
-    /// No request is sent before `until`.
+    /// No request is dispatched before `until`.
     pub fn pause_until(&self, until: Instant) {
-        let mut next = self.next.lock().expect("rate limiter poisoned");
-        *next = (*next).max(until);
+        let mut st = self.state.lock().expect("rate limiter poisoned");
+        st.paused_until = st.paused_until.max(until);
+        st.next = st.next.max(until);
     }
 }
 
@@ -240,14 +284,19 @@ impl NotionClient {
                     self.backoff(attempt, None);
                     continue;
                 }
-                Err(e) => return Err(NotionError::Transport(e.to_string())),
+                Err(e) => {
+                    return Err(NotionError::Transport {
+                        maybe_sent: !(e.is_connect() || e.is_builder()),
+                        message: e.to_string(),
+                    });
+                }
             };
             let status = resp.status();
             if status.is_success() {
-                let bytes = resp
-                    .bytes()
-                    .await
-                    .map_err(|e| NotionError::Transport(e.to_string()))?;
+                let bytes = resp.bytes().await.map_err(|e| NotionError::Transport {
+                    message: e.to_string(),
+                    maybe_sent: true,
+                })?;
                 return serde_json::from_slice(&bytes)
                     .map_err(|e| NotionError::Decode(format!("{path}: {e}")));
             }
@@ -264,15 +313,24 @@ impl NotionClient {
                 continue;
             }
             if rejected {
-                return Err(NotionError::RateLimited {
-                    retry_after: retry_after.unwrap_or(1),
-                });
+                // Out of retries: still make every other request on this token wait.
+                let retry_after = retry_after.unwrap_or(1);
+                self.inner
+                    .limiter
+                    .pause_until(Instant::now() + Duration::from_secs(retry_after));
+                return Err(NotionError::RateLimited { retry_after });
             }
             let text = resp.text().await.unwrap_or_default();
             let parsed: Option<ApiErrorBody> = serde_json::from_str(&text).ok();
             return Err(match parsed {
                 Some(b) => NotionError::Api {
                     status: status.as_u16(),
+                    committed_resource_id: b
+                        .additional_data
+                        .as_ref()
+                        .and_then(|d| d.get("committed_resource_id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     code: b.code,
                     message: b.message,
                 },
@@ -280,6 +338,7 @@ impl NotionClient {
                     status: status.as_u16(),
                     code: String::new(),
                     message: text.chars().take(200).collect(),
+                    committed_resource_id: None,
                 },
             });
         }
@@ -429,6 +488,38 @@ impl NotionClient {
                 .send(
                     Method::GET,
                     &format!("/v1/blocks/{id}/children"),
+                    &query,
+                    None,
+                    Repeat::Safe,
+                )
+                .await?;
+            out.extend(page.results);
+            match (page.has_more, page.next_cursor) {
+                (true, Some(c)) => cursor = Some(c),
+                _ => return Ok(out),
+            }
+        }
+    }
+
+    /// All items of one page property (`GET /v1/pages/{id}/properties/{prop}`),
+    /// for relation/people values the page object truncates at 25.
+    /// `property_id` is passed as returned by the API (already URL-encoded).
+    pub async fn property_items_all(
+        &self,
+        page_id: &str,
+        property_id: &str,
+    ) -> NResult<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut query = vec![("page_size", "100".to_owned())];
+            if let Some(c) = &cursor {
+                query.push(("start_cursor", c.clone()));
+            }
+            let page: ListResponse<Value> = self
+                .send(
+                    Method::GET,
+                    &format!("/v1/pages/{page_id}/properties/{property_id}"),
                     &query,
                     None,
                     Repeat::Safe,
@@ -672,6 +763,92 @@ mod tests {
     fn debug_hides_token() {
         let c = NotionClient::new("secret-test-token");
         assert!(!format!("{c:?}").contains("secret"));
+    }
+
+    /// #3: a Retry-After that arrives while callers already hold slots
+    /// delays them too, and they stay spaced out afterwards.
+    #[tokio::test(start_paused = true)]
+    async fn pause_mid_wait_delays_reserved_slots() {
+        let l = Arc::new(RateLimiter::new(Duration::from_millis(100)));
+        let start = Instant::now();
+        l.acquire().await;
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let l = l.clone();
+                tokio::spawn(async move {
+                    l.acquire().await;
+                    start.elapsed()
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        l.pause_until(start + Duration::from_secs(5));
+        let mut done = Vec::new();
+        for w in waiters {
+            done.push(w.await.unwrap());
+        }
+        done.sort();
+        assert!(done[0] >= Duration::from_secs(5), "{done:?}");
+        assert!(done[1] - done[0] >= Duration::from_millis(100), "{done:?}");
+        assert!(done[2] - done[1] >= Duration::from_millis(100), "{done:?}");
+    }
+
+    /// #3: when retries run out on a 429, its Retry-After still pauses the
+    /// next request on the same token.
+    #[tokio::test]
+    async fn exhausted_429_pauses_the_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/pages/p1"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "1"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/pages/p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page_json("p2")))
+            .mount(&server)
+            .await;
+        let c = NotionClient::with_options(
+            "t",
+            ClientOptions {
+                base_url: server.uri(),
+                min_interval: Duration::from_millis(1),
+                max_retries: 0,
+                timeout: Duration::from_secs(5),
+            },
+        );
+        let err = c.retrieve_page("p1").await.unwrap_err();
+        assert!(matches!(err, NotionError::RateLimited { retry_after: 1 }));
+        let started = std::time::Instant::now();
+        c.retrieve_page("p2").await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(950));
+    }
+
+    #[test]
+    fn ambiguous_write_errors() {
+        let api = |status| NotionError::Api {
+            status,
+            code: String::new(),
+            message: String::new(),
+            committed_resource_id: None,
+        };
+        assert!(api(503).is_ambiguous());
+        assert!(api(504).is_ambiguous());
+        assert!(!api(400).is_ambiguous());
+        assert!(
+            NotionError::Transport {
+                message: "timeout".into(),
+                maybe_sent: true
+            }
+            .is_ambiguous()
+        );
+        assert!(
+            !NotionError::Transport {
+                message: "refused".into(),
+                maybe_sent: false
+            }
+            .is_ambiguous()
+        );
     }
 
     #[tokio::test(start_paused = true)]
