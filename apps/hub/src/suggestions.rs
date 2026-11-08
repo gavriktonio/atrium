@@ -11,9 +11,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    name: "suggestions/0001_init",
-    sql: "CREATE TABLE suggestions (
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "suggestions/0001_init",
+        sql: "CREATE TABLE suggestions (
               id TEXT PRIMARY KEY,
               client_id TEXT UNIQUE,
               status TEXT NOT NULL,
@@ -26,7 +27,13 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
               decided_at TEXT
           );
           CREATE INDEX suggestions_status ON suggestions (status, created_at);",
-}];
+    },
+    // Who accepted or dismissed it: an API token's name.
+    Migration {
+        name: "suggestions/0002_decided_by",
+        sql: "ALTER TABLE suggestions ADD COLUMN decided_by TEXT;",
+    },
+];
 
 /// How the suggestion's guesses were made.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -168,18 +175,26 @@ impl Store {
             .collect()
     }
 
-    /// Marks a pending suggestion accepted with the submitted draft and the
-    /// outbox entry that writes it. Returns false if it was not pending.
-    pub fn accept(&self, id: Uuid, draft: &TaskDraft, outbox_id: i64) -> anyhow::Result<bool> {
+    /// Marks a pending suggestion accepted by `by` with the submitted draft
+    /// and the outbox entry that writes it. Returns false if it was not
+    /// pending.
+    pub fn accept(
+        &self,
+        id: Uuid,
+        draft: &TaskDraft,
+        outbox_id: i64,
+        by: &str,
+    ) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
             "UPDATE suggestions SET status = 'accepted', accepted_draft = ?2, outbox_id = ?3,
-                 decided_at = ?4
+                 decided_at = ?4, decided_by = ?5
              WHERE id = ?1 AND status = 'pending'",
             params![
                 id.to_string(),
                 serde_json::to_string(draft)?,
                 outbox_id,
-                Utc::now().to_rfc3339()
+                Utc::now().to_rfc3339(),
+                by
             ],
         )?;
         Ok(n == 1)
@@ -193,14 +208,30 @@ impl Store {
         Ok(())
     }
 
-    /// Returns false if it was not pending.
-    pub fn dismiss(&self, id: Uuid) -> anyhow::Result<bool> {
+    /// Marks a pending suggestion dismissed by `by`. Returns false if it was
+    /// not pending.
+    pub fn dismiss(&self, id: Uuid, by: &str) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
-            "UPDATE suggestions SET status = 'dismissed', decided_at = ?2
+            "UPDATE suggestions SET status = 'dismissed', decided_at = ?2, decided_by = ?3
              WHERE id = ?1 AND status = 'pending'",
-            params![id.to_string(), Utc::now().to_rfc3339()],
+            params![id.to_string(), Utc::now().to_rfc3339(), by],
         )?;
         Ok(n == 1)
+    }
+
+    /// Who accepted or dismissed the suggestion, if it was decided.
+    #[cfg(test)]
+    pub fn decided_by(&self, id: Uuid) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT decided_by FROM suggestions WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     /// The task URL recorded in the audit log when an outbox entry was sent.
@@ -285,10 +316,12 @@ mod tests {
             .insert(&suggestion(), None, &GuessMeta::default())
             .unwrap()
             .suggestion;
-        assert!(st.dismiss(s.id).unwrap());
-        assert!(!st.dismiss(s.id).unwrap());
+        assert_eq!(st.decided_by(s.id).unwrap(), None);
+        assert!(st.dismiss(s.id, "edge").unwrap());
+        assert!(!st.dismiss(s.id, "hermes").unwrap());
         let row = st.get(s.id).unwrap().unwrap();
         assert_eq!(row.suggestion.status, SuggestionStatus::Dismissed);
+        assert_eq!(st.decided_by(s.id).unwrap().as_deref(), Some("edge"));
         assert!(st.get(Uuid::new_v4()).unwrap().is_none());
     }
 }

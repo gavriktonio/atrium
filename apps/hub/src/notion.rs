@@ -26,6 +26,8 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::tokens::CLI_ACTOR;
+
 pub const MIGRATIONS: &[Migration] = &[Migration {
     name: "notion/0001_idempotency",
     sql: "CREATE TABLE notion_idempotency (
@@ -200,6 +202,18 @@ pub enum Write {
         priority: Option<Priority>,
         due: Option<NaiveDate>,
     },
+}
+
+/// The outbox payload: the write, and who asked for it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Queued {
+    #[serde(flatten)]
+    pub write: Write,
+    /// The principal that queued the write (an API token's name, or `cli`).
+    /// Copied into the audit record. Absent in entries queued before it was
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
 }
 
 /// What happened to one outbox entry when it was sent.
@@ -472,17 +486,21 @@ impl Hub {
         Ok(())
     }
 
-    /// Queues a write for a writable account. Idempotent on `key`.
+    /// Queues a write for a writable account on behalf of `actor`, which
+    /// the audit record names. Idempotent on `key`.
     pub fn queue(
         &self,
         account: &str,
         action: &str,
         write: &Write,
         key: &str,
+        actor: &str,
     ) -> anyhow::Result<Enqueued> {
         self.require_writable(account)?;
         let connector = format!("notion:{account}");
-        let payload = serde_json::to_value(write)?;
+        // The flattened form of [`Queued`].
+        let mut payload = serde_json::to_value(write)?;
+        payload["actor"] = actor.into();
         Ok(self.outbox.enqueue(&NewEntry {
             idempotency_key: key,
             connector: &connector,
@@ -499,7 +517,7 @@ impl Hub {
         key: Option<String>,
     ) -> anyhow::Result<()> {
         let key = key.unwrap_or_else(|| format!("cli:{}", uuid::Uuid::new_v4()));
-        let queued = self.queue(account, action, &write, &key)?;
+        let queued = self.queue(account, action, &write, &key, CLI_ACTOR)?;
         println!("queued outbox #{} (key {key})", queued.id());
         self.flush(account).await.into_result()
     }
@@ -587,8 +605,8 @@ impl Hub {
             self.outbox.fail(claim, &e.to_string(), Retry::Never)?;
             return Err(e);
         }
-        let write: Write = match serde_json::from_value(entry.payload.clone()) {
-            Ok(w) => w,
+        let Queued { write, actor } = match serde_json::from_value(entry.payload.clone()) {
+            Ok(q) => q,
             Err(e) => {
                 let msg = format!("bad payload: {e}");
                 self.outbox.fail(claim, &msg, Retry::Never)?;
@@ -641,7 +659,7 @@ impl Hub {
             });
         match result {
             Ok(task) => {
-                let detail = json!({ "title": task.title, "url": task.url });
+                let detail = json!({ "title": task.title, "url": task.url, "actor": actor });
                 self.outbox.complete(
                     claim,
                     &AuditRecord {
@@ -809,5 +827,34 @@ mod tests {
         // The public `flush` command covers read-only accounts too.
         assert!(hub.run(NotionCommand::Flush).await.is_err());
         assert_eq!(hub.outbox.counts().unwrap(), vec![(Status::Failed, 1)]);
+    }
+
+    #[test]
+    fn queued_payloads_carry_the_actor_and_old_ones_still_load() {
+        let db = Db::open_in_memory().unwrap();
+        let hub = Hub::open(config(true), Path::new("config/example.yaml"), db).unwrap();
+        let write = Write::Create {
+            draft: TaskDraft {
+                title: "x".into(),
+                due: NaiveDate::from_ymd_opt(2026, 11, 13),
+                ..TaskDraft::default()
+            },
+        };
+        let queued = hub
+            .queue("personal", "task.create", &write, "k4", "hermes")
+            .unwrap();
+        let entry = hub.outbox.get(queued.id()).unwrap().unwrap();
+        assert_eq!(entry.payload["op"], "create");
+        let q: Queued = serde_json::from_value(entry.payload).unwrap();
+        assert_eq!(q.actor.as_deref(), Some("hermes"));
+        let Write::Create { draft } = q.write else {
+            panic!("not a create")
+        };
+        assert_eq!(draft.due, NaiveDate::from_ymd_opt(2026, 11, 13));
+
+        // Entries queued before the actor was recorded.
+        let old: Queued = serde_json::from_value(serde_json::to_value(&write).unwrap()).unwrap();
+        assert_eq!(old.actor, None);
+        assert!(matches!(old.write, Write::Create { .. }));
     }
 }

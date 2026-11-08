@@ -27,8 +27,9 @@ pub struct HubConfig {
     /// Directory with `mappings/` and `projects.yaml`, relative to the config file.
     #[serde(default = "default_config_dir")]
     pub config_dir: PathBuf,
-    /// Env var holding the bearer token for the HTTP API (`/v1/...`).
-    /// Without it the API is off and only `/health` is served.
+    /// Env var holding the legacy bearer token for the HTTP API (`/v1/...`),
+    /// which has every scope. Per-client tokens are created with
+    /// `lifehub-hub token create`.
     pub api_token_env: Option<String>,
     /// The user's own person: an id, name, alias or email from the people
     /// directory. Used for "can you…" captures and notes to self.
