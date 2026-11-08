@@ -656,7 +656,8 @@ async fn create_task_is_refused_for_read_only_accounts_and_without_scope() {
             "{res}"
         );
     }
-    let reader = s.token("reader", &["tasks:read"]);
+    // Write access elsewhere does not cover this account.
+    let reader = s.token("reader", &["tasks:read", "tasks:write:work"]);
     let (status, res) = s
         .call(
             "POST",
@@ -682,6 +683,42 @@ async fn create_task_is_refused_for_read_only_accounts_and_without_scope() {
     }
     assert!(s.api.hub.outbox().counts().unwrap().is_empty());
     assert_eq!(s.requests("POST", "/v1/pages").await, 0);
+}
+
+#[tokio::test]
+async fn writes_without_any_write_scope_are_refused_before_validation() {
+    let s = setup().await;
+    let reader = s.token("reader", &["tasks:read", "suggestions:write"]);
+    for (method, uri, body) in [
+        ("POST", "/v1/tasks", json!({ "title": "x", "project": "p" })),
+        (
+            "POST",
+            "/v1/tasks",
+            json!({ "title": "x", "database": "nope" }),
+        ),
+        ("POST", "/v1/tasks", json!({ "title": "x" })),
+        ("PATCH", "/v1/tasks/not-a-ref", json!({ "title": "x" })),
+        ("PATCH", "/v1/tasks/not-a-ref", json!({})),
+    ] {
+        let (status, res) = s.call(method, uri, &reader, Some(body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {res}");
+        assert_eq!(
+            res["error"], "token \"reader\" lacks the scope tasks:write",
+            "{method} {uri}"
+        );
+    }
+    // With some write scope, validation and the per-account check follow.
+    let writer = s.token("writer", &["tasks:write:personal"]);
+    let (status, res) = s
+        .call(
+            "POST",
+            "/v1/tasks",
+            &writer,
+            Some(json!({ "title": "x", "project": "p" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(res["error"], "unknown project \"p\"");
 }
 
 #[tokio::test]

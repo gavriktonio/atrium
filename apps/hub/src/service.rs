@@ -105,6 +105,25 @@ fn readable(api: &Api, p: &Principal) -> Result<Vec<String>> {
     Ok(p.readable_accounts(api.hub.accounts().iter().map(|a| a.id.as_str())))
 }
 
+/// 403 without any `tasks:write` scope, checked before a write's input is
+/// resolved or validated, so a token that may not write at all learns that
+/// first. The precise per-account check follows once the target is known.
+fn may_write_somewhere(p: &Principal) -> Result<()> {
+    let any = p
+        .scopes
+        .iter()
+        .any(|s| matches!(s, Scope::All | Scope::TasksWrite(_)));
+    if any {
+        Ok(())
+    } else {
+        Err(Forbidden {
+            principal: p.name.clone(),
+            scope: Scope::TasksWrite(None),
+        }
+        .into())
+    }
+}
+
 fn is_account(api: &Api, id: &str) -> bool {
     api.hub.accounts().iter().any(|a| a.id == id)
 }
@@ -469,6 +488,7 @@ fn written(api: &Api, outbox_id: i64, w: &Write) -> Result<Option<TaskItem>> {
 }
 
 pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Result<WriteResult> {
+    may_write_somewhere(p)?;
     let reg = api.registry();
     let Some(target) = target_of(&reg, req.database.as_deref(), req.project.as_deref())? else {
         return bad("give a database (a ref from list_projects) or a project id");
@@ -505,6 +525,7 @@ pub async fn update_task(
     r: &str,
     req: UpdateTaskRequest,
 ) -> Result<WriteResult> {
+    may_write_somewhere(p)?;
     let source = source_of(r)?;
     let account = source.container.account.clone();
     p.require(&Scope::TasksWrite(Some(account.clone())))?;
