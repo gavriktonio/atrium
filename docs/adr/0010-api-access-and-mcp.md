@@ -40,14 +40,15 @@ MCP with a token header, so there is no stdio shim to install on clients.
 "AI suggests, you confirm" is about work nobody asked for. When you ask an
 agent in a conversation to add a task, that request is the confirmation.
 So:
-- Interactive agents (Claude Code, Codex, T3, Hermes) get
-  `tasks:write:personal` and write straight through the outbox.
+- Interactive agents (Claude Code, Codex, T3, Hermes) get `tasks:write`
+  for the accounts they should write to (e.g. `tasks:write:personal`) and
+  write straight through the outbox.
 - Background flows (rules, and email later) get only `suggestions:write`.
   Their output waits as a suggestion until you accept it.
 - Reviewing suggestions (`suggestions:review`) is for surfaces where you
   are the one clicking: the edge app now, the dashboard later. Agents do not
   get it.
-- Read-only accounts (`writable: false`, the work Notion) stay read-only
+- Accounts with `writable: false` in the hub config stay read-only
   whatever a token says.
 
 ### Reads come from a local cache

@@ -295,6 +295,34 @@ answers 403 to a Host header like `antons-macbook-pro`. The tailnet policy
 has a grant from `tag:hermes-server` to the Mac on `tcp:11434` only. While
 the Mac sleeps, captures arrive without guesses.
 
+## Clients, tokens and background jobs (M4)
+
+Each client gets its own token with scopes ([ADR 0010](adr/0010-api-access-and-mcp.md),
+setup per client in [clients.md](clients.md)). As `lifehub` (see above):
+
+```sh
+lifehub-hub --config /etc/lifehub/hub.yaml token create claude-mac \
+  --scope tasks:read --scope tasks:write:personal --scope suggestions:write --scope search
+lifehub-hub --config /etc/lifehub/hub.yaml token list
+lifehub-hub --config /etc/lifehub/hub.yaml token revoke claude-mac
+```
+
+The token is printed once. The hub keeps only its SHA-256 hash; revoking
+takes effect on the next request. The `hub.api_token_env` token above keeps
+working (as `api_token_env`, every scope). The `/v1` API and `/mcp` are
+always mounted; without any token they answer 401.
+
+`serve` also runs:
+
+- **Task sync** every 60 s into a local cache (hourly full pass to catch
+  deleted or trashed pages). Check it with `lifehub-hub tasks sync` (one
+  pass) and `lifehub-hub tasks today`.
+- **Knowledge ingest** of the Notion project pages, 30 s after the first
+  registry refresh and then every 6 h; embeddings are retried every 15 min
+  while the embedders (Mac, PC) are asleep. `lifehub-hub kb stats`,
+  `kb search "<query>"`, `kb ingest`. Keyword search works without any
+  `kb:` config; vectors need the `kb.embedders` from `config/example.yaml`.
+
 ## Troubleshooting
 
 - **Restart loop right after boot**: the tailnet IP is not up yet. The unit
