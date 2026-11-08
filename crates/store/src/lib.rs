@@ -1,10 +1,18 @@
 //! SQLite storage shared by the hub's modules. Each module registers its own
 //! migrations under a unique name, and they are applied once, in order.
+//!
+//! [`outbox`] and [`audit`] are the shared write path: every write to an
+//! external system is enqueued in the outbox and recorded in the audit log.
+
+pub mod audit;
+pub mod outbox;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::backup::Backup;
+use rusqlite::{Connection, OpenFlags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -12,6 +20,13 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("store lock poisoned")]
     Poisoned,
+    #[error("invalid JSON payload: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The outbox entry is not claimed (in flight), so it cannot be completed or failed.
+    #[error("outbox entry {0} is not in flight")]
+    NotClaimed(i64),
+    #[error("integrity check failed: {0}")]
+    Integrity(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -72,9 +87,55 @@ impl Db {
         Ok(())
     }
 
+    /// Writes a consistent copy of the database to `dest` with SQLite's
+    /// online backup API, while other connections keep reading and writing.
+    /// The copy uses the rollback journal (a single self-contained file) and
+    /// is integrity-checked before this returns.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        let mut dst = Connection::open(dest)?;
+        {
+            let conn = self.conn()?;
+            let backup = Backup::new(&conn, &mut dst)?;
+            backup.run_to_completion(256, Duration::from_millis(10), None)?;
+        }
+        dst.pragma_update(None, "journal_mode", "DELETE")?;
+        integrity_check(&dst)
+    }
+
     /// Blocking access to the connection. Call from `spawn_blocking` in async code.
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| StoreError::Poisoned)
+    }
+}
+
+/// What [`verify`] found in a database file.
+#[derive(Debug)]
+pub struct VerifyReport {
+    /// Applied migrations, in the order they were applied.
+    pub migrations: Vec<String>,
+}
+
+/// Opens a database file read-only, runs `PRAGMA integrity_check` and lists
+/// its applied migrations. Used to test backups without touching them.
+pub fn verify(path: &Path) -> Result<VerifyReport> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    integrity_check(&conn)?;
+    let mut stmt = conn.prepare("SELECT name FROM schema_migrations ORDER BY rowid")?;
+    let migrations = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(VerifyReport { migrations })
+}
+
+fn integrity_check(conn: &Connection) -> Result<()> {
+    let result: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if result == "ok" {
+        Ok(())
+    } else {
+        Err(StoreError::Integrity(result))
     }
 }
 
@@ -97,5 +158,29 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn backup_produces_a_verified_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("live.sqlite")).unwrap();
+        db.migrate(&[Migration {
+            name: "test/0001",
+            sql: "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (42);",
+        }])
+        .unwrap();
+
+        let dest = dir.path().join("copy.sqlite");
+        db.backup_to(&dest).unwrap();
+
+        let report = verify(&dest).unwrap();
+        assert_eq!(report.migrations, ["test/0001"]);
+        let copy = Connection::open(&dest).unwrap();
+        let x: i64 = copy.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(x, 42);
+        let mode: String = copy
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
     }
 }
