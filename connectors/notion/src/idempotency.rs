@@ -42,6 +42,15 @@ pub enum Resolution {
 
 /// Durable key → page records. Keys are scoped by the connector as
 /// `notion:<account>/<data_source_id>/<idempotency key>`.
+///
+/// **One connector instance per store.** Creates and [`resolve_pending`]
+/// calls for a key are serialized by a lock inside the connector instance,
+/// not by the store. Two instances sharing a store (or two processes sharing
+/// its database) can race: one could resolve a key as `Recreate` while the
+/// other's create is in flight. The hub therefore builds exactly one
+/// `NotionConnector` per account and shares it.
+///
+/// [`resolve_pending`]: crate::NotionConnector::resolve_pending
 #[async_trait]
 pub trait IdempotencyStore: Send + Sync {
     async fn get(&self, scoped_key: &str) -> Result<Option<KeyState>>;
