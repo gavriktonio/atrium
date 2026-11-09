@@ -11,3 +11,4 @@ target/
 hub.env
 *.sops
 *.sops.*
+apps/edge/app/gen/

@@ -9,6 +9,13 @@ hub:
   data_dir: /var/lib/lifehub
   # mappings/ and projects.yaml live next to this file, in /etc/lifehub.
   config_dir: .
+  # The /v1 API (capture form, suggestions). Off until this is set; generate
+  # the token with `openssl rand -hex 32` and put it in hub.env.
+  # api_token_env: LIFEHUB_API_TOKEN
+  # Your own person (id, name or email from `lifehub-hub registry`), and the
+  # time zone for "before Friday".
+  # me: Anton Gavrilov
+  # timezone: Europe/Amsterdam
 
 # Add accounts once their tokens are in hub.env, then check with
 # `lifehub-install-release check` (see docs/deploy.md).
@@ -21,7 +28,9 @@ notion: []
 #    project_roots: []
 
 # ai:
-#   ollama_url: http://antons-macbook-pro:11434
+#   # The Mac's tailnet IP (Ollama refuses other Host names), published with
+#   # `tailscale serve --bg --tcp 11434 tcp://localhost:11434` on the Mac.
+#   ollama_url: http://100.64.102.74:11434
 #   ollama_model: qwen3.8:27b-dflash2-nvfp4
 #   openai_model: gpt-6-luna
 #   openai_key_env: LIFEHUB_OPENAI_API_KEY

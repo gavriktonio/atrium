@@ -14,8 +14,10 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # The Tauri edge app needs macOS or Windows; edge.yml builds it on macOS.
+      # Its capture and client crates are OS-independent and stay in here.
+      - run: cargo clippy --workspace --all-targets --exclude lifehub-edge -- -D warnings
+      - run: cargo test --workspace --exclude lifehub-edge
 
   deploy-scripts:
     runs-on: ubuntu-24.04

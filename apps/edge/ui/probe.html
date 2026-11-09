@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Test capture · lifehub</title>
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      header { flex-wrap: wrap; }
+      .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+      .report { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; }
+      .report h2 { font-size: 13px; margin: 0; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+      .report pre { margin: 0; padding: 10px; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      #copied { font-size: 12px; color: var(--good); min-height: 1.2em; margin: 0 0 10px; }
+      ol { margin: 0 0 14px; padding-left: 20px; color: var(--muted); font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Test capture</h1>
+        <div class="actions">
+          <button type="button" id="again" class="btn primary">Test another app</button>
+          <button type="button" id="copy" class="btn">Copy results</button>
+          <button type="button" id="clear" class="btn">Clear</button>
+        </div>
+      </header>
+      <ol>
+        <li>Press <b>Test another app</b>. This window hides.</li>
+        <li>Within 5 seconds, switch to the app and select a sentence in the middle of a longer text.</li>
+        <li>The result appears here. Repeat for each app, then <b>Copy results</b>: the rows for <code>docs/capture-probe.md</code> and, for each capture, the full text the model gets. It holds what you selected, so paste it only where that is fine.</li>
+      </ol>
+      <p id="copied" role="status" aria-live="polite"></p>
+      <div id="reports"></div>
+    </main>
+    <script src="clipboard.js"></script>
+    <script src="probe.js"></script>
+  </body>
+</html>

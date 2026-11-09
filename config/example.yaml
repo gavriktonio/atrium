@@ -4,6 +4,11 @@ hub:
   bind: 127.0.0.1:7410
   data_dir: ./data
   config_dir: .
+  # Bearer token for the /v1 API (edge app). Without it only /health is served.
+  api_token_env: LIFEHUB_API_TOKEN
+  # Your own person (id, name or email from `lifehub-hub registry`).
+  me: Anton Gavrilov
+  timezone: Europe/Amsterdam
 
 notion:
   - id: personal
@@ -16,7 +21,10 @@ notion:
     # writable defaults to false: read-only
 
 ai:
-  ollama_url: http://antons-macbook-pro:11434
+  # The Mac's tailnet IP, not its name: Ollama answers 403 to Host headers
+  # that are not local names or its own IPs. The Mac publishes its
+  # localhost-only Ollama with `tailscale serve --bg --tcp 11434 tcp://localhost:11434`.
+  ollama_url: http://100.64.102.74:11434
   ollama_model: qwen3.8:27b-dflash2-nvfp4
   # Fallback after Ollama: codex (ChatGPT subscription via the Codex CLI),
   # openai (API key below) or none. See ADR 0008.
@@ -33,7 +41,7 @@ kb:
   embedders:
     - name: mac
       kind: ollama
-      url: http://antons-macbook-pro:11434
+      url: http://100.64.102.74:11434
       model: qwen3-embedding:0.6b
     - name: desktop
       kind: ollama

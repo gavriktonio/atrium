@@ -12,14 +12,14 @@ crates/ai          AI router and providers (track M2)
 crates/kb          knowledge base: FTS5 + sqlite-vec (track M2)
 connectors/notion  Notion connector (track M1)
 apps/hub           the VPS service: API, MCP, sync, deploy (track M0)
-apps/edge          Mac menu bar app, Tauri 2 (track M3)
+apps/edge          menu bar app (track M3, ADR 0009): capture/ (OS backends), client/, app/ (Tauri 2), ui/
 apps/web           dashboard PWA, TypeScript (M6)
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
 ```
 
 ## Rules
-- Before you push: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass. CI runs the same.
+- Before you push: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass. CI runs the same (Linux excludes `lifehub-edge`, which `edge.yml` builds on macOS).
 - Stay in your track's directories. `crates/core` is shared: only make additive changes there, keep them small, and mention them in your PR description.
 - Migrations are append-only and named `<module>/NNNN_name`.
 - Never commit secrets, tokens or personal data, and never commit real Notion/email content as fixtures. Anonymise it first. Secrets come from env vars named by `*_env` config fields.

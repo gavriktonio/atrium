@@ -13,7 +13,7 @@ tracks, each in its own worktree and PR:
 | A: M0 hub + deploy | `apps/hub`, `crates/store`, `deploy/` | none | sudo on the VPS for the `lifehub` user |
 | B: M1 Notion | `connectors/notion` | none (core only) | Notion integration tokens (personal, work) |
 | C: M2 AI + KB | `crates/ai`, `crates/kb` | none (core only) | OpenAI API key; Ollama reachable on the tailnet |
-| D: M3 capture | `apps/edge` | none (core only) | Accessibility permission for the app |
+| D: M3 capture | `apps/edge` (+ the `/v1` capture API in `apps/hub`) | none (core only) | Accessibility permission for the app |
 
 Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 (B + D) flow through the hub API (A).
@@ -42,14 +42,17 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [ ] Eval set built from real captures (harness + 14 invented cases done; add real, anonymised captures)
 
 ## M3: Capture anywhere (first user-facing slice)
-- [ ] Spike: AX selection + surrounding text in OpenWhispr, Notion, Chrome/Safari, Mail, a native editor
-- [ ] Edge app (menubar): global hotkey, AX capture, clipboard fallback, app/window/URL metadata
-- [ ] Suggestion form: guessed fields as editable dropdowns (project, database, assignee, priority, due) → Submit → Notion
-- [ ] `lifehub://capture` URL scheme + a Services menu item
-- [ ] Offline behaviour: queue captures when the hub is unreachable
+Split so a Windows backend can follow (ADR 0009).
+- [ ] Spike: AX selection + surrounding text in OpenWhispr, Notion, Chrome/Safari, Mail, a native editor (`probe` done; results to fill in [capture-probe.md](capture-probe.md))
+- [x] Edge app (menubar): global hotkey, AX capture, clipboard fallback, app/window/URL metadata
+- [x] Suggestion form: guessed fields as editable dropdowns (project, database, assignee, priority, due) → Submit → Notion
+- [x] Hub side: `/v1` capture API (form options, captures → suggestions, accept/dismiss), registry + people from Notion, background outbox flush
+- [x] `lifehub://capture` URL scheme (Services menu item deferred, ADR 0009)
+- [x] Offline behaviour: queue captures when the hub is unreachable
+- [ ] Windows capture backend (UI Automation) and its probe run
 
 ## M4: API, MCP, T3 and Hermes
-- [ ] REST + SSE API with scoped tokens
+- [ ] REST + SSE API with scoped tokens (the capture routes exist since M3, behind one token)
 - [ ] MCP server: `today`, `list_tasks`, `create_task`, `update_task`, `search_context`, `create_suggestion`, `upcoming_events`
 - [ ] Register it in Claude Code / Codex on the Mac and PC; add a T3 skill
 - [ ] Hermes `mcp_servers` entry pointing at lifehub

@@ -15,12 +15,12 @@ use chrono::NaiveDate;
 use clap::Subcommand;
 use lifehub_core::config::{Config, NotionAccount};
 use lifehub_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
-use lifehub_core::model::{Priority, SourceRef, TaskDraft, TaskStatus};
+use lifehub_core::model::{Priority, SourceRef, Task, TaskDraft, TaskStatus};
 use lifehub_notion::idempotency::{IdempotencyStore, KeyState};
 use lifehub_notion::schema::Schema;
 use lifehub_notion::{NotionConnector, NotionOptions};
 use lifehub_store::audit::AuditRecord;
-use lifehub_store::outbox::{Entry, NewEntry, Outbox, Retry, Status};
+use lifehub_store::outbox::{Enqueued, Entry, NewEntry, Outbox, Retry, Status};
 use lifehub_store::{Db, Migration};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -189,7 +189,7 @@ impl IdempotencyStore for SqliteIdempotencyStore {
 /// What a queued Notion write does. Stored as the outbox payload.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum Write {
+pub enum Write {
     Create {
         draft: TaskDraft,
     },
@@ -202,10 +202,62 @@ enum Write {
     },
 }
 
+/// What happened to one outbox entry when it was sent.
+#[derive(Debug)]
+pub enum Sent {
+    Done(Box<Task>),
+    /// Failed for now; the outbox retries it later.
+    WillRetry(String),
+    /// Failed permanently (bad payload, permanent error, out of attempts).
+    GaveUp(String),
+}
+
+/// One entry processed by [`Hub::flush`].
+#[derive(Debug)]
+pub struct SendReport {
+    pub outbox_id: i64,
+    pub action: String,
+    pub sent: Sent,
+}
+
+/// Result of [`Hub::flush`]: every entry that was processed, and the first
+/// refusal (a write the hub must never send), if any.
+#[derive(Debug, Default)]
+pub struct Flush {
+    pub reports: Vec<SendReport>,
+    pub refused: Option<anyhow::Error>,
+}
+
+impl Flush {
+    fn print(&self) {
+        for r in &self.reports {
+            match &r.sent {
+                Sent::Done(task) => println!(
+                    "sent outbox #{}: {} {:?} → {}",
+                    r.outbox_id,
+                    r.action,
+                    task.title,
+                    task.url.as_deref().unwrap_or(&task.source.external_id)
+                ),
+                Sent::WillRetry(e) => eprintln!("outbox #{} failed (will retry): {e}", r.outbox_id),
+                Sent::GaveUp(e) => eprintln!("outbox #{} failed (gave up): {e}", r.outbox_id),
+            }
+        }
+    }
+
+    fn into_result(self) -> anyhow::Result<()> {
+        self.print();
+        self.refused.map_or(Ok(()), Err)
+    }
+}
+
 pub struct Hub {
     config: Config,
     connector: NotionConnector,
     outbox: Outbox,
+    /// One flush at a time, so a caller waiting for its own write sees the
+    /// outcome instead of finding the entry claimed by another flush.
+    flushing: tokio::sync::Mutex<()>,
 }
 
 impl Hub {
@@ -226,7 +278,35 @@ impl Hub {
             config,
             connector,
             outbox: Outbox::new(db),
+            flushing: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// A hub around a prepared connector (tests point it at a mock server).
+    #[cfg(test)]
+    pub fn with_connector(
+        config: Config,
+        connector: NotionConnector,
+        db: Db,
+    ) -> anyhow::Result<Self> {
+        db.migrate(lifehub_store::outbox::MIGRATIONS)?;
+        db.migrate(MIGRATIONS)?;
+        let connector =
+            connector.with_idempotency_store(Arc::new(SqliteIdempotencyStore::new(db.clone())));
+        Ok(Self {
+            config,
+            connector,
+            outbox: Outbox::new(db),
+            flushing: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub fn connector(&self) -> &NotionConnector {
+        &self.connector
+    }
+
+    pub fn outbox(&self) -> &Outbox {
+        &self.outbox
     }
 
     fn account(&self, id: &str) -> anyhow::Result<&NotionAccount> {
@@ -314,16 +394,7 @@ impl Hub {
                     .await
             }
             NotionCommand::Flush => {
-                // Read-only accounts too: their queued writes are failed
-                // permanently instead of waiting to be sent if the account
-                // is made writable again later.
-                let mut errors = 0;
-                for a in &self.config.notion {
-                    if let Err(e) = self.flush(&a.id).await {
-                        eprintln!("{}: {e}", a.id);
-                        errors += 1;
-                    }
-                }
+                let errors = self.flush_all(true).await;
                 if errors > 0 {
                     bail!("{errors} account(s) had refused writes");
                 }
@@ -401,6 +472,25 @@ impl Hub {
         Ok(())
     }
 
+    /// Queues a write for a writable account. Idempotent on `key`.
+    pub fn queue(
+        &self,
+        account: &str,
+        action: &str,
+        write: &Write,
+        key: &str,
+    ) -> anyhow::Result<Enqueued> {
+        self.require_writable(account)?;
+        let connector = format!("notion:{account}");
+        let payload = serde_json::to_value(write)?;
+        Ok(self.outbox.enqueue(&NewEntry {
+            idempotency_key: key,
+            connector: &connector,
+            action,
+            payload: &payload,
+        })?)
+    }
+
     async fn queue_and_send(
         &self,
         account: &str,
@@ -408,24 +498,61 @@ impl Hub {
         write: Write,
         key: Option<String>,
     ) -> anyhow::Result<()> {
-        self.require_writable(account)?;
         let key = key.unwrap_or_else(|| format!("cli:{}", uuid::Uuid::new_v4()));
-        let connector = format!("notion:{account}");
-        let payload = serde_json::to_value(&write)?;
-        let queued = self.outbox.enqueue(&NewEntry {
-            idempotency_key: &key,
-            connector: &connector,
-            action,
-            payload: &payload,
-        })?;
+        let queued = self.queue(account, action, &write, &key)?;
         println!("queued outbox #{} (key {key})", queued.id());
-        self.flush(account).await
+        self.flush(account).await.into_result()
+    }
+
+    /// Flushes every account, read-only ones too: their queued writes are
+    /// failed permanently instead of waiting to be sent if the account is
+    /// made writable again later. Returns how many accounts had refusals.
+    pub async fn flush_all(&self, print: bool) -> usize {
+        let mut errors = 0;
+        for a in &self.config.notion {
+            let flush = self.flush(&a.id).await;
+            if print {
+                flush.print();
+            } else {
+                for r in &flush.reports {
+                    match &r.sent {
+                        Sent::Done(_) => {
+                            tracing::info!(outbox = r.outbox_id, action = %r.action, "sent")
+                        }
+                        Sent::WillRetry(e) => {
+                            tracing::warn!(outbox = r.outbox_id, error = %e, "send failed, will retry")
+                        }
+                        Sent::GaveUp(e) => {
+                            tracing::error!(outbox = r.outbox_id, error = %e, "send failed, gave up")
+                        }
+                    }
+                }
+            }
+            if let Some(e) = flush.refused {
+                if print {
+                    eprintln!("{}: {e}", a.id);
+                } else {
+                    tracing::error!(account = %a.id, error = %e, "refused writes");
+                }
+                errors += 1;
+            }
+        }
+        errors
     }
 
     /// Sends every due write queued for `account`, one claim at a time.
-    /// Refused writes are failed permanently; the first refusal is returned
+    /// Refused writes are failed permanently; the first refusal is reported
     /// after the rest of the queue has been processed.
-    async fn flush(&self, account: &str) -> anyhow::Result<()> {
+    pub async fn flush(&self, account: &str) -> Flush {
+        let _one_at_a_time = self.flushing.lock().await;
+        let mut flush = Flush::default();
+        if let Err(e) = self.flush_into(account, &mut flush).await {
+            flush.refused.get_or_insert(e);
+        }
+        flush
+    }
+
+    async fn flush_into(&self, account: &str, flush: &mut Flush) -> anyhow::Result<()> {
         let connector = format!("notion:{account}");
         if self.require_writable(account).is_err() {
             // Fail everything queued, including writes still backing off,
@@ -438,16 +565,23 @@ impl Hub {
             }
             return Ok(());
         }
-        let mut refused = None;
         while let Some(entry) = self.outbox.claim(Some(&connector), 1, LEASE)?.pop() {
-            if let Err(e) = self.send(account, &connector, entry).await {
-                refused.get_or_insert(e);
+            let (outbox_id, action) = (entry.id, entry.action.clone());
+            match self.send(account, &connector, entry).await {
+                Ok(sent) => flush.reports.push(SendReport {
+                    outbox_id,
+                    action,
+                    sent,
+                }),
+                Err(e) => {
+                    flush.refused.get_or_insert(e);
+                }
             }
         }
-        refused.map_or(Ok(()), Err)
+        Ok(())
     }
 
-    async fn send(&self, account: &str, connector: &str, entry: Entry) -> anyhow::Result<()> {
+    async fn send(&self, account: &str, connector: &str, entry: Entry) -> anyhow::Result<Sent> {
         let claim = entry.claim();
         if let Err(e) = self.require_writable(account) {
             self.outbox.fail(claim, &e.to_string(), Retry::Never)?;
@@ -456,9 +590,9 @@ impl Hub {
         let write: Write = match serde_json::from_value(entry.payload.clone()) {
             Ok(w) => w,
             Err(e) => {
-                self.outbox
-                    .fail(claim, &format!("bad payload: {e}"), Retry::Never)?;
-                return Ok(());
+                let msg = format!("bad payload: {e}");
+                self.outbox.fail(claim, &msg, Retry::Never)?;
+                return Ok(Sent::GaveUp(msg));
             }
         };
         // The target must be in the same (writable) account the entry was
@@ -517,25 +651,17 @@ impl Hub {
                         detail: Some(&detail),
                     },
                 )?;
-                println!(
-                    "sent outbox #{}: {} {:?} → {}",
-                    entry.id,
-                    entry.action,
-                    task.title,
-                    task.url.as_deref().unwrap_or(&task.source.external_id)
-                );
+                Ok(Sent::Done(Box::new(task)))
             }
             Err(e) => {
                 let retry = retry_for(&e);
                 let status = self.outbox.fail(claim, &e.to_string(), retry)?;
-                let what = match status {
-                    Status::Pending => "will retry",
-                    _ => "gave up",
-                };
-                eprintln!("outbox #{} failed ({what}): {e}", entry.id);
+                Ok(match status {
+                    Status::Pending => Sent::WillRetry(e.to_string()),
+                    _ => Sent::GaveUp(e.to_string()),
+                })
             }
         }
-        Ok(())
     }
 }
 
@@ -655,7 +781,7 @@ mod tests {
                 payload: &payload,
             })
             .unwrap();
-        let err = hub.flush("personal").await.unwrap_err();
+        let err = hub.flush("personal").await.refused.unwrap();
         assert!(err.to_string().contains("not in notion account"), "{err}");
         assert_eq!(hub.outbox.counts().unwrap(), vec![(Status::Failed, 1)]);
     }

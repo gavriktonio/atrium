@@ -13,7 +13,9 @@ anyhow = "1.0.104"
 async-trait = "0.1.92"
 axum = "0.8.9"
 chrono = "0.4.45"
+chrono-tz = "0.10.4"
 clap = { version = "4.6.7", features = ["derive", "env"] }
+lifehub-ai.workspace = true
 lifehub-core.workspace = true
 lifehub-notion.workspace = true
 lifehub-store.workspace = true
@@ -29,3 +31,4 @@ uuid = { version = "1.29.1", features = ["v4"] }
 [dev-dependencies]
 http-body-util = "0.1.5"
 tower = { version = "0.5.3", features = ["util"] }
+wiremock = "0.6.5"

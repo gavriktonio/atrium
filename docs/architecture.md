@@ -124,6 +124,12 @@ with config/UI later.
   keywords, people, its Notion task target (database + relation value),
   repos and folders. This matters most for guessing properties well.
 - **People directory**: names, aliases, emails, Notion user ids, Discord ids.
+  A project's people are who its task databases can take as assignee; the
+  capture form and `guess_task_properties` only assign from that list.
+  Notion's user list leaves out guests, so the hub also collects the users
+  already assigned to tasks in each writable task database. They are cached
+  in SQLite and rescanned incrementally (only pages edited since the last
+  scan). A guest is offered only in the projects they were assigned in.
 - **Index**: SQLite FTS5 + `sqlite-vec` over Notion pages, meeting notes,
   email summaries, repo docs and a lifehub-owned Markdown notes folder.
   Exposed as a `search_context` tool to the AI router and over MCP.
@@ -134,9 +140,10 @@ with config/UI later.
   Hermes.
 - **Web dashboard (PWA)**: Today, Inbox/Triage, Meeting review, Projects,
   Settings/Mappings. Reachable on any tailnet device, including the Pixel.
-- **Mac capture**: global hotkey → selected text + surrounding context →
+- **Capture (edge app)**: global hotkey → selected text + surrounding context →
   suggestion form (guessed project/assignee/priority/due as dropdowns) →
-  Submit.
+  Submit. macOS first, Windows later behind the same `Platform` trait
+  (ADR 0009). It talks to the hub's `/v1` API (`lifehub_core::api`).
 - Later: Discord, widgets, voice (OpenWhispr dictation → command).
 
 ### Security model

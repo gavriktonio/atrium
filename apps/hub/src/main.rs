@@ -1,17 +1,23 @@
 //! lifehub hub: the always-on service on the VPS.
 
+mod api;
 mod backup;
 mod checks;
 mod notion;
+mod registry;
+mod suggestions;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use anyhow::Context;
 use axum::{Json, Router, routing::get};
 use clap::{Parser, Subcommand, ValueEnum};
 use lifehub_core::config::Config;
 use lifehub_store::{Db, outbox};
+use registry::Registry;
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
@@ -55,7 +61,15 @@ enum Command {
     /// Inspect Notion and send task writes through the outbox.
     #[command(subcommand)]
     Notion(notion::NotionCommand),
+    /// Read projects, writable task databases and people from Notion, save
+    /// them for the API and print them.
+    Registry,
 }
+
+/// How often the project registry is read again from Notion.
+const REGISTRY_REFRESH: Duration = Duration::from_secs(30 * 60);
+/// How often queued writes (retries) are sent.
+const OUTBOX_FLUSH: Duration = Duration::from_secs(60);
 
 #[derive(Serialize)]
 struct Health {
@@ -70,8 +84,106 @@ async fn health() -> Json<Health> {
     })
 }
 
-fn router() -> Router {
-    Router::new().route("/health", get(health))
+fn router(api: Option<Arc<api::Api>>) -> Router {
+    let router = Router::new().route("/health", get(health));
+    match api {
+        Some(api) => router.merge(api::routes(api)),
+        None => router,
+    }
+}
+
+fn migrate(db: &Db) -> anyhow::Result<()> {
+    db.migrate(outbox::MIGRATIONS)?;
+    db.migrate(notion::MIGRATIONS)?;
+    db.migrate(registry::MIGRATIONS)?;
+    db.migrate(suggestions::MIGRATIONS)?;
+    Ok(())
+}
+
+fn accounts(config: &Config) -> Vec<(String, bool)> {
+    config
+        .notion
+        .iter()
+        .map(|a| (a.id.clone(), a.writable))
+        .collect()
+}
+
+/// Reads the registry from Notion; on success hands it to the connector,
+/// saves it and swaps it in.
+async fn refresh_registry(
+    hub: &notion::Hub,
+    accounts: &[(String, bool)],
+    db: &Db,
+    current: &RwLock<Registry>,
+) -> anyhow::Result<Registry> {
+    let reg = Registry::read(hub.connector(), accounts, db).await?;
+    hub.connector().set_directory(reg.directory());
+    reg.save(db)?;
+    *current.write().expect("registry lock") = reg.clone();
+    tracing::info!(
+        projects = reg.projects.len(),
+        targets = reg.targets.len(),
+        people = reg.people.len(),
+        "registry refreshed"
+    );
+    Ok(reg)
+}
+
+/// The API and the background jobs that serve it.
+type Started = (Arc<api::Api>, Vec<tokio::task::JoinHandle<()>>);
+
+/// The API and its background jobs (registry refresh, outbox flush), when
+/// `hub.api_token_env` is set.
+fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Option<Started>> {
+    let Some(token_env) = &config.hub.api_token_env else {
+        tracing::info!("hub.api_token_env is not set; serving /health only");
+        return Ok(None);
+    };
+    let token = lifehub_core::config::secret(token_env)?;
+    if token.trim().len() < 16 {
+        anyhow::bail!("the API token in {token_env} is shorter than 16 characters");
+    }
+    let timezone = checks::timezone(config).map_err(anyhow::Error::msg)?;
+    let hub = Arc::new(notion::Hub::open(config.clone(), config_path, db.clone())?);
+    let saved = Registry::load(db)?.unwrap_or_default();
+    hub.connector().set_directory(saved.directory());
+    let registry = Arc::new(RwLock::new(saved));
+    let ai = config
+        .ai
+        .as_ref()
+        .map(|c| Arc::new(lifehub_ai::Router::from_config(c)));
+
+    let api = Arc::new(api::Api {
+        hub: hub.clone(),
+        suggestions: suggestions::Store::new(db.clone()),
+        registry: registry.clone(),
+        ai,
+        token: token.trim().to_owned(),
+        me: config.hub.me.clone(),
+        timezone,
+        guess_timeout: Duration::from_secs(90),
+        send_timeout: Duration::from_secs(20),
+    });
+
+    let accounts = accounts(config);
+    let refresher = {
+        let (hub, db) = (hub.clone(), db.clone());
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = refresh_registry(&hub, &accounts, &db, &registry).await {
+                    tracing::warn!(error = %e, "registry refresh failed; keeping the last one");
+                }
+                tokio::time::sleep(REGISTRY_REFRESH).await;
+            }
+        })
+    };
+    let flusher = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(OUTBOX_FLUSH).await;
+            hub.flush_all(false).await;
+        }
+    });
+    Ok(Some((api, vec![refresher, flusher])))
 }
 
 fn db_path(config: &Config) -> PathBuf {
@@ -144,8 +256,11 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(&config.hub.data_dir)
         .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
     let db = Db::open(&db_path(&config))?;
-    db.migrate(outbox::MIGRATIONS)?;
-    db.migrate(notion::MIGRATIONS)?;
+    migrate(&db)?;
+    let (api, background) = match start_api(&config, config_path, &db)? {
+        Some((api, jobs)) => (Some(api), jobs),
+        None => (None, Vec::new()),
+    };
 
     let listener = tokio::net::TcpListener::bind(config.hub.bind)
         .await
@@ -155,13 +270,47 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
         version = env!("CARGO_PKG_VERSION"),
         "lifehub hub listening"
     );
-    // Background workers added later should watch the same shutdown signal.
-    axum::serve(listener, router())
+    axum::serve(listener, router(api))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    // A write cut off here keeps its outbox lease and idempotency key, and
+    // the next run reconciles it.
+    for job in background {
+        job.abort();
+    }
     drop(db);
     tracing::info!("lifehub hub stopped");
     Ok(())
+}
+
+fn print_registry(reg: &Registry) {
+    println!("targets (writable, mapped task databases):");
+    for t in &reg.targets {
+        println!(
+            "  {}:{}/{}  {}{}",
+            t.container.connector,
+            t.container.account,
+            t.container.container_id,
+            t.project
+                .as_deref()
+                .map(|p| format!("{p} · "))
+                .unwrap_or_default(),
+            t.name
+        );
+    }
+    println!("projects:");
+    for p in &reg.projects {
+        println!(
+            "  {:<24} {} ({} targets)",
+            p.id,
+            p.name,
+            p.task_containers.len()
+        );
+    }
+    println!("people:");
+    for p in &reg.people {
+        println!("  {:<24} {}", p.id, p.name);
+    }
 }
 
 #[tokio::main]
@@ -201,6 +350,16 @@ async fn main() -> anyhow::Result<ExitCode> {
                 .run(cmd)
                 .await?;
         }
+        Some(Command::Registry) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            let accounts = accounts(&config);
+            let hub = notion::Hub::open(config, &args.config, db.clone())?;
+            let reg = refresh_registry(&hub, &accounts, &db, &RwLock::default()).await?;
+            print_registry(&reg);
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -215,7 +374,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_reports_ok() {
-        let res = router()
+        let res = router(None)
             .oneshot(Request::get("/health").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -227,10 +386,9 @@ mod tests {
 
     #[test]
     fn migrations_apply() {
-        Db::open_in_memory()
-            .unwrap()
-            .migrate(outbox::MIGRATIONS)
-            .unwrap();
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
     }
 
     #[test]

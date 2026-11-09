@@ -277,7 +277,7 @@ mod tests {
     use std::sync::Arc;
 
     /// An answer that matches a case's expectations exactly.
-    fn oracle(case: &Case) -> Value {
+    fn oracle(set: &EvalSet, case: &Case) -> Value {
         let first = |o: &OneOf<Option<String>>| match o {
             OneOf::One(v) => v.clone(),
             OneOf::Many(v) => v[0].clone(),
@@ -296,11 +296,16 @@ mod tests {
             .iter()
             .map(|k| k.split('|').next().unwrap_or_default())
             .collect();
+        // The model only picks a target for projects with several.
+        let several = first(&case.expected.project)
+            .and_then(|id| set.registry.projects.iter().find(|p| p.id == id))
+            .is_some_and(|p| p.task_containers.len() > 1);
+        let target = first(&case.expected.target).filter(|_| several);
         let f = |v: Value| json!({"value": v, "confidence": 0.9, "reason": "", "alternatives": []});
         json!({
             "title": f(json!(title.join(" "))),
             "project": f(json!(first(&case.expected.project))),
-            "target": f(json!(first(&case.expected.target))),
+            "target": f(json!(target)),
             "assignees": f(json!(assignees)),
             "priority": f(json!(first(&case.expected.priority))),
             "due": {
@@ -308,6 +313,7 @@ mod tests {
                 "confidence": 0.9,
                 "reason": ""
             },
+            "body": null,
         })
     }
 
@@ -344,8 +350,19 @@ mod tests {
                 OneOf::One(v) => vec![v.clone()],
                 OneOf::Many(v) => v.clone(),
             };
+            let assignable: Vec<&str> = all(&c.expected.project)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| set.registry.projects.iter().find(|p| p.id == id))
+                .flat_map(|p| p.people.iter().map(String::as_str))
+                .collect();
             for a in sets.iter().flatten() {
                 assert!(people.contains(&a.as_str()), "{}: person {a}", c.id);
+                assert!(
+                    assignable.contains(&a.as_str()),
+                    "{}: {a} is not assignable in the expected project",
+                    c.id
+                );
             }
         }
     }
@@ -354,7 +371,7 @@ mod tests {
     async fn oracle_scores_perfectly() {
         let set = EvalSet::load(&default_dir()).unwrap();
         for case in &set.cases {
-            let answer = oracle(case);
+            let answer = oracle(&set, case);
             let router = Router::new(vec![Arc::new(MockProvider::fixed("oracle", answer))]);
             let input = set.input(case).unwrap();
             let out = guess_task_properties(&router, &input).await.unwrap();

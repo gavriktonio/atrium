@@ -1,0 +1,33 @@
+name: Edge app
+# The menu bar app (Tauri) and the macOS capture backend only build on macOS.
+# Runs only when they or what they depend on change: macOS minutes cost more.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/edge/**"
+      - "crates/core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/edge.yml"
+  pull_request:
+    paths:
+      - "apps/edge/**"
+      - "crates/core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/edge.yml"
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+      - run: cargo clippy -p lifehub-capture -p lifehub-edge-client -p lifehub-edge --all-targets -- -D warnings
+      - run: cargo test -p lifehub-capture -p lifehub-edge-client -p lifehub-edge

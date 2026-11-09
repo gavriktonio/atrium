@@ -1,9 +1,11 @@
 //! `guess_task_properties`: captured text → a [`TaskDraft`] plus one
 //! [`FieldGuess`] per field (title, project, target, assignees, priority,
-//! due), each with confidence, reason and alternatives.
+//! due), each with confidence, reason and alternatives, and notes for the
+//! task page written from the context.
 //!
 //! The model picks from the project registry and people directory (enums in
-//! the schema) and quotes the deadline phrase; Rust validates ids, fills the
+//! the schema) and quotes the deadline phrase; Rust validates ids, keeps
+//! only assignees the project can take ([`Project::people`]), fills the
 //! default target and resolves the due date ([`crate::dates`]).
 
 use chrono_tz::Tz;
@@ -15,14 +17,18 @@ use lifehub_core::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::prompts::{self, GUESS_TASK_PROPERTIES_V1};
+use crate::prompts::{self, GUESS_TASK_PROPERTIES_V2};
 use crate::router::Router;
 use crate::{JsonRequest, dates};
 
-pub const TEMPLATE: &str = GUESS_TASK_PROPERTIES_V1.id;
+pub const TEMPLATE: &str = GUESS_TASK_PROPERTIES_V2.id;
+
+/// Longest task notes kept from the model, in characters.
+const MAX_NOTES: usize = 2_000;
 
 pub struct GuessInput<'a> {
     pub capture: &'a CapturePayload,
+    /// Each project's `people` are who can be assigned a task in it.
     pub projects: &'a [Project],
     pub people: &'a [Person],
     /// Extra context (related notes and pages), if available.
@@ -58,16 +64,22 @@ pub async fn guess_task_properties(
     router: &Router,
     input: &GuessInput<'_>,
 ) -> Result<GuessOutcome> {
-    let snippets = match input.kb {
-        Some(kb) => search_context(kb, input.capture).await,
-        None => Vec::new(),
-    };
-    let req = build_request(input, &snippets);
+    let req = prepare(input).await;
     let routed = router.complete_json(&req).await?;
     let mut out = interpret(input, &routed.value)?;
     out.provider = routed.provider;
     out.latency_ms = routed.latency.as_millis() as u64;
     Ok(out)
+}
+
+/// The request the model gets for `input`, knowledge base snippets
+/// included. The hub's debug route shows it as is.
+pub async fn prepare(input: &GuessInput<'_>) -> JsonRequest {
+    let snippets = match input.kb {
+        Some(kb) => search_context(kb, input.capture).await,
+        None => Vec::new(),
+    };
+    build_request(input, &snippets)
 }
 
 async fn search_context(kb: &dyn KnowledgeBase, c: &CapturePayload) -> Vec<SearchHit> {
@@ -98,28 +110,49 @@ fn list(items: &[String]) -> String {
     items.join(", ")
 }
 
+/// Projects the model may choose: those with somewhere to put the task.
+fn candidates<'a>(input: &GuessInput<'a>) -> impl Iterator<Item = &'a Project> {
+    input
+        .projects
+        .iter()
+        .filter(|p| !p.task_containers.is_empty())
+}
+
+/// Target keys the model chooses between. A project with one task database
+/// needs no choice, so only projects with several contribute; a database
+/// shared by projects is listed once.
+fn target_choices(input: &GuessInput<'_>) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in candidates(input)
+        .filter(|p| p.task_containers.len() > 1)
+        .flat_map(|p| p.task_containers.iter().map(container_key))
+    {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 pub fn build_request(input: &GuessInput<'_>, snippets: &[SearchHit]) -> JsonRequest {
     let c = input.capture;
     let today = dates::local_today(c.captured_at, input.timezone);
 
-    let projects = input
-        .projects
-        .iter()
+    let projects = candidates(input)
         .map(|p| {
-            let targets: Vec<String> = p.task_containers.iter().map(container_key).collect();
-            format!(
-                "- id: {} | name: {} | aliases: {} | keywords: {} | people: {} | targets: {}",
+            let mut line = format!(
+                "- id: {} | name: {} | aliases: {} | keywords: {} | assignable: {}",
                 p.id,
                 p.name,
                 list(&p.aliases),
                 list(&p.keywords),
                 list(&p.people),
-                if targets.is_empty() {
-                    "-".into()
-                } else {
-                    targets.join(", ")
-                }
-            )
+            );
+            if p.task_containers.len() > 1 {
+                let targets: Vec<String> = p.task_containers.iter().map(container_key).collect();
+                line.push_str(&format!(" | targets: {}", targets.join(", ")));
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -167,14 +200,14 @@ pub fn build_request(input: &GuessInput<'_>, snippets: &[SearchHit]) -> JsonRequ
     let today_s = today.to_string();
     let weekday = format!("{}", today.format("%A"));
     let user = prompts::render(
-        GUESS_TASK_PROPERTIES_V1.user,
+        GUESS_TASK_PROPERTIES_V2.user,
         &[
             ("captured_at", &captured_at),
             ("today", &today_s),
             ("weekday", &weekday),
             ("app", or_dash(c.app_name.as_deref())),
             ("window_title", or_dash(c.window_title.as_deref())),
-            ("url", or_dash(c.url.as_deref())),
+            ("url", or_dash(c.link())),
             ("context_before", or_dash(c.context_before.as_deref())),
             ("selection", &c.selection),
             ("context_after", or_dash(c.context_after.as_deref())),
@@ -186,7 +219,7 @@ pub fn build_request(input: &GuessInput<'_>, snippets: &[SearchHit]) -> JsonRequ
     );
     JsonRequest::new(
         TEMPLATE,
-        GUESS_TASK_PROPERTIES_V1.system,
+        GUESS_TASK_PROPERTIES_V2.system,
         user,
         schema(input),
     )
@@ -226,12 +259,8 @@ fn field(value: Value, alternative: Value) -> Value {
 /// JSON schema for the model's answer. Compatible with OpenAI strict mode
 /// (every property required, no extra properties) and Ollama's `format`.
 pub fn schema(input: &GuessInput<'_>) -> Value {
-    let project_ids: Vec<String> = input.projects.iter().map(|p| p.id.clone()).collect();
-    let targets: Vec<String> = input
-        .projects
-        .iter()
-        .flat_map(|p| p.task_containers.iter().map(container_key))
-        .collect();
+    let project_ids: Vec<String> = candidates(input).map(|p| p.id.clone()).collect();
+    let targets = target_choices(input);
     let people: Vec<String> = input.people.iter().map(|p| p.id.clone()).collect();
     let priorities: Vec<String> = ["urgent", "high", "medium", "low"].map(String::from).into();
     json!({
@@ -245,6 +274,7 @@ pub fn schema(input: &GuessInput<'_>) -> Value {
                 string_enum(&people),
             ),
             "priority": field(nullable_enum(&priorities), string_enum(&priorities)),
+            "body": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "due": {
                 "type": "object",
                 "properties": {
@@ -256,7 +286,7 @@ pub fn schema(input: &GuessInput<'_>) -> Value {
                 "additionalProperties": false,
             },
         },
-        "required": ["title", "project", "target", "assignees", "priority", "due"],
+        "required": ["title", "project", "target", "assignees", "priority", "due", "body"],
         "additionalProperties": false,
     })
 }
@@ -289,6 +319,8 @@ struct RawAnswer {
     assignees: RawField<Vec<String>>,
     priority: RawField<Option<String>>,
     due: RawDue,
+    #[serde(default)]
+    body: Option<String>,
 }
 
 fn parse_priority(s: &str) -> Option<Priority> {
@@ -337,8 +369,8 @@ pub fn interpret(input: &GuessInput<'_>, answer: &Value) -> Result<GuessOutcome>
             .collect(),
     });
 
-    // Project: only ids from the registry.
-    let known_project = |id: &str| input.projects.iter().find(|p| p.id == id);
+    // Project: only ids the model was offered.
+    let known_project = |id: &str| candidates(input).find(|p| p.id == id);
     let project = raw.project.value.as_deref().and_then(known_project);
     let project_alts: Vec<Value> = raw
         .project
@@ -382,7 +414,15 @@ pub fn interpret(input: &GuessInput<'_>, answer: &Value) -> Result<GuessOutcome>
             clamp(raw.target.confidence).min(project_conf.max(0.01)),
             reason(raw.target.reason),
         ),
-        (Some(_), false) => (project_conf, Some("project's default task database".into())),
+        (Some(_), false) => {
+            let only = project.is_some_and(|p| p.task_containers.len() == 1);
+            let why = if only {
+                "project's only task database"
+            } else {
+                "project's default task database"
+            };
+            (project_conf, Some(why.into()))
+        }
         (None, _) => (0.0, None),
     };
     let target_alts: Vec<Value> = project
@@ -402,24 +442,37 @@ pub fn interpret(input: &GuessInput<'_>, answer: &Value) -> Result<GuessOutcome>
         alternatives: target_alts,
     });
 
-    // Assignees: only known people, no duplicates.
-    let known_person = |id: &str| input.people.iter().any(|p| p.id == id);
+    // Assignees: only known people the project can take, no duplicates.
+    // Without a project nobody can be assigned.
+    let assignable = |id: &str| {
+        input.people.iter().any(|p| p.id == id)
+            && project.is_some_and(|p| p.people.iter().any(|a| a == id))
+    };
+    let proposed = !raw.assignees.value.is_empty();
     let mut assignees: Vec<PersonId> = Vec::new();
     for a in raw.assignees.value {
-        if known_person(&a) && !assignees.contains(&a) {
+        if assignable(&a) && !assignees.contains(&a) {
             assignees.push(a);
         }
     }
+    let (assignee_conf, assignee_reason) = match project {
+        _ if !proposed || !assignees.is_empty() => (
+            clamp(raw.assignees.confidence),
+            reason(raw.assignees.reason),
+        ),
+        Some(p) => (0.0, Some(format!("not assignable in {}", p.name))),
+        None => (0.0, Some("no project to assign in".into())),
+    };
     guesses.push(FieldGuess {
         field: "assignees".into(),
         value: json!(assignees),
-        confidence: clamp(raw.assignees.confidence),
-        reason: reason(raw.assignees.reason),
+        confidence: assignee_conf,
+        reason: assignee_reason,
         alternatives: raw
             .assignees
             .alternatives
             .iter()
-            .filter(|a| known_person(a) && !assignees.contains(a))
+            .filter(|a| assignable(a) && !assignees.contains(a))
             .map(|a| json!([a]))
             .collect(),
     });
@@ -483,8 +536,11 @@ pub fn interpret(input: &GuessInput<'_>, answer: &Value) -> Result<GuessOutcome>
         due,
         project: project.map(|p| p.id.clone()),
         assignees,
-        body: Some(body(c)),
-        source_link: c.url.clone(),
+        body: raw
+            .body
+            .map(|b| b.trim().chars().take(MAX_NOTES).collect::<String>())
+            .filter(|b| !b.is_empty()),
+        source_link: c.link().map(String::from),
     };
     Ok(GuessOutcome {
         draft,
@@ -523,7 +579,20 @@ fn phrase_in_capture(phrase: &str, c: &CapturePayload) -> bool {
     .any(|text| normalise(text).contains(&needle))
 }
 
-fn body(c: &CapturePayload) -> String {
+/// Page body for a captured task: the notes (the model's, as the user left
+/// them), then [`capture_body`]. Notes that already end with the capture
+/// (drafts from before notes existed) are kept as they are.
+pub fn body_with_capture(notes: Option<&str>, c: &CapturePayload) -> String {
+    let capture = capture_body(c);
+    match notes.map(str::trim).filter(|n| !n.is_empty()) {
+        None => capture,
+        Some(n) if n.ends_with(&capture) => n.to_owned(),
+        Some(n) => format!("{n}\n\n{capture}"),
+    }
+}
+
+/// The selection quoted, then where it came from (app, window, URL).
+pub fn capture_body(c: &CapturePayload) -> String {
     let quoted = c
         .selection
         .lines()
@@ -541,7 +610,7 @@ fn body(c: &CapturePayload) -> String {
     if !from.is_empty() {
         s.push_str(&format!("\n\nCaptured from {}", from.join(" — ")));
     }
-    if let Some(url) = &c.url {
+    if let Some(url) = c.link() {
         s.push_str(&format!("\n{url}"));
     }
     s
@@ -571,7 +640,7 @@ mod tests {
             page: None,
             task_containers: vec![container("tasks"), container("bugs")],
             calendar_containers: vec![],
-            people: vec!["mara".into()],
+            people: vec!["me".into(), "mara".into()],
         }];
         let people = vec![
             Person {
@@ -615,7 +684,8 @@ mod tests {
             "target": {"value": "notion:work/bugs", "confidence": 0.7, "reason": "a bug", "alternatives": []},
             "assignees": {"value": ["mara", "mara"], "confidence": 0.8, "reason": "asked", "alternatives": ["me"]},
             "priority": {"value": "high", "confidence": 0.7, "reason": "blocks the demo", "alternatives": ["urgent"]},
-            "due": {"phrase": "before Friday", "confidence": 0.9, "reason": "stated"}
+            "due": {"phrase": "before Friday", "confidence": 0.9, "reason": "stated"},
+            "body": "  The flicker blocks the investor demo.  "
         })
     }
 
@@ -643,6 +713,10 @@ mod tests {
         assert_eq!(out.draft.assignees, vec!["mara".to_string()]);
         assert_eq!(out.draft.priority, Some(Priority::High));
         assert_eq!(out.draft.due, chrono::NaiveDate::from_ymd_opt(2026, 11, 13));
+        assert_eq!(
+            out.draft.body.as_deref(),
+            Some("The flicker blocks the investor demo.")
+        );
         assert!(out.guess("project").unwrap().alternatives.is_empty());
         assert_eq!(
             out.guess("priority").unwrap().alternatives,
@@ -664,6 +738,74 @@ mod tests {
             req.schema["properties"]["project"]["properties"]["value"]["anyOf"][0]["enum"][0],
             "pixengine"
         );
+    }
+
+    #[test]
+    fn shared_targets_and_app_bundle_urls() {
+        let (mut projects, people) = registry();
+        let mut other = projects[0].clone();
+        other.id = "other".into();
+        other.task_containers = vec![container("tasks"), container("other")];
+        let mut single = projects[0].clone();
+        single.id = "single".into();
+        single.task_containers = vec![container("single")];
+        let mut nowhere = projects[0].clone();
+        nowhere.id = "nowhere".into();
+        nowhere.task_containers = vec![];
+        projects.extend([other, single, nowhere]);
+        let mut cap = capture();
+        cap.url = Some("file:///Applications/Notes.app/Contents/Resources/index.html".into());
+        let input = GuessInput {
+            capture: &cap,
+            projects: &projects,
+            people: &people,
+            kb: None,
+            me: None,
+            timezone: chrono_tz::UTC,
+        };
+        let req = build_request(&input, &[]);
+        assert_eq!(
+            req.schema["properties"]["target"]["properties"]["value"]["anyOf"][0]["enum"],
+            json!(["notion:work/tasks", "notion:work/bugs", "notion:work/other"])
+        );
+        assert_eq!(
+            req.schema["properties"]["project"]["properties"]["value"]["anyOf"][0]["enum"],
+            json!(["pixengine", "other", "single"])
+        );
+        assert!(req.user.contains("URL: -"));
+        assert!(!req.user.contains("nowhere"));
+        assert!(!req.user.contains("notion:work/single"));
+        let out = interpret(&input, &answer()).unwrap();
+        assert_eq!(out.draft.source_link, None);
+        assert!(!out.draft.body.unwrap().contains("Notes.app"));
+
+        // A single-target project gets its database without the model.
+        let mut a = answer();
+        a["project"]["value"] = json!("single");
+        a["target"]["value"] = json!(null);
+        let out = interpret(&input, &a).unwrap();
+        assert_eq!(out.draft.target, Some(container("single")));
+        let g = out.guess("target").unwrap();
+        assert_eq!(g.confidence, 0.8);
+        assert_eq!(g.reason.as_deref(), Some("project's only task database"));
+
+        // A project with nowhere to put the task is not a choice.
+        a["project"]["value"] = json!("nowhere");
+        let out = interpret(&input, &a).unwrap();
+        assert_eq!(out.draft.project, None);
+        assert_eq!(out.draft.target, None);
+    }
+
+    #[test]
+    fn notes_come_before_the_capture_once() {
+        let cap = capture();
+        let quoted = capture_body(&cap);
+        assert_eq!(body_with_capture(None, &cap), quoted);
+        assert_eq!(body_with_capture(Some("  "), &cap), quoted);
+        let body = body_with_capture(Some("Blocks the demo."), &cap);
+        assert_eq!(body, format!("Blocks the demo.\n\n{quoted}"));
+        assert_eq!(body_with_capture(Some(&body), &cap), body);
+        assert_eq!(body_with_capture(Some(&quoted), &cap), quoted);
     }
 
     struct FakeKb;
@@ -730,11 +872,49 @@ mod tests {
         assert_eq!(out.guess("due").unwrap().confidence, 0.0);
 
         a["assignees"]["value"] = json!(["mara", "nobody"]);
+        let out = interpret(&input, &a).unwrap();
+        assert_eq!(out.draft.assignees, vec!["mara".to_string()]);
+
+        // Without a project nobody can be assigned.
         a["project"]["value"] = json!("ghost");
         let out = interpret(&input, &a).unwrap();
         assert_eq!(out.draft.project, None);
         assert_eq!(out.draft.target, None);
-        assert_eq!(out.draft.assignees, vec!["mara".to_string()]);
+        assert!(out.draft.assignees.is_empty());
+        let g = out.guess("assignees").unwrap();
+        assert_eq!(g.confidence, 0.0);
+        assert!(g.alternatives.is_empty());
+    }
+
+    #[test]
+    fn assignees_must_be_assignable_in_the_project() {
+        let (mut projects, mut people) = registry();
+        people.push(Person {
+            id: "jo".into(),
+            name: "Jo".into(),
+            aliases: vec![],
+            emails: vec![],
+            identities: vec![],
+        });
+        projects[0].people = vec!["mara".into()];
+        let cap = capture();
+        let input = GuessInput {
+            capture: &cap,
+            projects: &projects,
+            people: &people,
+            kb: None,
+            me: None,
+            timezone: chrono_tz::UTC,
+        };
+        let mut a = answer();
+        a["assignees"]["value"] = json!(["me", "jo"]);
+        a["assignees"]["alternatives"] = json!(["jo", "mara"]);
+        let out = interpret(&input, &a).unwrap();
+        assert!(out.draft.assignees.is_empty());
+        let g = out.guess("assignees").unwrap();
+        assert_eq!(g.confidence, 0.0);
+        assert_eq!(g.reason.as_deref(), Some("not assignable in PixEngine"));
+        assert_eq!(g.alternatives, vec![json!(["mara"])]);
     }
 
     #[test]

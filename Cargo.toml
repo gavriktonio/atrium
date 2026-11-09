@@ -7,6 +7,9 @@ members = [
     "crates/kb",
     "connectors/notion",
     "apps/hub",
+    "apps/edge/capture",
+    "apps/edge/client",
+    "apps/edge/app",
 ]
 
 [workspace.package]
@@ -21,6 +24,8 @@ lifehub-store = { path = "crates/store" }
 lifehub-ai = { path = "crates/ai" }
 lifehub-kb = { path = "crates/kb" }
 lifehub-notion = { path = "connectors/notion" }
+lifehub-capture = { path = "apps/edge/capture" }
+lifehub-edge-client = { path = "apps/edge/client" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
