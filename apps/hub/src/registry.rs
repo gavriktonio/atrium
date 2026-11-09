@@ -13,15 +13,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
+use atrium_core::api::{FormOptions, PersonOption, ProjectOption, TargetOption};
+use atrium_core::model::{ContainerRef, Identity, Person, PersonId, Project, ProjectId};
+use atrium_notion::api::{PropertyValue, User};
+use atrium_notion::client::Query;
+use atrium_notion::discovery::{ContainerKind, DiscoveredContainer, slugify};
+use atrium_notion::schema::{normalize_id, same_id};
+use atrium_notion::{Directory, NotionClient, NotionConnector, TaskMapper};
+use atrium_store::{Db, Migration};
 use chrono::{DateTime, SecondsFormat, Utc};
-use lifehub_core::api::{FormOptions, PersonOption, ProjectOption, TargetOption};
-use lifehub_core::model::{ContainerRef, Identity, Person, PersonId, Project, ProjectId};
-use lifehub_notion::api::{PropertyValue, User};
-use lifehub_notion::client::Query;
-use lifehub_notion::discovery::{ContainerKind, DiscoveredContainer, slugify};
-use lifehub_notion::schema::{normalize_id, same_id};
-use lifehub_notion::{Directory, NotionClient, NotionConnector, TaskMapper};
-use lifehub_store::{Db, Migration};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -286,7 +286,7 @@ impl Registry {
         db: &Db,
     ) -> anyhow::Result<Self> {
         let mut reg = Registry::default();
-        let mut users: Vec<(String, lifehub_notion::api::User)> = Vec::new();
+        let mut users: Vec<(String, atrium_notion::api::User)> = Vec::new();
         let mut mappers: Vec<(ContainerRef, Arc<TaskMapper>)> = Vec::new();
         let mut failures = 0;
         for (account, writable) in accounts {
@@ -552,7 +552,7 @@ fn load_assignees(db: &Db) -> anyhow::Result<Vec<Assignee>> {
 }
 
 /// One person per human Notion user, merged across workspaces by name.
-fn people_from_users(users: &[(String, lifehub_notion::api::User)]) -> Vec<Person> {
+fn people_from_users(users: &[(String, atrium_notion::api::User)]) -> Vec<Person> {
     let mut people: Vec<Person> = Vec::new();
     for (account, u) in users {
         if u.kind.as_deref() == Some("bot") {
@@ -599,7 +599,7 @@ fn people_from_users(users: &[(String, lifehub_notion::api::User)]) -> Vec<Perso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lifehub_notion::api::User;
+    use atrium_notion::api::User;
 
     fn user(id: &str, name: &str, kind: &str) -> User {
         serde_json::from_value(serde_json::json!({ "id": id, "name": name, "type": kind })).unwrap()
@@ -614,7 +614,7 @@ mod tests {
             ),
             ("work".to_owned(), user("u2", "anton gavrilov", "person")),
             ("work".to_owned(), user("u3", "Marco", "person")),
-            ("work".to_owned(), user("u4", "lifehub", "bot")),
+            ("work".to_owned(), user("u4", "atrium", "bot")),
             ("work".to_owned(), user("u5", "Marco!", "person")),
         ];
         let people = people_from_users(&users);
@@ -624,7 +624,7 @@ mod tests {
     }
 
     fn mapper(container: &ContainerRef, assignee: Option<&str>) -> Arc<TaskMapper> {
-        let ds: lifehub_notion::api::DataSource = serde_json::from_value(serde_json::json!({
+        let ds: atrium_notion::api::DataSource = serde_json::from_value(serde_json::json!({
             "id": container.container_id,
             "parent": { "type": "database_id", "database_id": "db" },
             "properties": {
@@ -637,12 +637,12 @@ mod tests {
             Some(p) => format!("  assignee: {{ property: {p:?}, people: true }}\n"),
             None => String::new(),
         };
-        let mapping = lifehub_core::mapping::Mapping::from_yaml(&format!(
+        let mapping = atrium_core::mapping::Mapping::from_yaml(&format!(
             "source: notion:{}/{}\nfields:\n  title: {{ property: \"Name\" }}\n{fields}",
             container.account, container.container_id
         ))
         .unwrap();
-        let schema = lifehub_notion::schema::Schema::from_data_source(&ds);
+        let schema = atrium_notion::schema::Schema::from_data_source(&ds);
         Arc::new(TaskMapper::new(container.clone(), &mapping, schema).unwrap())
     }
 
@@ -742,7 +742,7 @@ mod tests {
 
     #[tokio::test]
     async fn assignees_are_cached_and_scanned_incrementally() {
-        use lifehub_notion::client::ClientOptions;
+        use atrium_notion::client::ClientOptions;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -754,7 +754,7 @@ mod tests {
             "results": [
                 task("p1", "2026-11-01T10:00:00.000Z", serde_json::json!([
                     { "object": "user", "id": "g1", "name": "Anton", "type": "person" },
-                    { "object": "user", "id": "b1", "name": "lifehub", "type": "bot" },
+                    { "object": "user", "id": "b1", "name": "atrium", "type": "bot" },
                 ])),
                 task("p2", "2026-11-03T09:30:00.000Z", serde_json::json!([
                     { "object": "user", "id": "u2", "type": "person" },

@@ -1,30 +1,30 @@
-# Production hub config: /etc/lifehub/hub.yaml (root:lifehub 0640).
+# Production hub config: /etc/atrium/hub.yaml (root:atrium 0640).
 # deploy/provision.sh writes it once, replacing @BIND_IP@ with the VPS
 # tailnet IPv4 (`tailscale ip -4`), or 127.0.0.1 if Tailscale is not up.
 # It never overwrites an existing file. No secrets here: *_env fields name
-# variables in /etc/lifehub/hub.env.
+# variables in /etc/atrium/hub.env.
 hub:
   # Tailnet IP or loopback only. The hub refuses 0.0.0.0 and public addresses.
   bind: "@BIND_IP@:7410"
-  data_dir: /var/lib/lifehub
-  # mappings/ and projects.yaml live next to this file, in /etc/lifehub.
+  data_dir: /var/lib/atrium
+  # mappings/ and projects.yaml live next to this file, in /etc/atrium.
   config_dir: .
   # The /v1 API (capture form, suggestions). Off until this is set; generate
   # the token with `openssl rand -hex 32` and put it in hub.env.
-  # api_token_env: LIFEHUB_API_TOKEN
-  # Your own person (id, name or email from `lifehub-hub registry`), and the
+  # api_token_env: ATRIUM_API_TOKEN
+  # Your own person (id, name or email from `atrium-hub registry`), and the
   # time zone for "before Friday".
   # me: Anton Gavrilov
   # timezone: Europe/Amsterdam
 
 # Add accounts once their tokens are in hub.env, then check with
-# `lifehub-install-release check` (see docs/deploy.md).
+# `atrium-install-release check` (see docs/deploy.md).
 notion: []
 #  - id: personal
-#    token_env: LIFEHUB_NOTION_PERSONAL_TOKEN
+#    token_env: ATRIUM_NOTION_PERSONAL_TOKEN
 #    project_roots: []
 #  - id: work
-#    token_env: LIFEHUB_NOTION_WORK_TOKEN
+#    token_env: ATRIUM_NOTION_WORK_TOKEN
 #    project_roots: []
 
 # ai:
@@ -33,4 +33,4 @@ notion: []
 #   ollama_url: http://100.64.102.74:11434
 #   ollama_model: qwen3.8:27b-dflash2-nvfp4
 #   openai_model: gpt-6-luna
-#   openai_key_env: LIFEHUB_OPENAI_API_KEY
+#   openai_key_env: ATRIUM_OPENAI_API_KEY

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use lifehub_core::{Error, Result};
+use atrium_core::{Error, Result};
 
 use crate::Embedder;
 

@@ -9,7 +9,7 @@
 //! - [`prompts`]: versioned prompt templates from `crates/ai/prompts/`.
 
 use async_trait::async_trait;
-use lifehub_core::Result;
+use atrium_core::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,7 +29,7 @@ pub use router::{Routed, Router};
 #[serde(rename_all = "snake_case")]
 pub enum Privacy {
     /// Only local providers (the Mac's Ollama). If none is reachable the job
-    /// fails with [`lifehub_core::Error::Unavailable`] so the caller can queue it.
+    /// fails with [`atrium_core::Error::Unavailable`] so the caller can queue it.
     LocalOnly,
     /// Any provider. The default for every job (ADR 0003).
     #[default]
@@ -92,6 +92,6 @@ pub trait Embedder: Send + Sync {
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
         let mut v = self.embed(&[text.to_string()]).await?;
         v.pop()
-            .ok_or_else(|| lifehub_core::Error::Unavailable("embedder returned nothing".into()))
+            .ok_or_else(|| atrium_core::Error::Unavailable("embedder returned nothing".into()))
     }
 }

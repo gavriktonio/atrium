@@ -288,6 +288,183 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "atrium-ai"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "atrium-core",
+ "chrono",
+ "chrono-tz",
+ "clap",
+ "jsonschema",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "atrium-capture"
+version = "0.1.0"
+dependencies = [
+ "atrium-core",
+ "chrono",
+ "core-foundation 0.10.1",
+ "core-graphics",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "atrium-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "atrium-edge"
+version = "0.1.0"
+dependencies = [
+ "atrium-capture",
+ "atrium-core",
+ "atrium-edge-client",
+ "chrono",
+ "keyring",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-notification",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "atrium-edge-client"
+version = "0.1.0"
+dependencies = [
+ "atrium-core",
+ "chrono",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "atrium-hub"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "atrium-ai",
+ "atrium-core",
+ "atrium-kb",
+ "atrium-notion",
+ "atrium-store",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "chrono-tz",
+ "clap",
+ "futures-util",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "rmcp",
+ "rusqlite",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "atrium-kb"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "atrium-ai",
+ "atrium-core",
+ "atrium-store",
+ "chrono",
+ "clap",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.11.1",
+ "sqlite-vec",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "atrium-notion"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "atrium-core",
+ "chrono",
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
+name = "atrium-store"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "auto-launch"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2642,183 +2819,6 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
-]
-
-[[package]]
-name = "lifehub-ai"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "chrono-tz",
- "clap",
- "jsonschema",
- "lifehub-core",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "lifehub-capture"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "core-foundation 0.10.1",
- "core-graphics",
- "lifehub-core",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "lifehub-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "lifehub-edge"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "keyring",
- "lifehub-capture",
- "lifehub-core",
- "lifehub-edge-client",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-deep-link",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-notification",
- "tauri-plugin-single-instance",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "lifehub-edge-client"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "lifehub-core",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "lifehub-hub"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "chrono-tz",
- "clap",
- "futures-util",
- "getrandom 0.3.4",
- "http-body-util",
- "lifehub-ai",
- "lifehub-core",
- "lifehub-kb",
- "lifehub-notion",
- "lifehub-store",
- "rmcp",
- "rusqlite",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tower",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "lifehub-kb"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "clap",
- "lifehub-ai",
- "lifehub-core",
- "lifehub-store",
- "rusqlite",
- "serde_json",
- "sha2 0.11.1",
- "sqlite-vec",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "lifehub-notion"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "clap",
- "lifehub-core",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "wiremock",
-]
-
-[[package]]
-name = "lifehub-store"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]

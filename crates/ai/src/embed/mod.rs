@@ -12,8 +12,8 @@ mod openai;
 
 use std::sync::Arc;
 
-use lifehub_core::config::{AiConfig, EmbedderEndpoint, KbConfig};
-use lifehub_core::{Error, Result};
+use atrium_core::config::{AiConfig, EmbedderEndpoint, KbConfig};
+use atrium_core::{Error, Result};
 
 pub use fallback::FallbackEmbedder;
 pub use mock::MockEmbedder;
@@ -84,12 +84,12 @@ pub fn from_config(kb: Option<&KbConfig>, ai: Option<&AiConfig>) -> Result<Arc<d
             "openai" => {
                 let key_env = ai
                     .and_then(|a| a.openai_key_env.clone())
-                    .unwrap_or_else(|| "LIFEHUB_OPENAI_API_KEY".into());
+                    .unwrap_or_else(|| "ATRIUM_OPENAI_API_KEY".into());
                 let model = kb
                     .and_then(|k| k.embedding_model.clone())
                     .unwrap_or_else(|| "text-embedding-3-small".into());
                 let dims = kb.and_then(|k| k.embedding_dimensions).unwrap_or(1536);
-                let key = lifehub_core::config::secret(&key_env)?;
+                let key = atrium_core::config::secret(&key_env)?;
                 return Ok(Arc::new(OpenAiEmbedder::new(
                     "openai",
                     "https://api.openai.com/v1",
@@ -114,7 +114,7 @@ pub fn from_config(kb: Option<&KbConfig>, ai: Option<&AiConfig>) -> Result<Arc<d
     let mut members: Vec<Arc<dyn Embedder>> = Vec::new();
     for e in endpoints {
         let key = match &e.key_env {
-            Some(env) => Some(lifehub_core::config::secret(env)?),
+            Some(env) => Some(atrium_core::config::secret(env)?),
             None => None,
         };
         let member: Arc<dyn Embedder> = match e.kind.as_str() {
@@ -154,10 +154,9 @@ mod tests {
 
     #[test]
     fn example_config_builds_a_fallback_chain() {
-        let cfg = lifehub_core::config::Config::from_yaml(include_str!(
-            "../../../../config/example.yaml"
-        ))
-        .unwrap();
+        let cfg =
+            atrium_core::config::Config::from_yaml(include_str!("../../../../config/example.yaml"))
+                .unwrap();
         let e = from_config(cfg.kb.as_ref(), cfg.ai.as_ref()).unwrap();
         assert_eq!(e.space(), "qwen3-embedding-0.6b@1024");
         assert_eq!(e.dimensions(), 1024);

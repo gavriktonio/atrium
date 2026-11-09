@@ -5,7 +5,7 @@ Status: Accepted (2026-11-08)
 Goal: "Add as task" behaves the same everywhere (OpenWhispr, Notion, the
 browser, any app), using the selected text **plus the text around it**.
 
-Decision: a **lifehub edge app of our own** (menubar, always running) is the
+Decision: a **Atrium edge app of our own** (menubar, always running) is the
 main capture surface. Raycast is optional.
 
 Why not Raycast as the core:
@@ -28,9 +28,9 @@ How the edge app captures:
 
 Capture entry points (more can be added):
 - hotkey on selected text (the first target)
-- `lifehub://capture?...` URL scheme, so Raycast, Shortcuts, Alfred and
+- `atrium://capture?...` URL scheme, so Raycast, Shortcuts, Alfred and
   Stream Deck all work
-- a macOS Services / right-click "Add to lifehub" item
+- a macOS Services / right-click "Add to Atrium" item
 - clipboard, drag-and-drop onto the menubar icon, screenshot OCR, OpenWhispr
   dictation
 

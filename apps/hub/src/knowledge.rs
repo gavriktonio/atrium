@@ -1,5 +1,5 @@
 //! The knowledge base on the hub: Notion project pages are rendered to
-//! Markdown and indexed in `lifehub_kb` (FTS5 + sqlite-vec, in the hub's
+//! Markdown and indexed in `atrium_kb` (FTS5 + sqlite-vec, in the hub's
 //! own database), so agents can search them.
 //!
 //! - Every project in the registry with a Notion page is ingested, from
@@ -20,15 +20,15 @@ use std::time::Duration;
 
 use anyhow::Context;
 use async_trait::async_trait;
+use atrium_core::config::Config;
+use atrium_core::context::{Document, KnowledgeBase, SearchQuery};
+use atrium_core::model::Project;
+use atrium_kb::Kb;
+use atrium_notion::content::{self, RENDER_VERSION, RenderLimits, Rendered};
+use atrium_notion::schema::normalize_id;
+use atrium_store::{Db, Migration};
 use chrono::{DateTime, SecondsFormat, Utc};
 use clap::Subcommand;
-use lifehub_core::config::Config;
-use lifehub_core::context::{Document, KnowledgeBase, SearchQuery};
-use lifehub_core::model::Project;
-use lifehub_kb::Kb;
-use lifehub_notion::content::{self, RENDER_VERSION, RenderLimits, Rendered};
-use lifehub_notion::schema::normalize_id;
-use lifehub_store::{Db, Migration};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -184,7 +184,7 @@ impl Knowledge {
     /// built, the knowledge base is keyword-only.
     pub fn open(db: Db, config: &Config) -> anyhow::Result<Self> {
         let embedder = match &config.kb {
-            Some(kb) => match lifehub_ai::embed::from_config(Some(kb), config.ai.as_ref()) {
+            Some(kb) => match atrium_ai::embed::from_config(Some(kb), config.ai.as_ref()) {
                 Ok(e) => Some(e),
                 Err(e) => {
                     tracing::warn!(error = %e, "kb: cannot build the embedder; keyword search only");
@@ -215,7 +215,7 @@ impl Knowledge {
     }
 
     #[cfg(test)]
-    fn with_embedder(db: Db, embedder: Option<Arc<dyn lifehub_ai::Embedder>>) -> Self {
+    fn with_embedder(db: Db, embedder: Option<Arc<dyn atrium_ai::Embedder>>) -> Self {
         let ingest_kb = Kb::open(db.clone(), None).unwrap();
         db.migrate(MIGRATIONS).unwrap();
         Self {
@@ -263,7 +263,7 @@ impl Knowledge {
             .collect())
     }
 
-    pub async fn stats(&self) -> anyhow::Result<lifehub_kb::Stats> {
+    pub async fn stats(&self) -> anyhow::Result<atrium_kb::Stats> {
         Ok(self.kb.stats().await?)
     }
 
@@ -524,7 +524,7 @@ impl Knowledge {
         })
     }
 
-    /// `lifehub-hub kb ...`.
+    /// `atrium-hub kb ...`.
     pub async fn run(
         &self,
         cmd: KbCommand,
@@ -601,7 +601,7 @@ impl Knowledge {
     }
 }
 
-fn print_stats(s: &lifehub_kb::Stats) {
+fn print_stats(s: &atrium_kb::Stats) {
     println!(
         "{} documents, {} chunks, {} embedded ({})",
         s.documents,
@@ -659,8 +659,8 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::sync::Mutex;
 
-    use lifehub_ai::embed::MockEmbedder;
-    use lifehub_core::model::{ContainerRef, SourceRef};
+    use atrium_ai::embed::MockEmbedder;
+    use atrium_core::model::{ContainerRef, SourceRef};
 
     use super::*;
 
@@ -1066,7 +1066,7 @@ mod tests {
     #[tokio::test]
     async fn backups_with_vector_tables_verify() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("lifehub.sqlite");
+        let path = dir.path().join("atrium.sqlite");
         let db = Db::open(&path).unwrap();
         crate::migrate(&db).unwrap();
         let k = Knowledge::with_embedder(db, Some(Arc::new(MockEmbedder::new(64))));
@@ -1074,7 +1074,7 @@ mod tests {
         k.ingest(&projects, &[], &pages).await.unwrap();
         assert!(!k.backfill().await);
         drop(k);
-        let report = lifehub_store::verify(&path).unwrap();
+        let report = atrium_store::verify(&path).unwrap();
         assert!(
             report
                 .migrations
@@ -1084,8 +1084,8 @@ mod tests {
 
     #[tokio::test]
     async fn reads_and_renders_pages_through_the_notion_hub() {
-        use lifehub_notion::client::ClientOptions;
-        use lifehub_notion::{NotionClient, NotionConnector, NotionOptions};
+        use atrium_notion::client::ClientOptions;
+        use atrium_notion::{NotionClient, NotionConnector, NotionOptions};
         use serde_json::json;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};

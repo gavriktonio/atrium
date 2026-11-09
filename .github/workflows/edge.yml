@@ -29,5 +29,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos
-      - run: cargo clippy -p lifehub-capture -p lifehub-edge-client -p lifehub-edge --all-targets -- -D warnings
-      - run: cargo test -p lifehub-capture -p lifehub-edge-client -p lifehub-edge
+      - run: cargo clippy -p atrium-capture -p atrium-edge-client -p atrium-edge --all-targets -- -D warnings
+      - run: cargo test -p atrium-capture -p atrium-edge-client -p atrium-edge

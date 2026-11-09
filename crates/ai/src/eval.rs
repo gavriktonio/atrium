@@ -1,15 +1,15 @@
 //! Eval harness for `guess_task_properties`: anonymised cases in
 //! `crates/ai/evals/` (a shared registry plus one YAML file per case),
-//! scored per field. Run with `cargo run -p lifehub-ai --bin ai-eval`.
+//! scored per field. Run with `cargo run -p atrium-ai --bin ai-eval`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use atrium_core::capture::CapturePayload;
+use atrium_core::model::{Person, Project};
+use atrium_core::{Error, Result};
 use chrono::NaiveDate;
 use chrono_tz::Tz;
-use lifehub_core::capture::CapturePayload;
-use lifehub_core::model::{Person, Project};
-use lifehub_core::{Error, Result};
 use serde::Deserialize;
 
 use crate::jobs::guess_task_properties::{

@@ -1,6 +1,6 @@
 # Agent guide
 
-lifehub is a personal life-management hub written in Rust (ADR 0006).
+Atrium is a personal life-management hub written in Rust (ADR 0006).
 Before you change anything, read [docs/architecture.md](docs/architecture.md),
 [docs/roadmap.md](docs/roadmap.md) and the ADRs in [docs/adr/](docs/adr/).
 
@@ -20,11 +20,11 @@ integrations/      agent skills and client snippets for the MCP server (M4)
 ```
 
 ## Rules
-- Before you push: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass. CI runs the same (Linux excludes `lifehub-edge`, which `edge.yml` builds on macOS).
+- Before you push: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass. CI runs the same (Linux excludes `atrium-edge`, which `edge.yml` builds on macOS).
 - Stay in your track's directories. `crates/core` is shared: only make additive changes there, keep them small, and mention them in your PR description.
 - Migrations are append-only and named `<module>/NNNN_name`.
 - Never commit secrets, tokens or personal data, and never commit real Notion/email content as fixtures. Anonymise it first. Secrets come from env vars named by `*_env` config fields.
 - Any write to an external system (Notion, Google, email) goes through the outbox and the audit log.
 - Treat the OpenWhispr SQLite DB as read-only.
-- The hub deploys to the VPS `hermes-live` (tailnet) as the dedicated `lifehub` user. Never touch Hermes's files, services or config.
+- The hub deploys to the VPS `hermes-live` (tailnet) as the dedicated `atrium` user. Never touch Hermes's files, services or config.
 - Record significant decisions as ADRs in `docs/adr/`.

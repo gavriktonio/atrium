@@ -227,8 +227,8 @@ mod tests {
     use super::*;
     use crate::engine::TaskMapper;
     use crate::schema::fixture_schema;
-    use lifehub_core::mapping::Mapping;
-    use lifehub_core::model::ContainerRef;
+    use atrium_core::mapping::Mapping;
+    use atrium_core::model::ContainerRef;
 
     #[test]
     fn drafts_fixture_mapping() {

@@ -1,4 +1,4 @@
-//! HTTP API under `/v1` (contracts in [`lifehub_core::api`]): the capture
+//! HTTP API under `/v1` (contracts in [`atrium_core::api`]): the capture
 //! flow's form options, captures → suggestions, accept/dismiss, the
 //! rendered model input for debugging captures, tasks, projects, agent
 //! suggestions, search, sync status and the event stream; and the MCP
@@ -23,6 +23,18 @@ use std::time::Duration;
 
 use std::convert::Infallible;
 
+use atrium_ai::jobs::guess_task_properties::{body_with_capture, prepare};
+use atrium_ai::jobs::{GuessInput, guess_task_properties};
+use atrium_core::api::{
+    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
+    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
+    UpdateTaskRequest, WriteResult, WriteStatus,
+};
+use atrium_core::capture::CapturePayload;
+use atrium_core::model::{Task, TaskDraft};
+use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
+use atrium_store::outbox::Status;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
@@ -35,18 +47,6 @@ use axum::{Json, Router};
 use chrono::Utc;
 use chrono_tz::Tz;
 use futures_util::Stream;
-use lifehub_ai::jobs::guess_task_properties::{body_with_capture, prepare};
-use lifehub_ai::jobs::{GuessInput, guess_task_properties};
-use lifehub_core::api::{
-    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
-    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
-    UpdateTaskRequest, WriteResult, WriteStatus,
-};
-use lifehub_core::capture::CapturePayload;
-use lifehub_core::model::{Task, TaskDraft};
-use lifehub_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
-use lifehub_store::outbox::Status;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -70,7 +70,7 @@ pub struct Api {
     pub hub: Arc<notion::Hub>,
     pub suggestions: suggestions::Store,
     pub registry: Arc<RwLock<Registry>>,
-    pub ai: Option<Arc<lifehub_ai::Router>>,
+    pub ai: Option<Arc<atrium_ai::Router>>,
     /// Search over the knowledge base (Notion project pages, ...).
     pub knowledge: Option<Arc<crate::knowledge::Knowledge>>,
     /// The legacy token from `hub.api_token_env`, if set.
@@ -852,16 +852,16 @@ async fn events(
 mod tests {
     use super::*;
     use crate::registry::Target;
+    use atrium_ai::providers::MockProvider;
+    use atrium_core::capture::CaptureMethod;
+    use atrium_core::config::Config;
+    use atrium_core::model::{ContainerRef, Identity, Person, Project, SourceRef};
+    use atrium_notion::client::ClientOptions;
+    use atrium_notion::{NotionClient, NotionConnector, NotionOptions};
+    use atrium_store::Db;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
-    use lifehub_ai::providers::MockProvider;
-    use lifehub_core::capture::CaptureMethod;
-    use lifehub_core::config::Config;
-    use lifehub_core::model::{ContainerRef, Identity, Person, Project, SourceRef};
-    use lifehub_notion::client::ClientOptions;
-    use lifehub_notion::{NotionClient, NotionConnector, NotionOptions};
-    use lifehub_store::Db;
     use serde_json::{Value, json};
     use tower::ServiceExt;
     use wiremock::matchers::{method, path};
@@ -1011,7 +1011,7 @@ mod tests {
         connector.add_account("work", client, vec![]);
         connector
             .add_mapping(
-                lifehub_core::mapping::Mapping::from_yaml(include_str!(
+                atrium_core::mapping::Mapping::from_yaml(include_str!(
                     "../../../connectors/notion/tests/fixtures/mapping_tasks.yaml"
                 ))
                 .unwrap(),
@@ -1086,8 +1086,8 @@ mod tests {
             suggestions: suggestions::Store::new(db.clone()),
             registry: Arc::new(RwLock::new(reg)),
             ai: ai.clone().map(|m| {
-                Arc::new(lifehub_ai::Router::new(vec![
-                    m as Arc<dyn lifehub_ai::LlmProvider>,
+                Arc::new(atrium_ai::Router::new(vec![
+                    m as Arc<dyn atrium_ai::LlmProvider>,
                 ]))
             }),
             knowledge: Some(knowledge),
@@ -1408,7 +1408,7 @@ mod tests {
         let input: LlmInput = serde_json::from_value(body).unwrap();
         assert_eq!(
             input.template,
-            lifehub_ai::jobs::guess_task_properties::TEMPLATE
+            atrium_ai::jobs::guess_task_properties::TEMPLATE
         );
         assert!(input.user.contains("on the Quest build"));
         assert!(input.user.contains("we agreed the renderer refactor"));

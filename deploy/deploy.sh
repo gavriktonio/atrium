@@ -5,13 +5,13 @@
 #   deploy/deploy.sh <tag> [host]           GitHub release asset, e.g. v0.1.0 (needs gh)
 #   deploy/deploy.sh <path/to/binary> [host] a local linux x86_64 build (cargo zigbuild)
 #
-# Default host: $LIFEHUB_HOST or hermes-live. Prompts for sudo on the VPS.
+# Default host: $ATRIUM_HOST or hermes-live. Prompts for sudo on the VPS.
 set -euo pipefail
 
-ASSET=lifehub-hub-x86_64-linux-musl
-REPO=${LIFEHUB_REPO:-gavriktonio/lifehub}
+ASSET=atrium-hub-x86_64-linux-musl
+REPO=${ATRIUM_REPO:-gavriktonio/atrium}
 ref=${1:?usage: deploy/deploy.sh <tag|binary> [host]}
-HOST=${2:-${LIFEHUB_HOST:-hermes-live}}
+HOST=${2:-${ATRIUM_HOST:-hermes-live}}
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -32,8 +32,8 @@ fi
 
 file "$bin" | grep -q 'ELF 64-bit.*x86-64' || die "$bin is not a linux x86_64 binary"
 
-tmp=$(ssh "$HOST" 'mktemp -d /tmp/lifehub-deploy.XXXXXX')
+tmp=$(ssh "$HOST" 'mktemp -d /tmp/atrium-deploy.XXXXXX')
 trap 'rm -rf -- "$work"; ssh "$HOST" "rm -rf -- $tmp"' EXIT
 echo "==> copying to $HOST"
-scp -q "$bin" "$HOST:$tmp/lifehub-hub"
-ssh -t "$HOST" "sudo lifehub-install-release install $tmp/lifehub-hub $version"
+scp -q "$bin" "$HOST:$tmp/atrium-hub"
+ssh -t "$HOST" "sudo atrium-install-release install $tmp/atrium-hub $version"

@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use lifehub_core::api::{
+use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse, FormOptions,
     LlmInput, LlmInputRequest,
 };
-use lifehub_core::capture::CapturePayload;
-use lifehub_core::model::TaskDraft;
-use lifehub_core::suggestion::Suggestion;
+use atrium_core::capture::CapturePayload;
+use atrium_core::model::TaskDraft;
+use atrium_core::suggestion::Suggestion;
 use reqwest::{Method, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,7 +49,7 @@ impl HubClient {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(timeout)
-            .user_agent(concat!("lifehub-edge/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("atrium-edge/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("reqwest client");
         Self {

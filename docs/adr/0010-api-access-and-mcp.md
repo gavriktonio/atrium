@@ -28,7 +28,7 @@ Host check is off, because clients reach the hub as `hermes-live:7410`;
 the bearer token is what stops DNS rebinding.
 
 ### Per-client tokens with scopes
-- Tokens are created and revoked with `lifehub-hub token ...` on the VPS.
+- Tokens are created and revoked with `atrium-hub token ...` on the VPS.
   The hub stores only a SHA-256 hash (tokens are 256-bit random, so no KDF)
   and a short prefix for display. Revocation takes effect on the next
   request.
@@ -80,7 +80,7 @@ all accounts, re-read when they change. Results are filtered by the
 accounts a token may read.
 
 ## Consequences
-- Hermes is registered through its own config, which lifehub never edits
+- Hermes is registered through its own config, which Atrium never edits
   (see AGENTS.md). [clients.md](../clients.md) has the entry to add.
 - Port 7410 has to be allowed in the Tailscale access policy before the Mac
   and PC can connect ([deploy.md](../deploy.md#tailnet-access)).

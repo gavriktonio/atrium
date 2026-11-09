@@ -21,7 +21,7 @@ pub const NOTION_VERSION: &str = "2025-09-03";
 pub const DEFAULT_BASE_URL: &str = "https://api.notion.com";
 pub const CONNECTOR_ID: &str = "notion";
 
-/// Errors from the Notion API, before they are mapped to [`lifehub_core::Error`].
+/// Errors from the Notion API, before they are mapped to [`atrium_core::Error`].
 #[derive(Debug, thiserror::Error)]
 pub enum NotionError {
     #[error("notion {status} {code}: {message}")]
@@ -86,9 +86,9 @@ impl NotionError {
     }
 }
 
-impl From<NotionError> for lifehub_core::Error {
+impl From<NotionError> for atrium_core::Error {
     fn from(e: NotionError) -> Self {
-        use lifehub_core::Error;
+        use atrium_core::Error;
         match e {
             NotionError::RateLimited { retry_after } => Error::RateLimited(retry_after),
             e @ NotionError::ReadOnly { .. } => Error::Config(e.to_string()),
@@ -331,7 +331,7 @@ impl NotionClient {
     pub fn with_options(token: impl Into<String>, options: ClientOptions) -> Self {
         let http = reqwest::Client::builder()
             .timeout(options.timeout)
-            .user_agent(concat!("lifehub-notion/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("atrium-notion/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("reqwest client");
         Self {
@@ -822,8 +822,8 @@ mod tests {
         let err = client(&server).retrieve_page("p1").await.unwrap_err();
         assert!(matches!(err, NotionError::RateLimited { retry_after: 0 }));
         assert!(matches!(
-            lifehub_core::Error::from(err),
-            lifehub_core::Error::RateLimited(0)
+            atrium_core::Error::from(err),
+            atrium_core::Error::RateLimited(0)
         ));
     }
 
@@ -849,11 +849,11 @@ mod tests {
         let err = c.retrieve_page("missing").await.unwrap_err();
         assert_eq!(err.code(), Some("object_not_found"));
         assert!(matches!(
-            lifehub_core::Error::from(err),
-            lifehub_core::Error::NotFound(_)
+            atrium_core::Error::from(err),
+            atrium_core::Error::NotFound(_)
         ));
-        let err = lifehub_core::Error::from(c.retrieve_page("bad").await.unwrap_err());
-        assert!(matches!(err, lifehub_core::Error::Connector { .. }));
+        let err = atrium_core::Error::from(c.retrieve_page("bad").await.unwrap_err());
+        assert!(matches!(err, atrium_core::Error::Connector { .. }));
         assert!(err.to_string().contains("validation_error"));
     }
 
@@ -868,8 +868,8 @@ mod tests {
             .await;
         let err = client(&server).create_page(&json!({})).await.unwrap_err();
         assert!(matches!(
-            lifehub_core::Error::from(err),
-            lifehub_core::Error::Unavailable(_)
+            atrium_core::Error::from(err),
+            atrium_core::Error::Unavailable(_)
         ));
     }
 

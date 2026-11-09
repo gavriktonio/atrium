@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lifehub_capture::Limits;
+use atrium_capture::Limits;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::flow::Edge;
@@ -16,7 +16,7 @@ pub const PROBE_WINDOW: &str = "probe";
 const COUNTDOWN: Duration = Duration::from_secs(5);
 
 #[cfg(target_os = "macos")]
-pub type Report = lifehub_capture::macos::probe::Report;
+pub type Report = atrium_capture::macos::probe::Report;
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Debug, Clone, serde::Serialize)]
@@ -24,7 +24,7 @@ pub struct Report {
     pub app: String,
     pub text: String,
     pub row: String,
-    pub payload: Option<lifehub_core::capture::CapturePayload>,
+    pub payload: Option<atrium_core::capture::CapturePayload>,
 }
 
 /// This session's reports, newest last.
@@ -44,7 +44,7 @@ fn show_window(app: &AppHandle) {
         return;
     }
     let built = WebviewWindowBuilder::new(app, PROBE_WINDOW, WebviewUrl::App("probe.html".into()))
-        .title("Test capture · lifehub")
+        .title("Test capture · Atrium")
         .inner_size(720.0, 640.0)
         .min_inner_size(480.0, 360.0)
         .center()
@@ -63,8 +63,8 @@ fn hide_window(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn probe_now(limits: Limits) -> Report {
-    use lifehub_capture::macos::MacPlatform;
-    use lifehub_capture::macos::probe::{ProbeOptions, run};
+    use atrium_capture::macos::MacPlatform;
+    use atrium_capture::macos::probe::{ProbeOptions, run};
     run(
         &MacPlatform::new(),
         ProbeOptions {

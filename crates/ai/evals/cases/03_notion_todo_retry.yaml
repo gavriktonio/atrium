@@ -4,14 +4,14 @@ capture:
   selection: "TODO: add retry with exponential backoff to the Notion sync when we hit 429s"
   context_before: "## Sync\nIncremental sync uses the data source cursor."
   app_name: Notion
-  window_title: "lifehub - sync design"
-  url: https://www.notion.so/lifehub-sync-design-0000example
+  window_title: "atrium - sync design"
+  url: https://www.notion.so/atrium-sync-design-0000example
   method: accessibility
   captured_at: 2026-11-08T19:40:00Z   # Sun
 expected:
   title_keywords: [retr|backoff]
-  project: lifehub
-  target: notion:personal/lifehub-tasks
+  project: atrium
+  target: notion:personal/atrium-tasks
   assignees: [sam]
   priority: [medium, low, null]
   due: null

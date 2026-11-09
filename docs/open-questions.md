@@ -18,4 +18,4 @@ Answered questions became the ADRs in [adr/](adr/). Still open:
 4. **VPS cleanup**: what can be removed to free RAM and disk (e.g. the
    three dashboards)?
 5. **Notion relay migration**: its webhook needs public ingress. Keep
-   Hermes's existing Caddy route, or give lifehub its own path?
+   Hermes's existing Caddy route, or give Atrium its own path?

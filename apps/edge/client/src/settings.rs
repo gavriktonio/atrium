@@ -1,10 +1,10 @@
 //! `edge.yaml` (in the app's config directory) and the cached form options.
 //! The hub token is not in here: it lives in the OS keychain (or the
-//! `LIFEHUB_EDGE_TOKEN` env var during development).
+//! `ATRIUM_EDGE_TOKEN` env var during development).
 
 use std::path::Path;
 
-use lifehub_core::api::FormOptions;
+use atrium_core::api::FormOptions;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,8 +33,8 @@ impl Default for Settings {
 
 /// Written on first run so the file is easy to find and edit.
 pub const TEMPLATE: &str = "\
-# lifehub edge app settings. The hub token is stored in the keychain:
-#   macOS: security add-generic-password -U -s lifehub -a hub-token -w '<token>'
+# atrium edge app settings. The hub token is stored in the keychain:
+#   macOS: security add-generic-password -U -s atrium -a hub-token -w '<token>'
 hub_url: http://hermes-live:7410
 hotkey: Ctrl+Alt+T
 context_chars: 1500

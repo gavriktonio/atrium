@@ -1,17 +1,17 @@
-# Nightly online SQLite backup, keeping the newest 14. Started by lifehub-backup.timer.
+# Nightly online SQLite backup, keeping the newest 14. Started by atrium-backup.timer.
 [Unit]
-Description=lifehub SQLite backup
-Documentation=https://github.com/gavriktonio/lifehub/blob/main/docs/deploy.md
-ConditionPathExists=/var/lib/lifehub/lifehub.sqlite
+Description=atrium SQLite backup
+Documentation=https://github.com/gavriktonio/atrium/blob/main/docs/deploy.md
+ConditionPathExists=/var/lib/atrium/atrium.sqlite
 
 [Service]
 Type=oneshot
-User=lifehub
-Group=lifehub
-WorkingDirectory=/var/lib/lifehub
-Environment=LIFEHUB_CONFIG=/etc/lifehub/hub.yaml
-Environment=LIFEHUB_LOG_FORMAT=json
-ExecStart=/opt/lifehub/current/lifehub-hub backup --dir /var/lib/lifehub/backups --keep 14
+User=atrium
+Group=atrium
+WorkingDirectory=/var/lib/atrium
+Environment=ATRIUM_CONFIG=/etc/atrium/hub.yaml
+Environment=ATRIUM_LOG_FORMAT=json
+ExecStart=/opt/atrium/current/atrium-hub backup --dir /var/lib/atrium/backups --keep 14
 UMask=0027
 Nice=10
 IOSchedulingClass=idle
@@ -23,7 +23,7 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 PrivateNetwork=yes
-ReadWritePaths=/var/lib/lifehub
+ReadWritePaths=/var/lib/atrium
 ProtectProc=invisible
 ProcSubset=pid
 ProtectKernelTunables=yes

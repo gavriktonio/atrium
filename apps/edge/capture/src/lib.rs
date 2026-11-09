@@ -14,13 +14,13 @@ pub mod text;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+use atrium_core::capture::{CaptureMethod, CapturePayload};
 use chrono::Utc;
-use lifehub_core::capture::{CaptureMethod, CapturePayload};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The app may not read other apps (macOS: Accessibility permission).
-    #[error("lifehub is not allowed to read other apps; grant it Accessibility access")]
+    #[error("Atrium is not allowed to read other apps; grant it Accessibility access")]
     NotTrusted,
     #[error("{0}")]
     Platform(String),
@@ -130,7 +130,7 @@ pub fn capture(platform: &dyn Platform, limits: &Limits) -> CapturePayload {
     payload(front, sel, method, limits)
 }
 
-/// Builds the payload from parts read elsewhere (e.g. a `lifehub://` link).
+/// Builds the payload from parts read elsewhere (e.g. a `atrium://` link).
 pub fn payload(
     front: Frontmost,
     sel: Selection,

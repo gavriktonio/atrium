@@ -19,11 +19,11 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use atrium_core::api::{HubEvent, database_ref};
+use atrium_core::connector::{Connector, Cursor, TaskChanges, TaskSource};
+use atrium_core::model::ContainerRef;
+use atrium_notion::NotionConnector;
 use chrono::{DateTime, Utc};
-use lifehub_core::api::{HubEvent, database_ref};
-use lifehub_core::connector::{Connector, Cursor, TaskChanges, TaskSource};
-use lifehub_core::model::ContainerRef;
-use lifehub_notion::NotionConnector;
 
 use crate::db;
 use crate::events::Bus;
@@ -38,14 +38,14 @@ pub const SYNC_INTERVAL: Duration = Duration::from_secs(60);
 pub const FULL_RESYNC: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 
 /// Called with each batch of changes; an error stops the container's sync.
-pub type OnBatch<'a> = dyn FnMut(TaskChanges) -> lifehub_core::Result<()> + Send + 'a;
+pub type OnBatch<'a> = dyn FnMut(TaskChanges) -> atrium_core::Result<()> + Send + 'a;
 
 /// What the sync needs from a task source.
 #[async_trait]
 pub trait Source: Send + Sync {
     /// The connector id of the containers below (`notion`).
     fn connector_id(&self) -> String;
-    async fn containers(&self) -> lifehub_core::Result<Vec<ContainerRef>>;
+    async fn containers(&self) -> atrium_core::Result<Vec<ContainerRef>>;
     /// Changes since `cursor` (`None` = complete inventory), batch by batch.
     /// Returns the final cursor.
     async fn changes(
@@ -53,9 +53,9 @@ pub trait Source: Send + Sync {
         container: &ContainerRef,
         cursor: Option<&Cursor>,
         on_batch: &mut OnBatch<'_>,
-    ) -> lifehub_core::Result<Cursor>;
+    ) -> atrium_core::Result<Cursor>;
     /// Whether the container's mapping has an assignee field.
-    async fn maps_assignee(&self, container: &ContainerRef) -> lifehub_core::Result<bool>;
+    async fn maps_assignee(&self, container: &ContainerRef) -> atrium_core::Result<bool>;
     /// Forgets cached knowledge of a container after an error (e.g. its
     /// schema), so the next pass starts fresh.
     fn reset(&self, _container: &ContainerRef) {}
@@ -67,7 +67,7 @@ impl Source for NotionConnector {
         self.manifest().id
     }
 
-    async fn containers(&self) -> lifehub_core::Result<Vec<ContainerRef>> {
+    async fn containers(&self) -> atrium_core::Result<Vec<ContainerRef>> {
         self.task_containers().await
     }
 
@@ -76,11 +76,11 @@ impl Source for NotionConnector {
         container: &ContainerRef,
         cursor: Option<&Cursor>,
         on_batch: &mut OnBatch<'_>,
-    ) -> lifehub_core::Result<Cursor> {
+    ) -> atrium_core::Result<Cursor> {
         self.task_changes_paged(container, cursor, on_batch).await
     }
 
-    async fn maps_assignee(&self, container: &ContainerRef) -> lifehub_core::Result<bool> {
+    async fn maps_assignee(&self, container: &ContainerRef) -> atrium_core::Result<bool> {
         Ok(self.mapper(container).await?.maps_assignee())
     }
 
@@ -250,8 +250,8 @@ async fn sync_container(
     };
     if let Err(e) = sync_into(source, cache, c, directory, now, &mut r).await {
         if matches!(
-            e.downcast_ref::<lifehub_core::Error>(),
-            Some(lifehub_core::Error::Mapping(_))
+            e.downcast_ref::<atrium_core::Error>(),
+            Some(atrium_core::Error::Mapping(_))
         ) {
             source.reset(c);
         }
@@ -285,7 +285,7 @@ async fn sync_into(
         upserted += batch.upserted.len();
         removed += batch.removed.len();
         changed += db::in_place(|| cache.apply(c, &batch, mark))
-            .map_err(|e| lifehub_core::Error::Unavailable(format!("task cache: {e:#}")))?;
+            .map_err(|e| atrium_core::Error::Unavailable(format!("task cache: {e:#}")))?;
         Ok(())
     };
     let since = if r.full { None } else { cursor.as_ref() };
@@ -335,7 +335,7 @@ mod tests {
     use super::*;
     use crate::tasks::TaskFilter;
     use crate::tasks::tests::{cache, container, task};
-    use lifehub_core::model::{SourceRef, Task};
+    use atrium_core::model::{SourceRef, Task};
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -347,7 +347,7 @@ mod tests {
         no_assignee: Vec<String>,
         calls: Mutex<Vec<(String, Option<Cursor>)>>,
         resets: Mutex<Vec<String>>,
-        error: Option<lifehub_core::Error>,
+        error: Option<atrium_core::Error>,
     }
 
     impl Fake {
@@ -362,7 +362,7 @@ mod tests {
             "notion".into()
         }
 
-        async fn containers(&self) -> lifehub_core::Result<Vec<ContainerRef>> {
+        async fn containers(&self) -> atrium_core::Result<Vec<ContainerRef>> {
             let mut ids: Vec<_> = self.inventory.lock().unwrap().keys().cloned().collect();
             ids.sort();
             Ok(ids.iter().map(|id| container("work", id)).collect())
@@ -373,7 +373,7 @@ mod tests {
             c: &ContainerRef,
             cursor: Option<&Cursor>,
             on_batch: &mut OnBatch<'_>,
-        ) -> lifehub_core::Result<Cursor> {
+        ) -> atrium_core::Result<Cursor> {
             self.calls
                 .lock()
                 .unwrap()
@@ -381,10 +381,8 @@ mod tests {
             let tasks = self.inventory.lock().unwrap()[&c.container_id].clone();
             let Some(tasks) = tasks else {
                 return Err(match &self.error {
-                    Some(lifehub_core::Error::Mapping(m)) => {
-                        lifehub_core::Error::Mapping(m.clone())
-                    }
-                    _ => lifehub_core::Error::connector("notion", "HTTP 502 from Notion"),
+                    Some(atrium_core::Error::Mapping(m)) => atrium_core::Error::Mapping(m.clone()),
+                    _ => atrium_core::Error::connector("notion", "HTTP 502 from Notion"),
                 });
             };
             // Incremental passes only see edited pages; the fake has none.
@@ -401,7 +399,7 @@ mod tests {
             Ok("2026-11-08T10:01:00.000Z".into())
         }
 
-        async fn maps_assignee(&self, c: &ContainerRef) -> lifehub_core::Result<bool> {
+        async fn maps_assignee(&self, c: &ContainerRef) -> atrium_core::Result<bool> {
             Ok(!self.no_assignee.contains(&c.container_id))
         }
 
@@ -575,7 +573,7 @@ mod tests {
     async fn mapping_errors_reset_the_container() {
         let cache = cache();
         let src = Fake {
-            error: Some(lifehub_core::Error::Mapping(
+            error: Some(atrium_core::Error::Mapping(
                 "Stage: property not found".into(),
             )),
             ..Fake::default()
@@ -590,12 +588,12 @@ mod tests {
     mod notion {
         use super::*;
         use crate::notion::{Hub, Write};
-        use lifehub_core::config::Config;
-        use lifehub_core::mapping::Mapping;
-        use lifehub_core::model::TaskDraft;
-        use lifehub_notion::client::ClientOptions;
-        use lifehub_notion::{NotionClient, NotionOptions};
-        use lifehub_store::Db;
+        use atrium_core::config::Config;
+        use atrium_core::mapping::Mapping;
+        use atrium_core::model::TaskDraft;
+        use atrium_notion::client::ClientOptions;
+        use atrium_notion::{NotionClient, NotionOptions};
+        use atrium_store::Db;
         use serde_json::{Value, json};
         use wiremock::matchers::{body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};

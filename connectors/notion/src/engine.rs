@@ -17,14 +17,14 @@
 //! - Passthrough properties, and mapped values that do not resolve to a
 //!   canonical value, are kept in `Task::extra` under the property name.
 
-use chrono::NaiveDate;
-use lifehub_core::connector::TaskPatch;
-use lifehub_core::mapping::{FieldMapping, Mapping};
-use lifehub_core::model::{
+use atrium_core::connector::TaskPatch;
+use atrium_core::mapping::{FieldMapping, Mapping};
+use atrium_core::model::{
     ContainerRef, Person, PersonId, Priority, Project, ProjectId, SourceRef, Task, TaskDraft,
     TaskStatus,
 };
-use lifehub_core::{Error, Result};
+use atrium_core::{Error, Result};
+use chrono::NaiveDate;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -1019,7 +1019,7 @@ fn read_date(v: &PropertyValue) -> Option<NaiveDate> {
 mod tests {
     use super::*;
     use crate::schema::fixture_schema;
-    use lifehub_core::model::Identity;
+    use atrium_core::model::Identity;
 
     const ACCOUNT: &str = "work";
     const DS: &str = "d5000000-0000-4000-8000-000000000001";

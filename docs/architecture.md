@@ -7,7 +7,7 @@ Status: decisions recorded in [adr/](adr/).
 ```
                  ┌──────────────────────── VPS: hermes-live (tailnet) ────────────────────────┐
                  │                                                                              │
- Notion (personal)◄──┐   ┌──────────────────────── lifehub hub ───────────────────────────┐     │
+ Notion (personal)◄──┐   ┌──────────────────────── atrium hub ───────────────────────────┐     │
  Notion (work)  ◄────┼──►│ connectors ─► sync engine ─► store (SQLite) ─► event bus/rules  │     │
  Google Calendar◄────┤   │                    │                │                           │     │
  Gmail          ◄────┘   │  AI router ◄───────┴── context / knowledge index (FTS + vectors)│     │
@@ -88,7 +88,7 @@ schema and let the AI draft the mapping for you to review.
 - Gmail: `history.list` with a stored `historyId`. A Pub/Sub *pull*
   subscription can add near-real-time without a public endpoint.
 - Loop prevention for two-way calendar sync: link table + etags + a
-  "last written by lifehub" marker.
+  "last written by Atrium" marker.
 
 ### Event bus and rules
 Connectors emit domain events (`task.created`, `event.ended`,
@@ -131,7 +131,7 @@ with config/UI later.
   in SQLite and rescanned incrementally (only pages edited since the last
   scan). A guest is offered only in the projects they were assigned in.
 - **Index**: SQLite FTS5 + `sqlite-vec` over Notion pages, meeting notes,
-  email summaries, repo docs and a lifehub-owned Markdown notes folder.
+  email summaries, repo docs and a atrium-owned Markdown notes folder.
   Exposed as a `search_context` tool to the AI router and over MCP.
 
 ### Surfaces
@@ -143,7 +143,7 @@ with config/UI later.
 - **Capture (edge app)**: global hotkey → selected text + surrounding context →
   suggestion form (guessed project/assignee/priority/due as dropdowns) →
   Submit. macOS first, Windows later behind the same `Platform` trait
-  (ADR 0009). It talks to the hub's `/v1` API (`lifehub_core::api`).
+  (ADR 0009). It talks to the hub's `/v1` API (`atrium_core::api`).
 - Later: Discord, widgets, voice (OpenWhispr dictation → command).
 
 ### Security model
@@ -160,5 +160,5 @@ with config/UI later.
 Rust (ADR 0006): tokio, axum, rusqlite (+ FTS5, sqlite-vec), reqwest, serde,
 rmcp for MCP, and Tauri 2 for the Mac edge app. The web dashboard is
 TypeScript, with types generated from the Rust API. The hub is a single
-binary under systemd as the `lifehub` user. See `AGENTS.md` for the
+binary under systemd as the `atrium` user. See `AGENTS.md` for the
 workspace layout.

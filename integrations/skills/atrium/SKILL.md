@@ -1,13 +1,13 @@
 ---
-name: lifehub
-description: Use the lifehub MCP tools for the user's own tasks, deadlines, projects and project context. Trigger when the user mentions a task or to-do, a deadline, "what's on today", adding or updating something in Notion, a project's status or notes, or asks you to remember to do something later.
+name: atrium
+description: Use the Atrium MCP tools for the user's own tasks, deadlines, projects and project context. Trigger when the user mentions a task or to-do, a deadline, "what's on today", adding or updating something in Notion, a project's status or notes, or asks you to remember to do something later.
 ---
 
-# lifehub
+# Atrium
 
-lifehub is the user's personal hub. Notion is where tasks and projects live;
-lifehub caches them, writes to Notion through an audited outbox, and searches
-project pages. Use its MCP tools (server `lifehub`) instead of guessing or
+Atrium is the user's personal hub. Notion is where tasks and projects live;
+Atrium caches them, writes to Notion through an audited outbox, and searches
+project pages. Use its MCP tools (server `atrium`) instead of guessing or
 asking the user to look things up.
 
 ## When to use which tool
@@ -23,7 +23,7 @@ asking the user to look things up.
   ambiguous.
 - **A task the user did not ask for** (you noticed a follow-up, a TODO in the
   code, an action item in a document) → `create_suggestion`, never
-  `create_task`. The user reviews suggestions in the lifehub app.
+  `create_task`. The user reviews suggestions in the Atrium app.
 - **Change a task** (done, new date, priority) → `update_task` with the task's
   `ref` from `list_tasks` or `today`, passed unchanged. `clear_due: true`
   removes a due date.

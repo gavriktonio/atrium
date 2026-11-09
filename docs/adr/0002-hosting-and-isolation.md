@@ -2,7 +2,7 @@
 
 Status: Accepted (2026-11-08)
 
-- The hub runs on the VPS (`hermes-live`) under a **dedicated `lifehub` Unix
+- The hub runs on the VPS (`hermes-live`) under a **dedicated `atrium` Unix
   user** with its own home, secrets and data directory. Hermes runs as
   `hermes`, so neither can read the other's tokens.
 - Reachable over Tailscale only. Any public ingress (Notion webhooks)

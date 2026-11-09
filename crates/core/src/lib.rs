@@ -1,4 +1,4 @@
-//! Shared contracts for lifehub: the canonical model, connector traits,
+//! Shared contracts for atrium: the canonical model, connector traits,
 //! mapping file format, capture payloads, suggestions, the HTTP API's
 //! request and response types, and config.
 //!

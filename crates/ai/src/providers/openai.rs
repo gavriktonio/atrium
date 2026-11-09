@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lifehub_core::Result;
+use atrium_core::Result;
 use serde_json::{Value, json};
 
 use crate::util::{http_err, parse_json_answer, provider_err, trim_url};
@@ -135,7 +135,7 @@ impl LlmProvider for OpenAiProvider {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok()?.parse().ok())
                 .unwrap_or(30);
-            return Err(lifehub_core::Error::RateLimited(wait));
+            return Err(atrium_core::Error::RateLimited(wait));
         }
         let body: Value = res.json().await.map_err(|e| http_err("openai", e))?;
         if !status.is_success() {

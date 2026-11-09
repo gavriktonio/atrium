@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lifehub_core::Result;
+use atrium_core::Result;
 use serde_json::{Value, json};
 
 use super::fit;
@@ -65,7 +65,7 @@ impl OpenAiEmbedder {
         let res = req.send().await.map_err(|e| http_err(&self.name, e))?;
         let status = res.status();
         if status.as_u16() == 429 {
-            return Err(lifehub_core::Error::RateLimited(30));
+            return Err(atrium_core::Error::RateLimited(30));
         }
         let body: Value = res.json().await.map_err(|e| http_err(&self.name, e))?;
         if !status.is_success() {

@@ -54,7 +54,7 @@
     },
     "Estimate": { "id": "es%3A1", "name": "Estimate", "type": "number", "number": { "format": "number" } },
     "Ticket": { "id": "tk%3A1", "name": "Ticket", "type": "unique_id", "unique_id": { "prefix": "TSK" } },
-    "lifehub_id": { "id": "lh%3A1", "name": "lifehub_id", "type": "rich_text", "rich_text": {} },
+    "atrium_id": { "id": "lh%3A1", "name": "atrium_id", "type": "rich_text", "rich_text": {} },
     "Created": { "id": "cr%3A1", "name": "Created", "type": "created_time", "created_time": {} },
     "Late": { "id": "lt%3A1", "name": "Late", "type": "formula", "formula": { "expression": "now() > prop(\"Deadline\")" } }
   }

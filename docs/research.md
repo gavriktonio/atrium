@@ -7,8 +7,8 @@
 | Notion Calendar | Shows Notion date databases next to Google Calendar | A view only. No sync into Google Calendar events, no AI pipeline. |
 | CaleNotion | Self-hosted Notion DB → calendar feed | One-way, no AI. Useful reference for date-database mapping. |
 | Open Assistant (open-assistant.org) | Self-hosted assistant: calendar, notes, tasks, Ollama | Source-available (BSL 1.1), not extensible in the needed way. Worth a look for ideas. |
-| n8n / Activepieces / Windmill | Workflow automation with Notion/Google nodes | Fine for ad-hoc automations, poor as the core domain model and UI. Could still hang off lifehub's webhooks later. |
-| Hermes Agent (already on the VPS) | Chat agent with Discord/Telegram gateways, a native MCP client, skills, cron | A strong chat surface. Should be a *client* of lifehub, not the place where its data lives. |
+| n8n / Activepieces / Windmill | Workflow automation with Notion/Google nodes | Fine for ad-hoc automations, poor as the core domain model and UI. Could still hang off Atrium's webhooks later. |
+| Hermes Agent (already on the VPS) | Chat agent with Discord/Telegram gateways, a native MCP client, skills, cron | A strong chat surface. Should be a *client* of Atrium, not the place where its data lives. |
 
 Conclusion: build a thin custom core (domain model, mappings, sync, API/MCP,
 UI) and reuse existing pieces at the edges: official SDKs, OpenWhispr, Ollama,

@@ -3,8 +3,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 
+use atrium_core::config::Config;
 use chrono_tz::Tz;
-use lifehub_core::config::Config;
 
 /// Tailscale assigns IPv4 addresses from the CGNAT range 100.64.0.0/10.
 fn is_tailnet_v4(ip: Ipv4Addr) -> bool {
@@ -130,13 +130,13 @@ mod tests {
     #[test]
     fn reports_missing_secrets_and_bad_bind() {
         let config = Config::from_yaml(
-            "hub: { bind: '0.0.0.0:7410', data_dir: /var/lib/lifehub }\n\
-             notion: [{ id: personal, token_env: LIFEHUB_TEST_SURELY_UNSET_TOKEN }]",
+            "hub: { bind: '0.0.0.0:7410', data_dir: /var/lib/atrium }\n\
+             notion: [{ id: personal, token_env: ATRIUM_TEST_SURELY_UNSET_TOKEN }]",
         )
         .unwrap();
         let report = check(&config, Path::new("/nonexistent/hub.yaml"));
         assert_eq!(report.errors.len(), 2, "{report:?}");
-        assert!(report.errors[1].contains("LIFEHUB_TEST_SURELY_UNSET_TOKEN"));
+        assert!(report.errors[1].contains("ATRIUM_TEST_SURELY_UNSET_TOKEN"));
         assert_eq!(report.warnings.len(), 1, "{report:?}");
     }
 

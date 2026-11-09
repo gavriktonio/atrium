@@ -12,12 +12,12 @@
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use atrium_core::config::Config;
+use atrium_core::connector::{Cursor, TaskChanges};
+use atrium_core::model::{AccountId, ContainerRef, PersonId, ProjectId, SourceRef, Task};
+use atrium_store::{Db, Migration};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use clap::Subcommand;
-use lifehub_core::config::Config;
-use lifehub_core::connector::{Cursor, TaskChanges};
-use lifehub_core::model::{AccountId, ContainerRef, PersonId, ProjectId, SourceRef, Task};
-use lifehub_store::{Db, Migration};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
@@ -670,7 +670,7 @@ impl Cache {
     }
 }
 
-// ---- CLI: `lifehub-hub tasks ...` ----
+// ---- CLI: `atrium-hub tasks ...` ----
 
 #[derive(Subcommand)]
 pub enum TasksCommand {
@@ -715,7 +715,7 @@ pub async fn run(
             let reg = Registry::load(&db)?.unwrap_or_default();
             if reg.people.is_empty() {
                 eprintln!(
-                    "warning: no saved people directory; run `lifehub-hub registry` first so assignees resolve"
+                    "warning: no saved people directory; run `atrium-hub registry` first so assignees resolve"
                 );
             }
             hub.connector().set_directory(reg.directory());
@@ -743,7 +743,7 @@ pub async fn run(
                 let reg = Registry::load(&db)?.unwrap_or_default();
                 let Some(me) = reg.resolve_me(name) else {
                     bail!(
-                        "hub.me {name:?} is not in the saved people directory (run `lifehub-hub registry`), or pass --everyone"
+                        "hub.me {name:?} is not in the saved people directory (run `atrium-hub registry`), or pass --everyone"
                     );
                 };
                 Some(me)
@@ -779,7 +779,7 @@ fn warn_if_never_synced(cache: &Cache) -> anyhow::Result<()> {
         .iter()
         .all(|s| s.last_success_at.is_none())
     {
-        eprintln!("note: the cache has never been synced; run `lifehub-hub tasks sync`");
+        eprintln!("note: the cache has never been synced; run `atrium-hub tasks sync`");
     }
     Ok(())
 }
@@ -810,7 +810,7 @@ fn print_tasks(tasks: &[Task]) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use lifehub_core::model::{Priority, TaskStatus};
+    use atrium_core::model::{Priority, TaskStatus};
 
     pub fn cache() -> Cache {
         let db = Db::open_in_memory().unwrap();

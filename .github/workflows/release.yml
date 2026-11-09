@@ -16,7 +16,7 @@ permissions:
 
 env:
   TARGET: x86_64-unknown-linux-musl
-  ASSET: lifehub-hub-x86_64-linux-musl
+  ASSET: atrium-hub-x86_64-linux-musl
   CC_x86_64_unknown_linux_musl: musl-gcc
 
 jobs:
@@ -31,16 +31,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: musl
-      - run: cargo build --release --locked --target "$TARGET" -p lifehub-hub
+      - run: cargo build --release --locked --target "$TARGET" -p atrium-hub
       - name: Package and check
         run: |
           mkdir dist
-          cp "target/$TARGET/release/lifehub-hub" "dist/$ASSET"
+          cp "target/$TARGET/release/atrium-hub" "dist/$ASSET"
           file "dist/$ASSET"
           file "dist/$ASSET" | grep -Eq 'statically linked|static-pie linked'
           version=$("dist/$ASSET" --version)
           echo "$version"
-          if [[ $GITHUB_REF == refs/tags/v* && "v${version#lifehub-hub }" != "$GITHUB_REF_NAME" ]]; then
+          if [[ $GITHUB_REF == refs/tags/v* && "v${version#atrium-hub }" != "$GITHUB_REF_NAME" ]]; then
             echo "::warning::tag $GITHUB_REF_NAME does not match binary version '$version'"
           fi
           (cd dist && sha256sum "$ASSET" > "$ASSET.sha256")

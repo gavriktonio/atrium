@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use lifehub_core::capture::{CaptureMethod, CapturePayload};
+use atrium_core::capture::{CaptureMethod, CapturePayload};
 
 use super::{Element, MacPlatform, ax, is_trusted, strategies, web_area};
 use crate::{Limits, Platform, Selection, capture, payload};
@@ -125,7 +125,7 @@ pub fn run(platform: &MacPlatform, o: ProbeOptions) -> Report {
     if !is_trusted(false) {
         return Report {
             app: "?".into(),
-            text: "Accessibility permission is missing: allow lifehub in System Settings → \
+            text: "Accessibility permission is missing: allow atrium in System Settings → \
                    Privacy & Security → Accessibility."
                 .into(),
             row: String::new(),

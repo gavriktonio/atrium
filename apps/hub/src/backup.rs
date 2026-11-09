@@ -1,8 +1,8 @@
-//! `lifehub-hub backup`: online SQLite backup with simple count-based retention.
-//! Run nightly by `lifehub-backup.timer` (see deploy/).
+//! `atrium-hub backup`: online SQLite backup with simple count-based retention.
+//! Run nightly by `atrium-backup.timer` (see deploy/).
 //!
 //! Runs are serialized by an exclusive lock on `<dir>/.lock`. Each run backs
-//! up into its own exclusively created `.lifehub-*.partial` file and only
+//! up into its own exclusively created `.atrium-*.partial` file and only
 //! publishes it, under a name that is never overwritten, after the
 //! integrity check passes. Pruning never touches partial files.
 
@@ -10,14 +10,14 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
+use atrium_store::Db;
 use chrono::{DateTime, Utc};
-use lifehub_store::Db;
 
-const PREFIX: &str = "lifehub-";
+const PREFIX: &str = "atrium-";
 const SUFFIX: &str = ".sqlite";
 const LOCK: &str = ".lock";
 
-/// Backs up `db_path` into `dir` as `lifehub-<UTC timestamp>.sqlite` (with
+/// Backs up `db_path` into `dir` as `atrium-<UTC timestamp>.sqlite` (with
 /// `.N` before the suffix if that name is taken), then keeps only the newest
 /// `keep` backups. Waits for any other run on `dir` to finish first. Returns
 /// the new backup's path.
@@ -146,10 +146,10 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("lifehub.sqlite");
+        let db_path = tmp.path().join("atrium.sqlite");
         Db::open(&db_path)
             .unwrap()
-            .migrate(lifehub_store::outbox::MIGRATIONS)
+            .migrate(atrium_store::outbox::MIGRATIONS)
             .unwrap();
         let dir = tmp.path().join("backups");
         std::fs::create_dir(&dir).unwrap();
@@ -169,7 +169,7 @@ mod tests {
     fn backs_up_and_keeps_the_newest() {
         let (_tmp, db_path, dir) = setup();
         std::fs::write(dir.join("unrelated.txt"), "keep me").unwrap();
-        std::fs::write(dir.join(".lifehub-old.sqlite.partial"), "").unwrap();
+        std::fs::write(dir.join(".atrium-old.sqlite.partial"), "").unwrap();
 
         let mut last = PathBuf::new();
         for day in 1..=5 {
@@ -179,21 +179,21 @@ mod tests {
 
         assert_eq!(
             last.file_name().unwrap().to_str().unwrap(),
-            "lifehub-20261105T033000Z.sqlite"
+            "atrium-20261105T033000Z.sqlite"
         );
         // Another run's partial file is never pruned.
         assert_eq!(
             names(&dir),
             [
-                ".lifehub-old.sqlite.partial",
+                ".atrium-old.sqlite.partial",
                 ".lock",
-                "lifehub-20261103T033000Z.sqlite",
-                "lifehub-20261104T033000Z.sqlite",
-                "lifehub-20261105T033000Z.sqlite",
+                "atrium-20261103T033000Z.sqlite",
+                "atrium-20261104T033000Z.sqlite",
+                "atrium-20261105T033000Z.sqlite",
                 "unrelated.txt",
             ]
         );
-        let report = lifehub_store::verify(&last).unwrap();
+        let report = atrium_store::verify(&last).unwrap();
         assert_eq!(report.migrations.len(), 2);
     }
 
@@ -217,15 +217,15 @@ mod tests {
             third
                 .to_str()
                 .unwrap()
-                .ends_with("lifehub-20261105T033000Z.2.sqlite")
+                .ends_with("atrium-20261105T033000Z.2.sqlite")
         );
         // keep = 2 dropped the oldest, the unsuffixed name.
         assert_eq!(
             names(&dir),
             [
                 ".lock",
-                "lifehub-20261105T033000Z.1.sqlite",
-                "lifehub-20261105T033000Z.2.sqlite",
+                "atrium-20261105T033000Z.1.sqlite",
+                "atrium-20261105T033000Z.2.sqlite",
             ]
         );
     }
@@ -258,15 +258,15 @@ mod tests {
         }
         // The 4th run must not reuse the unsuffixed name pruned by the 3rd,
         // which would sort oldest and be pruned straight away.
-        assert!(last.ends_with("lifehub-20261105T033000Z.3.sqlite"));
+        assert!(last.ends_with("atrium-20261105T033000Z.3.sqlite"));
         assert!(last.exists());
         assert_eq!(rows(&last), 4);
         assert_eq!(
             names(&dir),
             [
                 ".lock",
-                "lifehub-20261105T033000Z.2.sqlite",
-                "lifehub-20261105T033000Z.3.sqlite",
+                "atrium-20261105T033000Z.2.sqlite",
+                "atrium-20261105T033000Z.3.sqlite",
             ]
         );
     }
@@ -284,7 +284,7 @@ mod tests {
         let older = Utc.with_ymd_and_hms(2026, 11, 4, 3, 30, 0).unwrap();
         let last = run(&db_path, &dir, 1, older).unwrap();
         assert!(last.exists());
-        assert_eq!(names(&dir), [".lock", "lifehub-20261104T033000Z.sqlite"]);
+        assert_eq!(names(&dir), [".lock", "atrium-20261104T033000Z.sqlite"]);
     }
 
     #[test]
@@ -307,7 +307,7 @@ mod tests {
         published.dedup();
         assert_eq!(published.len(), runs, "every run got its own file");
         for path in &published {
-            assert_eq!(lifehub_store::verify(path).unwrap().migrations.len(), 2);
+            assert_eq!(atrium_store::verify(path).unwrap().migrations.len(), 2);
         }
         let leftovers: Vec<String> = names(&dir)
             .into_iter()
@@ -329,21 +329,21 @@ mod tests {
         assert!(names(&dir).iter().all(|n| !n.starts_with(PREFIX)));
         drop(held);
         let path = handle.join().unwrap();
-        lifehub_store::verify(&path).unwrap();
+        atrium_store::verify(&path).unwrap();
     }
 
     #[test]
     fn backup_key_parses_published_names_only() {
         assert_eq!(
-            backup_key("lifehub-20261105T033000Z.sqlite"),
+            backup_key("atrium-20261105T033000Z.sqlite"),
             Some(("20261105T033000Z", 0))
         );
         assert_eq!(
-            backup_key("lifehub-20261105T033000Z.12.sqlite"),
+            backup_key("atrium-20261105T033000Z.12.sqlite"),
             Some(("20261105T033000Z", 12))
         );
-        assert_eq!(backup_key(".lifehub-abc.partial"), None);
-        assert_eq!(backup_key("lifehub-x.y.sqlite"), None);
+        assert_eq!(backup_key(".atrium-abc.partial"), None);
+        assert_eq!(backup_key("atrium-x.y.sqlite"), None);
         assert_eq!(backup_key("unrelated.txt"), None);
     }
 }

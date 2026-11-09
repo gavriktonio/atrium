@@ -105,8 +105,8 @@ Diaries", "Archive"), and inside toggles and columns.
 - Follow-up: attach a shared calendar to every project named in its
   `Project` select or multi-select. Today, TRL Calendar is attached only to
   VOPUS, the page it lives under.
-- None of the task databases has a lifehub key property, so idempotent
-  creates use the page-body marker. Adding a hidden `lifehub_id` rich-text
+- None of the task databases has an Atrium key property, so idempotent
+  creates use the page-body marker. Adding a hidden `atrium_id` rich-text
   property to each task database would make retries cheaper.
 - The people directory needs each person's Notion user id per workspace.
   The work task databases have real assignees.

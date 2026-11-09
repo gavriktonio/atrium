@@ -1,30 +1,30 @@
 #!/usr/bin/env bash
-# Installs, activates and rolls back lifehub hub releases on the VPS.
-# deploy/provision.sh installs this as /usr/local/sbin/lifehub-install-release.
+# Installs, activates and rolls back Atrium hub releases on the VPS.
+# deploy/provision.sh installs this as /usr/local/sbin/atrium-install-release.
 # Run as root:
 #
-#   lifehub-install-release install <binary> [<version>]   install, check config, switch, restart, health-check
-#   lifehub-install-release rollback [<version>]           switch back (default: the previous release)
-#   lifehub-install-release check                          --check-config with the current release and secrets
-#   lifehub-install-release list                           show installed releases
+#   atrium-install-release install <binary> [<version>]   install, check config, switch, restart, health-check
+#   atrium-install-release rollback [<version>]           switch back (default: the previous release)
+#   atrium-install-release check                          --check-config with the current release and secrets
+#   atrium-install-release list                           show installed releases
 #
 # A failed restart or health check after `install` rolls back automatically.
-# Set LIFEHUB_SKIP_CHECK=1 to skip the --check-config gate (not recommended).
+# Set ATRIUM_SKIP_CHECK=1 to skip the --check-config gate (not recommended).
 set -euo pipefail
 
-# Test hooks (deploy/tests): LIFEHUB_ROOT prefixes every path,
-# LIFEHUB_HEALTH_TRIES shortens the health check.
-R=${LIFEHUB_ROOT:-}
-ROOT=$R/opt/lifehub
+# Test hooks (deploy/tests): ATRIUM_ROOT prefixes every path,
+# ATRIUM_HEALTH_TRIES shortens the health check.
+R=${ATRIUM_ROOT:-}
+ROOT=$R/opt/atrium
 RELEASES=$ROOT/releases
 CURRENT=$ROOT/current
 PREVIOUS_FILE=$ROOT/previous
 LOCK_FILE=$ROOT/install.lock
-CONFIG=$R/etc/lifehub/hub.yaml
-ENV_FILE=$R/etc/lifehub/hub.env
-UNIT=lifehub-hub.service
+CONFIG=$R/etc/atrium/hub.yaml
+ENV_FILE=$R/etc/atrium/hub.env
+UNIT=atrium-hub.service
 KEEP_RELEASES=5
-HEALTH_TRIES=${LIFEHUB_HEALTH_TRIES:-20}
+HEALTH_TRIES=${ATRIUM_HEALTH_TRIES:-20}
 
 die() { echo "error: $*" >&2; exit 1; }
 log() { echo "==> $*"; }
@@ -43,10 +43,10 @@ current_release() {
     if [[ -L $CURRENT ]]; then basename "$(readlink "$CURRENT")"; fi
 }
 
-# Runs a hub binary as the lifehub user with the service's config and secrets.
+# Runs a hub binary as the atrium user with the service's config and secrets.
 run_as_hub() {
     systemd-run --quiet --pipe --wait --collect \
-        -p User=lifehub -p Group=lifehub \
+        -p User=atrium -p Group=atrium \
         -p "EnvironmentFile=-$ENV_FILE" \
         -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes \
         "$@"
@@ -54,8 +54,8 @@ run_as_hub() {
 
 check_config() {
     local bin=$1
-    if [[ ${LIFEHUB_SKIP_CHECK:-0} == 1 ]]; then
-        log "skipping --check-config (LIFEHUB_SKIP_CHECK=1)"
+    if [[ ${ATRIUM_SKIP_CHECK:-0} == 1 ]]; then
+        log "skipping --check-config (ATRIUM_SKIP_CHECK=1)"
         return
     fi
     log "checking config with $bin"
@@ -86,7 +86,7 @@ wait_healthy() {
 # Points `current` at a release (atomically). Does not restart.
 switch_to() {
     local version=$1
-    [[ -x $RELEASES/$version/lifehub-hub ]] || die "release $version not found"
+    [[ -x $RELEASES/$version/atrium-hub ]] || die "release $version not found"
     ln -sfn "releases/$version" "$CURRENT.new"
     mv -T "$CURRENT.new" "$CURRENT"
     log "current -> $version"
@@ -127,14 +127,14 @@ cmd_install() {
     take_lock
 
     # Stage first, so the binary only ever runs from a root-owned path and
-    # as the lifehub user, never as root.
+    # as the atrium user, never as root.
     staging=$(mktemp -d "$RELEASES/.staging.XXXXXX")
     chmod 0755 "$staging"
-    install -o root -g root -m 0755 "$src" "$staging/lifehub-hub"
+    install -o root -g root -m 0755 "$src" "$staging/atrium-hub"
     local reported
-    reported=$(run_as_hub "$staging/lifehub-hub" --version) || die "$src does not run here"
+    reported=$(run_as_hub "$staging/atrium-hub" --version) || die "$src does not run here"
     if [[ -z $version ]]; then
-        version="$(awk '{ print $2 }' <<<"$reported")-$(sha256sum "$staging/lifehub-hub" | cut -c1-8)"
+        version="$(awk '{ print $2 }' <<<"$reported")-$(sha256sum "$staging/atrium-hub" | cut -c1-8)"
     fi
     [[ $version =~ ^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$ ]] || die "bad version '$version'"
     [[ $version != "$(current_release)" ]] || die "$version is already current"
@@ -145,7 +145,7 @@ cmd_install() {
     staging=""
     log "installed $dir ($reported)"
 
-    check_config "$dir/lifehub-hub"
+    check_config "$dir/atrium-hub"
 
     local previous
     previous=$(current_release)
@@ -178,8 +178,8 @@ cmd_rollback() {
 }
 
 cmd_check() {
-    [[ -x $CURRENT/lifehub-hub ]] || die "no current release"
-    LIFEHUB_SKIP_CHECK=0 check_config "$CURRENT/lifehub-hub"
+    [[ -x $CURRENT/atrium-hub ]] || die "no current release"
+    ATRIUM_SKIP_CHECK=0 check_config "$CURRENT/atrium-hub"
 }
 
 cmd_list() {

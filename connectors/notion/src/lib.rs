@@ -5,7 +5,7 @@
 //! - [`schema`]: data source introspection.
 //! - [`engine`]: applies a mapping file in both directions.
 //! - [`discovery`]: project pages → databases → data sources, classified.
-//! - [`connector`]: the `lifehub_core` connector traits.
+//! - [`connector`]: the `atrium_core` connector traits.
 //! - [`draft`]: mapping YAML skeletons for the mapping wizard.
 //! - [`content`]: page blocks as Markdown for the knowledge base.
 //! - [`idempotency`]: key → page records for idempotent creates.

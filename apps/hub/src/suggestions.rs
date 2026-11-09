@@ -2,11 +2,11 @@
 //! the AI's original guess next to the draft the user submitted, so accepted
 //! captures can later feed the evaluation set (after anonymising).
 
+use atrium_core::api::AcceptResponse;
+use atrium_core::model::TaskDraft;
+use atrium_core::suggestion::{Suggestion, SuggestionStatus};
+use atrium_store::{Db, Migration};
 use chrono::Utc;
-use lifehub_core::api::AcceptResponse;
-use lifehub_core::model::TaskDraft;
-use lifehub_core::suggestion::{Suggestion, SuggestionStatus};
-use lifehub_store::{Db, Migration};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -211,7 +211,7 @@ impl Store {
         draft: &TaskDraft,
         outbox_id: i64,
         by: &str,
-    ) -> lifehub_store::Result<bool> {
+    ) -> atrium_store::Result<bool> {
         let n = conn.execute(
             "UPDATE suggestions SET status = 'accepted', accepted_draft = ?2, outbox_id = ?3,
                  decided_at = ?4, decided_by = ?5
@@ -306,11 +306,11 @@ fn decode(status: &str, (body, guess, outbox_id, result): RawRow) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lifehub_core::suggestion::{Action, Origin};
+    use atrium_core::suggestion::{Action, Origin};
 
     fn store() -> Store {
         let db = Db::open_in_memory().unwrap();
-        db.migrate(lifehub_store::outbox::MIGRATIONS).unwrap();
+        db.migrate(atrium_store::outbox::MIGRATIONS).unwrap();
         db.migrate(MIGRATIONS).unwrap();
         Store::new(db)
     }

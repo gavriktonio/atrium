@@ -1,4 +1,4 @@
-use lifehub_core::Error;
+use atrium_core::Error;
 use serde_json::Value;
 
 pub(crate) fn provider_err(provider: &str, message: impl std::fmt::Display) -> Error {

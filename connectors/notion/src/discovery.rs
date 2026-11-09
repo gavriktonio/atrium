@@ -18,8 +18,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use lifehub_core::Result;
-use lifehub_core::model::{ContainerRef, Project, SourceRef};
+use atrium_core::Result;
+use atrium_core::model::{ContainerRef, Project, SourceRef};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{Block, DataSource, Page, Parent, PropertyKind, PropertyValue, SearchResult};

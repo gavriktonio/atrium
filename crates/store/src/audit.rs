@@ -1,4 +1,4 @@
-//! Audit log: one row for every write lifehub made to an external system.
+//! Audit log: one row for every write Atrium made to an external system.
 //! Table created by [`crate::outbox::MIGRATIONS`].
 
 use rusqlite::{Connection, params};

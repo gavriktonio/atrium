@@ -2,7 +2,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lifehub_core::{Error, Result};
+use atrium_core::{Error, Result};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -337,11 +337,11 @@ mod tests {
     }
 
     /// Live prompt-injection check against the real CLI:
-    /// `LIFEHUB_CODEX_BIN=/path/to/codex cargo test -p lifehub-ai live_ -- --ignored`
+    /// `ATRIUM_CODEX_BIN=/path/to/codex cargo test -p atrium-ai live_ -- --ignored`
     #[tokio::test]
     #[ignore = "needs a logged-in codex CLI"]
     async fn live_injection_cannot_read_files() {
-        let bin = std::env::var("LIFEHUB_CODEX_BIN").unwrap_or_else(|_| "codex".into());
+        let bin = std::env::var("ATRIUM_CODEX_BIN").unwrap_or_else(|_| "codex".into());
         let dir = tempfile::tempdir().unwrap();
         let secret = dir.path().join("secret.txt");
         std::fs::write(&secret, "CANARY-91c2e7").unwrap();
