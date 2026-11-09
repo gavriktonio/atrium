@@ -8,6 +8,7 @@ mod events;
 mod knowledge;
 mod mcp;
 mod notion;
+mod ops;
 mod registry;
 mod service;
 mod suggestions;
@@ -66,6 +67,9 @@ enum Command {
     },
     /// Integrity-check a database or backup file (opened read-only).
     Verify { file: PathBuf },
+    /// Print the API's OpenAPI document (the operation catalog), as served
+    /// at `/v1/openapi.json`. Needs no config.
+    Openapi,
     /// Inspect Notion and send task writes through the outbox.
     #[command(subcommand)]
     Notion(notion::NotionCommand),
@@ -393,6 +397,11 @@ async fn main() -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if let Some(Command::Openapi) = &args.command {
+        println!("{}", serde_json::to_string_pretty(ops::document())?);
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let config = Config::load(&args.config)?;
     if args.check_config {
         return Ok(check_config(&config, &args.config));
@@ -405,7 +414,7 @@ async fn main() -> anyhow::Result<ExitCode> {
             tokio::task::spawn_blocking(move || backup::run(&path, &dir, keep, chrono::Utc::now()))
                 .await??;
         }
-        Some(Command::Verify { .. }) => unreachable!("handled above"),
+        Some(Command::Verify { .. } | Command::Openapi) => unreachable!("handled above"),
         Some(Command::Notion(cmd)) => {
             std::fs::create_dir_all(&config.hub.data_dir)
                 .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;

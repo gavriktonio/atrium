@@ -42,16 +42,18 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, on};
 use axum::{Json, Router};
 use chrono::Utc;
 use chrono_tz::Tz;
 use futures_util::Stream;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::db;
 use crate::notion::{self, Sent, Write};
+use crate::ops;
 use crate::registry::Registry;
 use crate::service;
 use crate::suggestions::{self, GuessMeta};
@@ -92,28 +94,50 @@ pub struct Api {
     pub mcp_allowed_origins: Vec<String>,
 }
 
+/// Mounts every operation in [`ops::OPS`], and nothing else, so the
+/// catalog (and the OpenAPI document made from it) cannot drift from what
+/// the hub serves.
 pub fn routes(api: Arc<Api>) -> Router {
-    Router::new()
-        .route("/v1/form-options", get(form_options))
-        .route("/v1/captures", post(capture))
-        .route(
-            "/v1/suggestions",
-            get(list_suggestions).post(create_suggestion),
-        )
-        .route("/v1/suggestions/{id}", get(get_suggestion))
-        .route("/v1/suggestions/{id}/accept", post(accept))
-        .route("/v1/suggestions/{id}/dismiss", post(dismiss))
-        .route("/v1/debug/llm-input", post(llm_input))
-        .route("/v1/today", get(today))
-        .route("/v1/tasks", get(list_tasks).post(create_task))
-        .route("/v1/tasks/{ref}", get(get_task).patch(update_task))
-        .route("/v1/projects", get(list_projects))
-        .route("/v1/search", get(search))
-        .route("/v1/sync-status", get(sync_status))
-        .route("/v1/events", get(events))
+    let mut paths: Vec<(&str, MethodRouter<Arc<Api>>)> = Vec::new();
+    for op in ops::OPS {
+        let route = handler(op);
+        match paths.iter_mut().find(|(p, _)| *p == op.path) {
+            Some((_, r)) => *r = std::mem::take(r).merge(route),
+            None => paths.push((op.path, route)),
+        }
+    }
+    paths
+        .into_iter()
+        .fold(Router::new(), |router, (path, r)| router.route(path, r))
         .route_service("/mcp", crate::mcp::service(api.clone()))
         .route_layer(middleware::from_fn_with_state(api.clone(), auth))
         .with_state(api)
+}
+
+/// The handler of one operation, on its method.
+fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
+    let m = op.method.filter();
+    match op.id {
+        "tasks.today" => on(m, today),
+        "tasks.list" => on(m, list_tasks),
+        "tasks.get" => on(m, get_task),
+        "tasks.create" => on(m, create_task),
+        "tasks.update" => on(m, update_task),
+        "projects.list" => on(m, list_projects),
+        "suggestions.list" => on(m, list_suggestions),
+        "suggestions.get" => on(m, get_suggestion),
+        "suggestions.create" => on(m, create_suggestion),
+        "suggestions.accept" => on(m, accept),
+        "suggestions.dismiss" => on(m, dismiss),
+        "captures.create" => on(m, capture),
+        "form_options.get" => on(m, form_options),
+        "debug.llm_input" => on(m, llm_input),
+        "knowledge.search" => on(m, search),
+        "sync.status" => on(m, sync_status),
+        "events.stream" => on(m, events),
+        "openapi.get" => on(m, openapi),
+        other => panic!("operation {other} has no handler in api::handler"),
+    }
 }
 
 pub struct ApiErr(StatusCode, String);
@@ -488,16 +512,18 @@ async fn llm_input(
     }))
 }
 
-#[derive(Deserialize)]
-struct ListQuery {
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SuggestionListQuery {
+    /// `pending` (the default), `accepted` or `dismissed`.
     status: Option<String>,
+    /// Default 50, at most 500.
     limit: Option<usize>,
 }
 
 async fn list_suggestions(
     State(api): State<Arc<Api>>,
     caller: Principal,
-    Query(q): Query<ListQuery>,
+    Query(q): Query<SuggestionListQuery>,
 ) -> ApiResult<Vec<Suggestion>> {
     caller.require(&Scope::SuggestionsReview)?;
     let status = match q.status.as_deref() {
@@ -799,10 +825,13 @@ async fn create_suggestion(
     ))
 }
 
-#[derive(Deserialize)]
-struct SearchQuery {
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SearchQuery {
+    /// What to look for, in words.
     q: String,
+    /// Only this project (an id from projects.list).
     project: Option<String>,
+    /// How many sections to return (default 5, at most 20).
     limit: Option<usize>,
 }
 
@@ -821,6 +850,12 @@ async fn sync_status(State(api): State<Arc<Api>>, caller: Principal) -> ApiResul
     Ok(Json(
         db::blocking(move || service::sync_status(&api, &caller)).await?,
     ))
+}
+
+/// `GET /v1/openapi.json`: the operation catalog as OpenAPI 3.1. Any valid
+/// token may read it.
+async fn openapi(_caller: Principal) -> Json<&'static serde_json::Value> {
+    Json(ops::document())
 }
 
 /// `GET /v1/events`: the events of accounts the caller may read, as SSE,
@@ -1137,6 +1172,57 @@ mod tests {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = s.call("GET", "/v1/form-options", None).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn every_operation_in_the_catalog_is_served() {
+        let s = setup(false).await;
+        for op in ops::OPS {
+            let uri = op
+                .path
+                .replace("{ref}", "notion:work:x:y")
+                .replace("{id}", &Uuid::new_v4().to_string());
+            let method = match op.method {
+                ops::Method::Get => "GET",
+                ops::Method::Post => "POST",
+                ops::Method::Patch => "PATCH",
+            };
+            let req = Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap();
+            // Status only: the event stream never ends.
+            let res = s.app().oneshot(req).await.unwrap();
+            let status = res.status();
+            assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{}", op.id);
+            // A handler's 404 (unknown task) is JSON; an unrouted path is not.
+            let json = res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+            assert!(
+                status != StatusCode::NOT_FOUND || json,
+                "{} is not routed",
+                op.id
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn any_token_may_read_the_openapi_document() {
+        let s = setup(false).await;
+        let token = s.token("narrow", &["events"]);
+        let (status, doc) = call(s.app(), "GET", "/v1/openapi.json", Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(doc["openapi"], "3.1.0");
+        assert_eq!(
+            doc["paths"]["/v1/tasks"]["post"]["operationId"],
+            "tasks.create"
+        );
+        let (status, _) = call(s.app(), "GET", "/v1/openapi.json", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

@@ -18,6 +18,7 @@ that explain why.
 | [0009](0009-cross-platform-edge-app.md) | Edge app split by OS dependency; the `/v1` capture API | Accepted, extends 0005 | [Edge app](../components/edge.md), [Hub](../components/hub.md) |
 | [0010](0010-api-access-and-mcp.md) | One service layer for REST and MCP, per-client scoped tokens, agents may write, task cache | Accepted | [Hub](../components/hub.md), [Clients](../clients.md) |
 | [0011](0011-rename-to-atrium.md) | lifehub is renamed Atrium | Accepted | all |
+| [0012](0012-connection-layer-and-code-mode.md) | Atrium is a connection layer; the operation catalog (OpenAPI) is the contract; agents with a shell use the `atrium` CLI | Accepted, builds on 0010 | [Hub](../components/hub.md), [Client and CLI](../components/cli.md), [Clients](../clients.md) |
 
 ```mermaid
 flowchart LR
@@ -25,6 +26,7 @@ flowchart LR
   a5["0005 Mac capture"] -- "extended by" --> a9["0009 cross-platform edge app"]
   a4["0004 Hermes"] --> a10["0010 API access and MCP"]
   a9 --> a10
+  a10 --> a12["0012 connection layer,<br/>API as the contract"]
   a2["0002 hosting"] --> a7["0007 build and deploy"]
 ```
 

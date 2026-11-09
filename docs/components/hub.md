@@ -3,7 +3,8 @@
 The hub is the always-on service on the VPS: one Rust binary, `atrium-hub`,
 under systemd as the `atrium` user. It owns the credentials, the SQLite
 store, sync, the write path, the REST + SSE API and the MCP server. Every
-other surface is a client of it.
+other surface is a client of it: Atrium's core is a connection layer, and
+its operation catalog is the contract ([ADR 0012](../adr/0012-connection-layer-and-code-mode.md)).
 
 ## At a glance
 
@@ -11,8 +12,8 @@ other surface is a client of it.
 |---|---|
 | Code | [`apps/hub`](../../apps/hub/), [`crates/store`](../../crates/store/) |
 | Track | A (M0 foundations, M4 API and MCP) |
-| Decisions | [0002](../adr/0002-hosting-and-isolation.md) hosting, [0007](../adr/0007-build-and-deploy.md) build, deploy and write path, [0009](../adr/0009-cross-platform-edge-app.md) capture API, [0010](../adr/0010-api-access-and-mcp.md) tokens and MCP |
-| Runs at | `http://hermes-live:7410` (tailnet only); `/health`, `/v1`, `/mcp` |
+| Decisions | [0002](../adr/0002-hosting-and-isolation.md) hosting, [0007](../adr/0007-build-and-deploy.md) build, deploy and write path, [0009](../adr/0009-cross-platform-edge-app.md) capture API, [0010](../adr/0010-api-access-and-mcp.md) tokens and MCP, [0012](../adr/0012-connection-layer-and-code-mode.md) operation catalog |
+| Runs at | `http://hermes-live:7410` (tailnet only); `/health`, `/v1`, `/v1/openapi.json`, `/mcp` |
 | Operate it | [Deploy runbook](../deploy.md) |
 | Status | Running: sync, task cache, capture API, REST, SSE, MCP, knowledge ingest |
 
@@ -20,6 +21,7 @@ other surface is a client of it.
 
 ```mermaid
 flowchart TB
+  ops["Operation catalog<br/>ops.rs → /v1/openapi.json"]
   subgraph front["Front ends"]
     rest["REST /v1<br/>api.rs"]
     sse["SSE /v1/events<br/>events.rs"]
@@ -40,6 +42,8 @@ flowchart TB
     flush["outbox flush, 1 min"]
     ingest["knowledge ingest, 6 h"]
   end
+  ops -. "mounts" .-> rest & sse
+  ops -. "names" .-> mcp
   rest & mcp & sse --> auth --> svc
   svc --> cache & reg & sug & kb & outbox
   sync --> cache
@@ -51,9 +55,36 @@ flowchart TB
 ```
 
 REST and MCP are thin wrappers over the same `service` functions, so they
-cannot drift apart ([ADR 0010](../adr/0010-api-access-and-mcp.md)). SQLite
+cannot drift apart ([ADR 0010](../adr/0010-api-access-and-mcp.md)).
+Which operations exist is decided in one place, the operation catalog
+(below). SQLite
 runs off the async runtime (`db.rs`), because a long knowledge-base
 transaction would otherwise stall every task on that worker.
+
+## Operation catalog
+
+[`ops.rs`](../../apps/hub/src/ops.rs) lists every `/v1` operation: its id
+(`<resource>.<verb>`, e.g. `tasks.list`), method and path, scope, effect
+(`read`, `local` or `external`, the last going through the outbox) and its
+query, body and answer types ([ADR 0012](../adr/0012-connection-layer-and-code-mode.md)).
+
+- `api::routes` mounts exactly these operations. Each id maps to one
+  handler in `api::handler`, and a test calls every operation to check it
+  is routed.
+- `GET /v1/openapi.json` (any valid token) and `atrium-hub openapi` give
+  the catalog as OpenAPI 3.1, with JSON Schemas generated from the
+  `crates/core` types (`schemars`, the core's `schema` feature).
+- [`docs/api/openapi.json`](../api/openapi.json) is the checked-in copy. A
+  test fails when it is stale. Regenerate it with
+  `ATRIUM_UPDATE_OPENAPI=1 cargo test -p atrium-hub openapi`.
+- Each MCP tool names its operation in `_meta` (`atrium/operation`). The
+  [`atrium` CLI](cli.md) reads the document to list (`atrium ops`) and call
+  (`atrium call <id>`) any operation.
+
+To add an operation: write the service function and handler, add the
+entry to `OPS` and an arm to `api::handler`, then regenerate the copy.
+Pick a resource name and verbs that match the existing ones. The names
+reserved for the next domains are listed in the ADR.
 
 ## Read path
 
@@ -125,6 +156,7 @@ Each module registers its own migrations in `atrium-store`, named
 | Command | What |
 |---|---|
 | `--check-config` | validate config and secrets (the deploy gate) |
+| `openapi` | print the OpenAPI document (needs no config) |
 | `backup`, `verify <file>` | online backup; integrity check of a copy |
 | `token create\|list\|revoke` | client tokens |
 | `tasks today\|list\|sync` | the task cache |
@@ -135,6 +167,8 @@ Each module registers its own migrations in `atrium-store`, named
 ## Related
 
 - [Connecting clients](../clients.md): every REST route, MCP tool and event
+- [Client and CLI](cli.md): `atrium-client` and the `atrium` command
+- [OpenAPI document](../api/openapi.json): the contract, generated from the catalog
 - [Deploy runbook](../deploy.md): build, provision, deploy, back up
 - [Notion connector](notion.md), [AI and knowledge base](ai-kb.md)
 - API types: [`crates/core/src/api.rs`](../../crates/core/src/api.rs)

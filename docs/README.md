@@ -14,7 +14,9 @@ There is also a one-page [plan overview](plan.html) for a quick visual tour.
    meetings in Notion / Google Calendar. Atrium syncs, indexes and acts on
    them; it does not replace them ([ADR 0001](adr/0001-systems-of-record.md)).
 2. **Everything is a plugin.** Every external system is a connector that
-   implements typed capabilities. Every UI is a client of one API.
+   implements typed capabilities. Every UI and agent is a client of one
+   API: the core is a connection layer, and its operation catalog is the
+   contract ([ADR 0012](adr/0012-connection-layer-and-code-mode.md)).
 3. **AI proposes, the human confirms.** Background AI output becomes a
    *suggestion* with visible guesses you can edit. It is written to the
    systems of record only after you confirm. An agent you ask directly may
@@ -31,7 +33,7 @@ There is also a one-page [plan overview](plan.html) for a quick visual tour.
 flowchart LR
   subgraph mac["Mac / PC"]
     edge["Edge app<br/>capture"]
-    agents["Claude Code, Codex, T3"]
+    agents["Claude Code, Codex, T3<br/>atrium CLI"]
     ollama["Ollama<br/>Qwen + embeddings"]
   end
   subgraph vps["VPS hermes-live (tailnet only)"]
@@ -43,7 +45,7 @@ flowchart LR
     google["Google Calendar, Gmail<br/>(planned)"]
   end
   edge -- "/v1" --> hub
-  agents -- "/mcp" --> hub
+  agents -- "/v1 (CLI), /mcp" --> hub
   hermes -- "/mcp" --> hub
   ollama -- "AI jobs, embeddings" --> hub
   hub <--> notion
@@ -57,6 +59,7 @@ flowchart LR
 | Notion | [Notion connector](components/notion.md) | `connectors/notion` | M1 |
 | AI router, knowledge base | [AI and knowledge base](components/ai-kb.md) | `crates/ai`, `crates/kb` | M2 |
 | Capture | [Edge app](components/edge.md) | `apps/edge` | M3 |
+| API client, `atrium` CLI | [Client and CLI](components/cli.md) | `crates/client`, `apps/cli` | M4 |
 | Shared contracts | [Glossary](glossary.md), [Architecture](architecture.md#core-concepts) | `crates/core` | all |
 | Running it | [Deploy runbook](deploy.md), [Connecting clients](clients.md) | `deploy/`, `integrations/` | M0, M4 |
 | Why it is this way | [Decision records](adr/README.md) | | |
@@ -69,7 +72,8 @@ flowchart LR
 - **An agent about to change code:** [AGENTS.md](../AGENTS.md) for the
   rules, then the component page of your track and the ADRs it links.
 - **Operating the VPS:** [Deploy runbook](deploy.md).
-- **Connecting an agent or app:** [Connecting clients](clients.md).
+- **Connecting an agent or app:** [Connecting clients](clients.md), then
+  [Client and CLI](components/cli.md) for the `atrium` command.
 - **Looking up a term** (`ref`, scope, outbox, embedding space):
   [Glossary](glossary.md).
 

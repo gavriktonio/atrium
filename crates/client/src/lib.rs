@@ -1,0 +1,445 @@
+//! A typed client for the hub's `/v1` API ([`atrium_core::api`]), shared by
+//! every Rust client: the edge app and the `atrium` CLI.
+//!
+//! Each operation of the hub's catalog (`GET /v1/openapi.json`, ADR 0012)
+//! that a client needs has a method here. [`HubClient::request`] calls any
+//! route by method and path, so a client can also reach operations this
+//! crate does not wrap yet.
+
+use std::time::Duration;
+
+use atrium_core::api::{
+    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
+    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
+    UpdateTaskRequest, WriteResult,
+};
+use atrium_core::capture::CapturePayload;
+use atrium_core::model::TaskDraft;
+use atrium_core::suggestion::{Suggestion, SuggestionStatus};
+use reqwest::{Method, StatusCode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// The hub could not be reached (offline, tailnet down, timeout).
+    #[error("the hub is unreachable: {0}")]
+    Unreachable(String),
+    /// The hub answered with an error.
+    #[error("the hub refused ({status}): {message}")]
+    Api { status: u16, message: String },
+}
+
+impl ClientError {
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Unreachable(_))
+    }
+
+    /// The request itself is wrong (4xx); retrying it will not help.
+    pub fn is_rejected(&self) -> bool {
+        matches!(self, Self::Api { status, .. } if (400..500).contains(status))
+    }
+}
+
+pub type Result<T, E = ClientError> = std::result::Result<T, E>;
+
+/// Percent-encodes one path segment (a task ref, an id).
+pub fn segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[derive(Clone)]
+pub struct HubClient {
+    base: String,
+    token: String,
+    http: reqwest::Client,
+    /// For the event stream, which must not time out.
+    stream_http: reqwest::Client,
+}
+
+impl HubClient {
+    /// `base` is e.g. `http://hermes-live:7410`. `timeout` covers one
+    /// request; a capture waits for the AI's guesses, so keep it generous.
+    pub fn new(base: &str, token: &str, timeout: Duration) -> Self {
+        Self::with_agent(
+            base,
+            token,
+            timeout,
+            concat!("atrium-client/", env!("CARGO_PKG_VERSION")),
+        )
+    }
+
+    /// Like [`HubClient::new`], sending `agent` as the User-Agent.
+    pub fn with_agent(base: &str, token: &str, timeout: Duration, agent: &str) -> Self {
+        let builder = || {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .user_agent(agent)
+        };
+        Self {
+            base: base.trim_end_matches('/').to_owned(),
+            token: token.to_owned(),
+            http: builder().timeout(timeout).build().expect("reqwest client"),
+            stream_http: builder().build().expect("reqwest client"),
+        }
+    }
+
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let res = req
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| ClientError::Unreachable(e.to_string()))?;
+        let status = res.status();
+        if status.is_success() {
+            return Ok(res);
+        }
+        // A proxy or a restarting hub answers 502/503: treat as unreachable.
+        if matches!(
+            status,
+            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+        ) {
+            return Err(ClientError::Unreachable(format!("hub answered {status}")));
+        }
+        let message = res
+            .json::<ApiError>()
+            .await
+            .map(|e| e.error)
+            .unwrap_or_else(|_| status.to_string());
+        Err(ClientError::Api {
+            status: status.as_u16(),
+            message,
+        })
+    }
+
+    async fn call<Q: Serialize, B: Serialize, T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        query: Option<&Q>,
+        body: Option<&B>,
+    ) -> Result<T> {
+        let mut req = self.http.request(method, format!("{}{path}", self.base));
+        if let Some(q) = query {
+            req = req.query(q);
+        }
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        self.send(req)
+            .await?
+            .json()
+            .await
+            .map_err(|e| ClientError::Unreachable(format!("bad response: {e}")))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.call::<(), (), _>(Method::GET, path, None, None).await
+    }
+
+    async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        self.call::<(), _, _>(Method::POST, path, None, Some(body))
+            .await
+    }
+
+    /// Any route: `path` may carry a query string, `body` is sent as JSON.
+    pub async fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        self.call::<(), _, _>(method, path, None, body).await
+    }
+
+    pub async fn health(&self) -> Result<()> {
+        self.get::<Value>("/health").await.map(|_| ())
+    }
+
+    /// `openapi.get`: every operation the hub offers, as OpenAPI 3.1.
+    pub async fn openapi(&self) -> Result<Value> {
+        self.get("/v1/openapi.json").await
+    }
+
+    // ---- Tasks and projects ----
+
+    /// `tasks.today`
+    pub async fn today(&self) -> Result<TodayResponse> {
+        self.get("/v1/today").await
+    }
+
+    /// `tasks.list`
+    pub async fn list_tasks(&self, q: &TaskListQuery) -> Result<TaskList> {
+        self.call::<_, (), _>(Method::GET, "/v1/tasks", Some(q), None)
+            .await
+    }
+
+    /// `tasks.get`
+    pub async fn get_task(&self, task_ref: &str) -> Result<TaskItem> {
+        self.get(&format!("/v1/tasks/{}", segment(task_ref))).await
+    }
+
+    /// `tasks.create`
+    pub async fn create_task(&self, req: &CreateTaskRequest) -> Result<WriteResult> {
+        self.post("/v1/tasks", req).await
+    }
+
+    /// `tasks.update`
+    pub async fn update_task(
+        &self,
+        task_ref: &str,
+        req: &UpdateTaskRequest,
+    ) -> Result<WriteResult> {
+        let path = format!("/v1/tasks/{}", segment(task_ref));
+        self.call::<(), _, _>(Method::PATCH, &path, None, Some(req))
+            .await
+    }
+
+    /// `projects.list`
+    pub async fn projects(&self) -> Result<ProjectsResponse> {
+        self.get("/v1/projects").await
+    }
+
+    /// `knowledge.search`
+    pub async fn search(
+        &self,
+        q: &str,
+        project: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<SearchResponse> {
+        #[derive(Serialize)]
+        struct Query<'a> {
+            q: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            project: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            limit: Option<usize>,
+        }
+        let query = Query { q, project, limit };
+        self.call::<_, (), _>(Method::GET, "/v1/search", Some(&query), None)
+            .await
+    }
+
+    /// `sync.status` (diagnostics; its shape belongs to the hub).
+    pub async fn sync_status(&self) -> Result<Value> {
+        self.get("/v1/sync-status").await
+    }
+
+    // ---- Suggestions and capture ----
+
+    /// `suggestions.create`
+    pub async fn create_suggestion(&self, req: &CreateSuggestionRequest) -> Result<Suggestion> {
+        self.post("/v1/suggestions", req).await
+    }
+
+    /// `suggestions.list`
+    pub async fn suggestions(
+        &self,
+        status: SuggestionStatus,
+        limit: Option<usize>,
+    ) -> Result<Vec<Suggestion>> {
+        #[derive(Serialize)]
+        struct Query {
+            status: SuggestionStatus,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            limit: Option<usize>,
+        }
+        let query = Query { status, limit };
+        self.call::<_, (), _>(Method::GET, "/v1/suggestions", Some(&query), None)
+            .await
+    }
+
+    /// Pending suggestions (`suggestions.list`).
+    pub async fn pending(&self) -> Result<Vec<Suggestion>> {
+        self.suggestions(SuggestionStatus::Pending, None).await
+    }
+
+    /// `suggestions.get`
+    pub async fn get_suggestion(&self, id: Uuid) -> Result<Suggestion> {
+        self.get(&format!("/v1/suggestions/{id}")).await
+    }
+
+    /// `suggestions.accept`
+    pub async fn accept(&self, suggestion: Uuid, draft: &TaskDraft) -> Result<AcceptResponse> {
+        let body = AcceptRequest {
+            draft: draft.clone(),
+        };
+        self.post(&format!("/v1/suggestions/{suggestion}/accept"), &body)
+            .await
+    }
+
+    /// `suggestions.dismiss`
+    pub async fn dismiss(&self, suggestion: Uuid) -> Result<Suggestion> {
+        self.call::<(), (), _>(
+            Method::POST,
+            &format!("/v1/suggestions/{suggestion}/dismiss"),
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// `form_options.get`
+    pub async fn form_options(&self) -> Result<FormOptions> {
+        self.get("/v1/form-options").await
+    }
+
+    /// `captures.create`
+    pub async fn capture(
+        &self,
+        client_id: Uuid,
+        capture: &CapturePayload,
+    ) -> Result<CaptureResponse> {
+        let body = CaptureRequest {
+            client_id,
+            capture: capture.clone(),
+        };
+        self.post("/v1/captures", &body).await
+    }
+
+    /// `debug.llm_input`: what the model would get for `capture` (no
+    /// suggestion is made).
+    pub async fn llm_input(&self, capture: &CapturePayload) -> Result<LlmInput> {
+        let body = LlmInputRequest {
+            capture: capture.clone(),
+        };
+        self.post("/v1/debug/llm-input", &body).await
+    }
+
+    // ---- Events ----
+
+    /// `events.stream`: live events until the hub closes the stream.
+    pub async fn events(&self) -> Result<Events> {
+        let req = self
+            .stream_http
+            .get(format!("{}/v1/events", self.base))
+            .header("accept", "text/event-stream");
+        Ok(Events {
+            res: self.send(req).await?,
+            buf: String::new(),
+        })
+    }
+}
+
+/// The open event stream of [`HubClient::events`].
+pub struct Events {
+    res: reqwest::Response,
+    buf: String,
+}
+
+impl Events {
+    /// The next event; None once the stream has ended.
+    pub async fn next(&mut self) -> Option<Result<HubEvent>> {
+        loop {
+            // One SSE message ends with a blank line.
+            if let Some(end) = self.buf.find("\n\n") {
+                let message: String = self.buf.drain(..end + 2).collect();
+                let data: Vec<&str> = message
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("data:"))
+                    .map(str::trim_start)
+                    .collect();
+                if data.is_empty() {
+                    continue; // a keep-alive comment
+                }
+                return Some(
+                    serde_json::from_str(&data.join("\n"))
+                        .map_err(|e| ClientError::Unreachable(format!("bad event: {e}"))),
+                );
+            }
+            match self.res.chunk().await {
+                Ok(Some(bytes)) => self
+                    .buf
+                    .push_str(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n")),
+                Ok(None) => return None,
+                Err(e) => return Some(Err(ClientError::Unreachable(e.to_string()))),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn refs_are_encoded_as_one_segment() {
+        assert_eq!(segment("notion:work:d5-1:c0-2"), "notion:work:d5-1:c0-2");
+        assert_eq!(segment("a/b?c#d e"), "a%2Fb%3Fc%23d%20e");
+    }
+
+    #[tokio::test]
+    async fn sends_the_token_and_the_query() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/tasks"))
+            .and(header("authorization", "Bearer t0k"))
+            .and(query_param("project", "pixengine"))
+            .and(query_param("include_done", "true"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "tasks": [], "truncated": false })),
+            )
+            .mount(&server)
+            .await;
+        let client = HubClient::new(&server.uri(), "t0k", Duration::from_secs(5));
+        let q = TaskListQuery {
+            project: Some("pixengine".into()),
+            include_done: true,
+            ..TaskListQuery::default()
+        };
+        let list = client.list_tasks(&q).await.unwrap();
+        assert!(list.tasks.is_empty() && !list.truncated);
+    }
+
+    #[tokio::test]
+    async fn errors_carry_the_hubs_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .respond_with(
+                ResponseTemplate::new(409)
+                    .set_body_json(serde_json::json!({ "error": "account is read-only" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let client = HubClient::new(&server.uri(), "t", Duration::from_secs(5));
+        let err = client
+            .update_task("notion:work:x:y", &UpdateTaskRequest::default())
+            .await
+            .unwrap_err();
+        assert!(err.is_rejected());
+        assert!(err.to_string().contains("read-only"), "{err}");
+        assert!(client.today().await.unwrap_err().is_unreachable());
+    }
+
+    #[tokio::test]
+    async fn reads_events_and_skips_keep_alives() {
+        let server = MockServer::start().await;
+        let body = ": keep-alive\n\n\
+                    event: task.changed\ndata: {\"type\":\"task.changed\",\"account\":\"work\",\"database\":\"notion:work:x\",\"task\":null}\n\n\
+                    event: resync\ndata: {\"type\":\"resync\"}\n\n";
+        Mock::given(method("GET"))
+            .and(path("/v1/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let client = HubClient::new(&server.uri(), "t", Duration::from_secs(5));
+        let mut events = client.events().await.unwrap();
+        let first = events.next().await.unwrap().unwrap();
+        assert_eq!(first.name(), "task.changed");
+        assert_eq!(events.next().await.unwrap().unwrap(), HubEvent::Resync);
+        assert!(events.next().await.is_none());
+    }
+}

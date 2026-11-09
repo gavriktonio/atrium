@@ -16,6 +16,7 @@ pub type PersonId = String;
 /// A container that holds entities in a source system,
 /// e.g. a Notion data source or a Google calendar.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ContainerRef {
     pub connector: String,
     pub account: AccountId,
@@ -24,6 +25,7 @@ pub struct ContainerRef {
 
 /// Where an entity lives in its source system.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceRef {
     #[serde(flatten)]
     pub container: ContainerRef,
@@ -31,6 +33,7 @@ pub struct SourceRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Todo,
@@ -41,6 +44,7 @@ pub enum TaskStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     Urgent,
@@ -69,6 +73,7 @@ pub struct Task {
 /// Fields for creating a task. The target container decides which mapping
 /// is used to write it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskDraft {
     pub title: String,
     pub target: Option<ContainerRef>,

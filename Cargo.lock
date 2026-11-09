@@ -325,11 +325,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "atrium-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "atrium-client",
+ "atrium-core",
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "atrium-client"
+version = "0.1.0"
+dependencies = [
+ "atrium-core",
+ "chrono",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "atrium-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -366,14 +397,13 @@ dependencies = [
 name = "atrium-edge-client"
 version = "0.1.0"
 dependencies = [
+ "atrium-client",
  "atrium-core",
  "chrono",
- "reqwest",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -4259,6 +4289,7 @@ dependencies = [
  "schemars_derive 1.2.3",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

@@ -13,8 +13,10 @@ crates/core        shared contracts: model, connector traits, mapping format, ca
 crates/store       SQLite + named migrations (each module registers its own)
 crates/ai          AI router and providers (track M2)
 crates/kb          knowledge base: FTS5 + sqlite-vec (track M2)
+crates/client      typed client for the hub's /v1 API (edge app, CLI)
 connectors/notion  Notion connector (track M1)
-apps/hub           the VPS service: API, MCP, sync, deploy (track M0)
+apps/hub           the VPS service: API, MCP, sync, deploy (track M0); ops.rs is the API contract (ADR 0012)
+apps/cli           the `atrium` CLI: the API from a shell, for agents and scripts
 apps/edge          menu bar app (track M3, ADR 0009): capture/ (OS backends), client/, app/ (Tauri 2), ui/
 apps/web           dashboard PWA, TypeScript (M6)
 config/            example config and mappings; real config is git-ignored
@@ -29,6 +31,7 @@ docs/              the wiki (mdBook): architecture, components, guides, ADRs
 - Migrations are append-only and named `<module>/NNNN_name`.
 - Never commit secrets, tokens or personal data, and never commit real Notion/email content as fixtures. Anonymise it first. Secrets come from env vars named by `*_env` config fields.
 - Any write to an external system (Notion, Google, email) goes through the outbox and the audit log.
+- New API operations start in the hub's operation catalog (`apps/hub/src/ops.rs`); regenerate `docs/api/openapi.json` with `ATRIUM_UPDATE_OPENAPI=1 cargo test -p atrium-hub openapi` (ADR 0012).
 - Treat the OpenWhispr SQLite DB as read-only.
 - The hub deploys to the VPS `hermes-live` (tailnet) as the dedicated `atrium` user. Never touch Hermes's files, services or config.
 - Record significant decisions as ADRs in `docs/adr/` ([how](docs/adr/README.md#writing-one)).

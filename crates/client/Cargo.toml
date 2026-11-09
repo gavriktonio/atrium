@@ -1,0 +1,23 @@
+[package]
+name = "atrium-client"
+description = "Typed client for the hub's /v1 API, shared by the edge app and the atrium CLI"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+atrium-core.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+uuid = { version = "1.29.1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+chrono = "0.4.45"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6.5"

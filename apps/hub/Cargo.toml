@@ -19,7 +19,7 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 futures-util = "0.3.34"
 getrandom = "0.3.4"
 atrium-ai.workspace = true
-atrium-core.workspace = true
+atrium-core = { workspace = true, features = ["schema"] }
 atrium-kb.workspace = true
 atrium-notion.workspace = true
 atrium-store.workspace = true

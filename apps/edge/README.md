@@ -6,7 +6,7 @@ pre-filled "new task" form. Track M3; see ADR 0005 and ADR 0009.
 | Crate | What | Builds on |
 |---|---|---|
 | `capture/` (`atrium-capture`) | reads the selection, surrounding text, app, window and URL; `probe` | any OS (backend: macOS) |
-| `client/` (`atrium-edge-client`) | hub API client, offline queue, settings | any OS |
+| `client/` (`atrium-edge-client`) | offline queue, settings; the hub API client comes from `crates/client` (`atrium-client`) | any OS |
 | `app/` (`atrium-edge`) | Tauri shell: tray, hotkey, `atrium://` links, form window | macOS, Windows |
 | `ui/` | the form (no build step) | |
 

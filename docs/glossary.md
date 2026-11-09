@@ -46,6 +46,12 @@ Finding projects and their task and calendar databases by climbing from
 each data source to the top-most page above it. See
 [Notion structure](notion-structure.md).
 
+## CLI
+
+`atrium`, the hub's API from a shell, for agents with a shell, scripts and
+people. `atrium ops` lists operations and `atrium call <id>` calls any of
+them. See [Client and CLI](components/cli.md).
+
 ## Edge app
 
 The menu bar app on the Mac (later Windows): hotkey capture, the
@@ -75,6 +81,15 @@ property or an `atrium-key:` marker paragraph.
 A YAML file (`config/mappings/*.yaml`) that maps one data source's
 properties and values to the canonical model, in both directions. See
 [Architecture](architecture.md#property-mapping).
+
+## Operation
+
+One thing the hub's API can do, named `<resource>.<verb>` (`tasks.list`,
+`suggestions.accept`). The operation catalog (`apps/hub/src/ops.rs`) lists
+them all with their scope and effect. The routes, `GET /v1/openapi.json`,
+the MCP tools and `atrium call` all follow from it
+([ADR 0012](adr/0012-connection-layer-and-code-mode.md)). See
+[Hub](components/hub.md#operation-catalog).
 
 ## Outbox
 

@@ -100,7 +100,7 @@ pub struct TaskFilter {
 }
 
 /// One container's sync state, for diagnostics.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct SyncStatus {
     pub container: ContainerRef,
     pub cursor: Option<Cursor>,

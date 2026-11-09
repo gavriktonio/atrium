@@ -21,7 +21,7 @@ built with Tauri 2 and split so that only one small crate depends on the OS.
 flowchart TB
   app["app/ (atrium-edge)<br/>Tauri shell: tray, hotkey, links, window"]
   ui["ui/<br/>the form: HTML, CSS, JS (@ts-check)"]
-  client["client/ (atrium-edge-client)<br/>hub API, offline queue, settings"]
+  client["client/ (atrium-edge-client)<br/>offline queue, settings;<br/>hub API via atrium-client"]
   capture["capture/ (atrium-capture)<br/>Platform trait, trimming, clipboard fallback"]
   mac["macos/<br/>Accessibility API"]
   win["windows/ (planned)<br/>UI Automation"]

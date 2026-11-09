@@ -178,9 +178,20 @@ with config/UI later.
   Exposed as a `search_context` tool to the AI router and over MCP.
 
 ### Surfaces
-- **REST + SSE API** (all surfaces use it).
-- **MCP server** with scoped tokens, for T3 Code agents, Claude/Codex and
-  Hermes.
+Atrium's core is a connection layer: agents and non-agents read and write
+what it manages through the same operations, and the policy (scopes, the
+outbox, the audit log, read-only accounts) is enforced in the core whatever
+the front end. The hub's operation catalog is the contract
+([ADR 0012](adr/0012-connection-layer-and-code-mode.md)).
+
+- **REST + SSE API** (all surfaces use it), described by
+  `GET /v1/openapi.json`, which is generated from the catalog.
+- **`atrium` CLI** for agents with a shell (Claude Code, Codex, T3), scripts
+  and people: shortcuts, plus `atrium ops` / `atrium call <id>` for any
+  operation. This is Code Mode through the shell: agents write pipelines
+  instead of one tool call per step.
+- **MCP server** with scoped tokens, for agents without a shell (and quick
+  single calls); each tool wraps one catalog operation.
 - **Web dashboard (PWA)**: Today, Inbox/Triage, Meeting review, Projects,
   Settings/Mappings. Reachable on any tailnet device, including the Pixel.
 - **Capture (edge app)**: global hotkey → selected text + surrounding context →

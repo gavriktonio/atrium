@@ -8,9 +8,15 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# JSON Schema for the API types, for the hub's OpenAPI document and MCP tool
+# inputs. Clients that only call the API leave it off.
+schema = ["dep:schemars"]
+
 [dependencies]
 async-trait = "0.1.92"
 chrono = { version = "0.4.45", features = ["serde"] }
+schemars = { version = "1.2.3", optional = true, features = ["chrono04", "uuid1"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml_ng = "0.10.0"

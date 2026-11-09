@@ -1,0 +1,103 @@
+# Client and CLI
+
+`atrium-client` is the typed Rust client for the hub's `/v1` API, and
+`atrium` is the command built on it. The CLI is how agents with a shell
+(Claude Code, Codex, T3), scripts and people read and write what Atrium
+manages. It is Atrium's version of Code Mode: the agent writes a shell
+pipeline instead of making one MCP call per step ([ADR 0012](../adr/0012-connection-layer-and-code-mode.md)).
+
+## At a glance
+
+| | |
+|---|---|
+| Code | [`crates/client`](../../crates/client/) (`atrium-client`), [`apps/cli`](../../apps/cli/) (`atrium-cli`, binary `atrium`) |
+| Track | M4 (API) |
+| Decisions | [0010](../adr/0010-api-access-and-mcp.md) tokens and scopes, [0012](../adr/0012-connection-layer-and-code-mode.md) connection layer, API as the contract |
+| Talks to | the hub's `/v1` API, with a token from an env var |
+| Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, suggestions, search and events |
+
+## How it fits
+
+```mermaid
+flowchart LR
+  ops["ops.rs<br/>operation catalog"] --> routes["/v1 routes"]
+  ops --> spec["/v1/openapi.json<br/>docs/api/openapi.json"]
+  ops -. "_meta atrium/operation" .-> mcp["/mcp tools"]
+  client["atrium-client"] --> routes
+  edge["edge app"] --> client
+  cli["atrium CLI"] --> client
+  cli -- "ops, call" --> spec
+  agent["agent with a shell"] --> cli
+  shellless["agent without a shell"] --> mcp
+```
+
+The hub's [operation catalog](hub.md#operation-catalog) lists every
+operation. The CLI's shortcuts use typed methods of `atrium-client`.
+`atrium ops` and `atrium call` instead read the hub's live OpenAPI
+document, so they cover operations the client does not wrap yet.
+
+## Install and configure
+
+```sh
+cargo install --path apps/cli          # Mac / PC: puts `atrium` on PATH
+export ATRIUM_URL=http://hermes-live:7410  # the default
+export ATRIUM_TOKEN=...                # a per-client token (clients.md)
+atrium today
+```
+
+On the VPS, use the `atrium-x86_64-linux-musl` binary from the release.
+`--token-env NAME` reads the token from another variable. Output is pretty
+JSON on a terminal and one line of JSON otherwise (or with `--compact`).
+
+## Commands
+
+| Command | Operation |
+|---|---|
+| `atrium today` | `tasks.today` |
+| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --text --limit]` | `tasks.list` |
+| `atrium tasks get <ref>` | `tasks.get` |
+| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--priority --due --assignee --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
+| `atrium tasks update <ref> [--title --status --priority --due \| --clear-due]` | `tasks.update` |
+| `atrium projects` | `projects.list` |
+| `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
+| `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |
+| `atrium search <words> [--project --limit]` | `knowledge.search` |
+| `atrium events` | `events.stream`, one JSON line per event |
+| `atrium ops [filter]` | every operation: id, method, path, scope, effect |
+| `atrium ops <id>` | one operation with its parameters and the types it uses |
+| `atrium call <id> key=value ... [--body JSON \| --body-file -]` | any operation |
+| `atrium spec` | the whole OpenAPI document |
+
+Exit codes: 0 ok, 1 usage or local error, 2 the hub refused (4xx, with
+its message on stderr), 3 the hub is unreachable.
+
+## Examples
+
+```sh
+# Push every overdue personal task to Friday, in one go
+atrium tasks list --account personal --due-before 2026-11-08 \
+  | jq -r '.tasks[] | select(.writable) | .ref' \
+  | xargs -I{} atrium tasks update {} --due 2026-11-13
+
+# Discover, then call an operation the shortcuts don't cover
+atrium ops suggestions
+atrium ops suggestions.dismiss
+atrium call suggestions.dismiss id=0b3f...
+
+# A long body from a file, safe to retry
+atrium tasks create --title "Write the M5 plan" --project atrium \
+  --body-file notes.md --idempotency-key m5-plan
+```
+
+## Changing it
+
+- A new hub operation needs no CLI change: `atrium call` reaches it. Add a
+  shortcut (and an `atrium-client` method) only when it is used often.
+- Keep output as the hub's JSON. Agents pipe it, so the CLI must not
+  reformat or summarise it.
+
+## Related
+
+- [Hub](hub.md#operation-catalog): the operation catalog and the OpenAPI document
+- [Connecting clients](../clients.md): tokens, MCP registration, the skill
+- [Edge app](edge.md): the other user of `atrium-client`

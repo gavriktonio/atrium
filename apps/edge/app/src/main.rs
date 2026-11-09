@@ -252,7 +252,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .filter(|u| !u.is_empty())
         .or_else(|| settings.hub_url.clone());
     let client = match (&hub_url, token::load()) {
-        (Some(url), Some(token)) => Some(HubClient::new(url, &token, HUB_TIMEOUT)),
+        (Some(url), Some(token)) => Some(HubClient::with_agent(
+            url,
+            &token,
+            HUB_TIMEOUT,
+            concat!("atrium-edge/", env!("CARGO_PKG_VERSION")),
+        )),
         (Some(_), None) => {
             tracing::warn!(
                 "no hub token (keychain {}/{} or ATRIUM_EDGE_TOKEN); captures will be queued",

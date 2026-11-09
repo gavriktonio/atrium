@@ -1,0 +1,2257 @@
+{
+  "components": {
+    "schemas": {
+      "AcceptRequest": {
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/TaskDraft",
+            "description": "The task as the user submitted it. `target` is required."
+          }
+        },
+        "required": [
+          "draft"
+        ],
+        "type": "object"
+      },
+      "AcceptResponse": {
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/WriteStatus"
+          },
+          "url": {
+            "description": "Link to the created task, once sent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "Action": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TaskDraft",
+            "properties": {
+              "action": {
+                "const": "create_task",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ApiError": {
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "CaptureMethod": {
+        "oneOf": [
+          {
+            "enum": [
+              "manual"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "accessibility",
+            "description": "Read through the OS accessibility API (AX on macOS, UI Automation on\nWindows): selection + surrounding text.",
+            "type": "string"
+          },
+          {
+            "const": "clipboard",
+            "description": "Simulated copy; selection only, no surrounding text.",
+            "type": "string"
+          },
+          {
+            "const": "url_scheme",
+            "description": "`atrium://capture?...` from Raycast, Shortcuts, etc.",
+            "type": "string"
+          },
+          {
+            "const": "service",
+            "description": "macOS Services / right-click menu.",
+            "type": "string"
+          },
+          {
+            "const": "browser",
+            "description": "Browser extension.",
+            "type": "string"
+          }
+        ]
+      },
+      "CapturePayload": {
+        "properties": {
+          "app_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bundle_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "captured_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "context_after": {
+            "description": "Text after the selection in the same element.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "context_before": {
+            "description": "Text before the selection in the same element, nearest last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "method": {
+            "$ref": "#/components/schemas/CaptureMethod"
+          },
+          "selection": {
+            "type": "string"
+          },
+          "url": {
+            "description": "Document or page URL when the app exposes one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "window_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "selection",
+          "method",
+          "captured_at"
+        ],
+        "type": "object"
+      },
+      "CaptureRequest": {
+        "properties": {
+          "capture": {
+            "$ref": "#/components/schemas/CapturePayload"
+          },
+          "client_id": {
+            "description": "Chosen by the client. Sending the same id again returns the\nsuggestion already made for it, so queued captures can be retried.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id",
+          "capture"
+        ],
+        "type": "object"
+      },
+      "CaptureResponse": {
+        "properties": {
+          "guess_error": {
+            "description": "Set when guessing failed (no AI provider reachable, bad answer). The\nsuggestion is still made, with the selection as its title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suggestion": {
+            "$ref": "#/components/schemas/Suggestion"
+          }
+        },
+        "required": [
+          "suggestion"
+        ],
+        "type": "object"
+      },
+      "ContainerRef": {
+        "description": "A container that holds entities in a source system,\ne.g. a Notion data source or a Google calendar.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "connector": {
+            "type": "string"
+          },
+          "container_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector",
+          "account",
+          "container_id"
+        ],
+        "type": "object"
+      },
+      "CreateSuggestionRequest": {
+        "description": "A task proposed for the user to accept later. Fields as in\n[`CreateTaskRequest`]; `database` and `project` are optional here.",
+        "properties": {
+          "assignees": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "body": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "database": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "default": null,
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "default": null,
+            "description": "Sending the same key again returns the suggestion already made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "project": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_link": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateTaskRequest": {
+        "description": "A new task, written through the outbox.",
+        "properties": {
+          "assignees": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "body": {
+            "default": null,
+            "description": "Page body (Markdown).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "database": {
+            "default": null,
+            "description": "A database ref from [`ProjectsResponse`]. Either this or `project`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "default": null,
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "default": null,
+            "description": "Retrying with the same key never creates a second task. Generated\nwhen absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "project": {
+            "default": null,
+            "description": "A project id: the task goes to its default database.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_link": {
+            "default": null,
+            "description": "Where the task came from (a PR, an issue, a document).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DatabaseInfo": {
+        "description": "A task database in [`ProjectsResponse`].",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "people": {
+            "default": [],
+            "description": "Who can be assigned a task here (writable databases only).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "See [`database_ref`]. Pass it as `database` when creating a task.",
+            "type": "string"
+          },
+          "writable": {
+            "description": "Whether tasks can be created here (mapped, in a writable account).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ref",
+          "name",
+          "account",
+          "writable"
+        ],
+        "type": "object"
+      },
+      "FieldGuess": {
+        "description": "One guessed field, shown to the user as a pre-filled dropdown.",
+        "properties": {
+          "alternatives": {
+            "default": [],
+            "description": "Other plausible values, best first.",
+            "items": true,
+            "type": "array"
+          },
+          "confidence": {
+            "description": "0.0–1.0.",
+            "format": "float",
+            "type": "number"
+          },
+          "field": {
+            "description": "Canonical field name: `project`, `target`, `assignees`, `priority`, `due`, `title`.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Short human-readable reason, e.g. `\"blocks the demo\"`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": true
+        },
+        "required": [
+          "field",
+          "value",
+          "confidence"
+        ],
+        "type": "object"
+      },
+      "FormOptions": {
+        "description": "What the capture form can offer: only targets the hub can write to\n(a mapped data source in a writable account).",
+        "properties": {
+          "me": {
+            "description": "The user's own person id, if configured and found.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonOption"
+            },
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectOption"
+            },
+            "type": "array"
+          },
+          "refreshed_at": {
+            "description": "When the project and people lists were last read from the sources.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targets": {
+            "description": "Every writable task database, including ones outside a project.",
+            "items": {
+              "$ref": "#/components/schemas/TargetOption"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "targets",
+          "people"
+        ],
+        "type": "object"
+      },
+      "HubEvent": {
+        "description": "One message on `GET /v1/events` (the SSE `event:` is [`HubEvent::name`],\n`data:` this as JSON). Events carry ids, not content: fetch what you need.\nA token sees an event with an `account` only if it may read that account.",
+        "oneOf": [
+          {
+            "properties": {
+              "account": {
+                "description": "The account of the draft's database, if it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": {
+                "const": "suggestion.created",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Accepted or dismissed.",
+            "properties": {
+              "account": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/SuggestionStatus"
+              },
+              "type": {
+                "const": "suggestion.updated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A task was written by the hub, or a sync pass changed tasks in a\ndatabase (then `task` is None).",
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "database": {
+                "type": "string"
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "task.changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "account",
+              "database"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An outbox write is done (`sent`) or gave up (`failed`).",
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "outbox_id": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "status": {
+                "$ref": "#/components/schemas/WriteStatus"
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "write.finished",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "outbox_id",
+              "account",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Events were missed (a slow reader): reload what you show.",
+            "properties": {
+              "type": {
+                "const": "resync",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LlmInput": {
+        "description": "The task-guessing request exactly as the hub sends it to the model:\nrendered from the capture and the current project registry.",
+        "properties": {
+          "schema": {
+            "description": "The JSON schema the answer must follow."
+          },
+          "system": {
+            "type": "string"
+          },
+          "template": {
+            "description": "Prompt template id, e.g. `guess_task_properties/v2`.",
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "system",
+          "user",
+          "schema"
+        ],
+        "type": "object"
+      },
+      "LlmInputRequest": {
+        "description": "Debugging: what the model would get for a capture, without calling it or\nmaking a suggestion.",
+        "properties": {
+          "capture": {
+            "$ref": "#/components/schemas/CapturePayload"
+          }
+        },
+        "required": [
+          "capture"
+        ],
+        "type": "object"
+      },
+      "Origin": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CapturePayload",
+            "properties": {
+              "kind": {
+                "const": "capture",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "event_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "meeting",
+                "type": "string"
+              },
+              "note_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "note_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "email",
+                "type": "string"
+              },
+              "message_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "message_id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "client": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "agent",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "client"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PersonOption": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "Priority": {
+        "enum": [
+          "urgent",
+          "high",
+          "medium",
+          "low"
+        ],
+        "type": "string"
+      },
+      "ProjectInfo": {
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "databases": {
+            "description": "Refs of the project's task databases, the default first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "people": {
+            "default": [],
+            "description": "Who can be assigned a task in every writable database of the project.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "databases"
+        ],
+        "type": "object"
+      },
+      "ProjectOption": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "people": {
+            "default": [],
+            "description": "Who can be assigned a task in this project: people every one of its\ntask databases accepts as assignee. Empty when no database has an\nassignee field.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "targets": {
+            "description": "The project's task databases, the default first. Each one is also\nlisted in [`FormOptions::targets`].",
+            "items": {
+              "$ref": "#/components/schemas/ContainerRef"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "targets"
+        ],
+        "type": "object"
+      },
+      "ProjectsResponse": {
+        "properties": {
+          "databases": {
+            "description": "Every task database the caller may read, including ones outside a\nproject.",
+            "items": {
+              "$ref": "#/components/schemas/DatabaseInfo"
+            },
+            "type": "array"
+          },
+          "me": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonOption"
+            },
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "databases",
+          "people"
+        ],
+        "type": "object"
+      },
+      "SearchHit": {
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "heading": {
+            "description": "Heading path of the matching section, e.g. `Plan > Risks`.",
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "text": {
+            "description": "The whole matching section.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "heading",
+          "snippet",
+          "text"
+        ],
+        "type": "object"
+      },
+      "SearchResponse": {
+        "properties": {
+          "hits": {
+            "description": "Best first.",
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "hits"
+        ],
+        "type": "object"
+      },
+      "Suggestion": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/Action"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "guesses": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FieldGuess"
+            },
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/Origin"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SuggestionStatus"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "origin",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "SuggestionStatus": {
+        "enum": [
+          "pending",
+          "accepted",
+          "dismissed"
+        ],
+        "type": "string"
+      },
+      "SyncStatus": {
+        "description": "One container's sync state, for diagnostics.",
+        "properties": {
+          "container": {
+            "$ref": "#/components/schemas/ContainerRef"
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "directory": {
+            "description": "Fingerprint of the people/project directory the last full sync\nresolved assignees and projects with.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "description": "The error of the last attempt; cleared by the next success.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_full_sync_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_success_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maps_assignee": {
+            "description": "Whether the container's mapping has an assignee field (`None` until\nthe first successful sync).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tasks": {
+            "description": "Cached tasks in the container.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "container",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "TargetOption": {
+        "properties": {
+          "name": {
+            "description": "Database name, e.g. `Tasks`.",
+            "type": "string"
+          },
+          "project": {
+            "description": "Project name for project databases, for labels like `PixEngine · Tasks`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/ContainerRef"
+          }
+        },
+        "required": [
+          "target",
+          "name"
+        ],
+        "type": "object"
+      },
+      "TaskDraft": {
+        "description": "Fields for creating a task. The target container decides which mapping\nis used to write it.",
+        "properties": {
+          "assignees": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "body": {
+            "description": "Page body (Markdown), e.g. the captured text and a back-link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_link": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainerRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "TaskItem": {
+        "description": "A task as the task routes and MCP tools return it: the fields that\nmatter, without the source's passthrough properties.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "assignees": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "due": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "writable": {
+            "description": "Whether the hub may write to the task's account.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "account",
+          "writable",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "TaskList": {
+        "properties": {
+          "tasks": {
+            "description": "By due date (undated last), then most recently edited.",
+            "items": {
+              "$ref": "#/components/schemas/TaskItem"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "More tasks matched than `limit`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tasks",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "TaskStatus": {
+        "enum": [
+          "todo",
+          "in_progress",
+          "blocked",
+          "done",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "TodayResponse": {
+        "properties": {
+          "date": {
+            "description": "Today in the hub's time zone.",
+            "format": "date",
+            "type": "string"
+          },
+          "me": {
+            "description": "The user's person id; None when `hub.me` is not set or not found,\nand then the tasks are everyone's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tasks": {
+            "description": "Open tasks due today or earlier, overdue first.",
+            "items": {
+              "$ref": "#/components/schemas/TaskItem"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "description": "IANA name, e.g. `Europe/Berlin`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "timezone",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "UpdateTaskRequest": {
+        "description": "Changes to a task. Absent fields stay as they are.",
+        "properties": {
+          "clear_due": {
+            "default": false,
+            "description": "Removes the due date (`due` must then be absent).",
+            "type": "boolean"
+          },
+          "due": {
+            "default": null,
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "title": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "WriteResult": {
+        "description": "The outcome of a task write.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outbox_id": {
+            "description": "The outbox entry; while queued, the hub keeps retrying it.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WriteStatus"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskItem"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task as written, once sent."
+          }
+        },
+        "required": [
+          "status",
+          "outbox_id"
+        ],
+        "type": "object"
+      },
+      "WriteStatus": {
+        "oneOf": [
+          {
+            "const": "sent",
+            "description": "Written to the target system.",
+            "type": "string"
+          },
+          {
+            "const": "queued",
+            "description": "Queued in the outbox; the hub keeps retrying.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Refused or out of attempts; nothing was written.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Every operation of the Atrium hub. Each one needs `Authorization: Bearer <token>` and the scope named in its description; results only cover the accounts the token may read. Generated from the hub's operation catalog (apps/hub/src/ops.rs, ADR 0012).",
+    "title": "Atrium hub API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/captures": {
+      "post": {
+        "description": "Scope: `capture`. Effect: local.",
+        "operationId": "captures.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Turn captured text into a suggestion, with guessed fields",
+        "tags": [
+          "captures"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "capture"
+      }
+    },
+    "/v1/debug/llm-input": {
+      "post": {
+        "description": "Scope: `capture`. Effect: read.",
+        "operationId": "debug.llm_input",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LlmInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmInput"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "The model input a capture would produce, without calling the model",
+        "tags": [
+          "debug"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "capture"
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "description": "Scope: `events`. Effect: read.",
+        "operationId": "events.stream",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubEvent"
+                }
+              }
+            },
+            "description": "A stream of Server-Sent Events: `event:` the type, `data:` this as JSON"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Live events as Server-Sent Events: ids of what changed, not content",
+        "tags": [
+          "events"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "events"
+      }
+    },
+    "/v1/form-options": {
+      "get": {
+        "description": "Scope: `capture`. Effect: read.",
+        "operationId": "form_options.get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormOptions"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "What the capture form can offer: writable targets, projects, people",
+        "tags": [
+          "form_options"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "capture"
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "description": "Scope: `any token`. Effect: read.",
+        "operationId": "openapi.get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "This document: every operation, its scope and its types",
+        "tags": [
+          "openapi"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "any token"
+      }
+    },
+    "/v1/projects": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "projects.list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Projects, their task databases (with refs and writability) and people",
+        "tags": [
+          "projects"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
+      }
+    },
+    "/v1/search": {
+      "get": {
+        "description": "Scope: `search`. Effect: read.",
+        "operationId": "knowledge.search",
+        "parameters": [
+          {
+            "description": "How many sections to return (default 5, at most 20).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only this project (an id from projects.list).",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "What to look for, in words.",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Search the knowledge base (Notion project pages) for background",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "search"
+      }
+    },
+    "/v1/suggestions": {
+      "get": {
+        "description": "Scope: `suggestions:review`. Effect: read.",
+        "operationId": "suggestions.list",
+        "parameters": [
+          {
+            "description": "Default 50, at most 500.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`pending` (the default), `accepted` or `dismissed`.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Suggestion"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Suggestions by status, newest first",
+        "tags": [
+          "suggestions"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "suggestions:review"
+      },
+      "post": {
+        "description": "Scope: `suggestions:write`. Effect: local.",
+        "operationId": "suggestions.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSuggestionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suggestion"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Propose a task the user did not ask for; it waits for review",
+        "tags": [
+          "suggestions"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "suggestions:write"
+      }
+    },
+    "/v1/suggestions/{id}": {
+      "get": {
+        "description": "Scope: `suggestions:review`. Effect: read.",
+        "operationId": "suggestions.get",
+        "parameters": [
+          {
+            "description": "A suggestion id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suggestion"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One suggestion",
+        "tags": [
+          "suggestions"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "suggestions:review"
+      }
+    },
+    "/v1/suggestions/{id}/accept": {
+      "post": {
+        "description": "Scope: `suggestions:review`. Effect: external.",
+        "operationId": "suggestions.accept",
+        "parameters": [
+          {
+            "description": "A suggestion id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Accept a suggestion as the user submitted it: writes the task",
+        "tags": [
+          "suggestions"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "suggestions:review"
+      }
+    },
+    "/v1/suggestions/{id}/dismiss": {
+      "post": {
+        "description": "Scope: `suggestions:review`. Effect: local.",
+        "operationId": "suggestions.dismiss",
+        "parameters": [
+          {
+            "description": "A suggestion id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suggestion"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Dismiss a suggestion",
+        "tags": [
+          "suggestions"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "suggestions:review"
+      }
+    },
+    "/v1/sync-status": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "sync.status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SyncStatus"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Sync state per task database (diagnostics)",
+        "tags": [
+          "sync"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "tasks.list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A person id, or `me`.",
+            "in": "query",
+            "name": "assignee",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "due_on_or_after",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "due_on_or_before",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Done and cancelled tasks are left out unless set.",
+            "in": "query",
+            "name": "include_done",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Default 50, at most 200.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive part of the title.",
+            "in": "query",
+            "name": "text",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Find tasks in the cache (open ones unless include_done)",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
+      },
+      "post": {
+        "description": "Scope: `tasks:write:<account>`. Effect: external.",
+        "operationId": "tasks.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Create a task the user asked for (through the outbox)",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
+    "/v1/tasks/{ref}": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "tasks.get",
+        "parameters": [
+          {
+            "description": "A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One task by its ref",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
+      },
+      "patch": {
+        "description": "Scope: `tasks:write:<account>`. Effect: external.",
+        "operationId": "tasks.update",
+        "parameters": [
+          {
+            "description": "A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Change a task's title, status, priority or due date (through the outbox)",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
+    "/v1/today": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "tasks.today",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "The user's open tasks due today or overdue, with today's date and time zone",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ]
+}

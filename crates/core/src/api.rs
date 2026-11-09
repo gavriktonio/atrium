@@ -1,7 +1,11 @@
 //! Request and response bodies of the hub's HTTP API (`/v1/...`), shared by
 //! the hub and its clients (the edge app, later the dashboard).
 //!
-//! Every `/v1` route needs `Authorization: Bearer <token>`.
+//! Every `/v1` route needs `Authorization: Bearer <token>`. The complete,
+//! generated description of every route, with scopes and JSON Schemas, is
+//! the hub's `GET /v1/openapi.json` (from its operation catalog, ADR 0012;
+//! a copy is `docs/api/openapi.json`). With the `schema` feature these
+//! types derive `schemars::JsonSchema` for it.
 //!
 //! | Route | Body | Answer |
 //! |---|---|---|
@@ -52,6 +56,7 @@ use crate::suggestion::{Suggestion, SuggestionStatus};
 /// What the capture form can offer: only targets the hub can write to
 /// (a mapped data source in a writable account).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FormOptions {
     pub projects: Vec<ProjectOption>,
     /// Every writable task database, including ones outside a project.
@@ -64,6 +69,7 @@ pub struct FormOptions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProjectOption {
     pub id: ProjectId,
     pub name: String,
@@ -78,6 +84,7 @@ pub struct ProjectOption {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TargetOption {
     pub target: ContainerRef,
     /// Database name, e.g. `Tasks`.
@@ -87,12 +94,14 @@ pub struct TargetOption {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PersonOption {
     pub id: PersonId,
     pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CaptureRequest {
     /// Chosen by the client. Sending the same id again returns the
     /// suggestion already made for it, so queued captures can be retried.
@@ -101,6 +110,7 @@ pub struct CaptureRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CaptureResponse {
     pub suggestion: Suggestion,
     /// Set when guessing failed (no AI provider reachable, bad answer). The
@@ -111,6 +121,7 @@ pub struct CaptureResponse {
 /// Debugging: what the model would get for a capture, without calling it or
 /// making a suggestion.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LlmInputRequest {
     pub capture: CapturePayload,
 }
@@ -118,6 +129,7 @@ pub struct LlmInputRequest {
 /// The task-guessing request exactly as the hub sends it to the model:
 /// rendered from the capture and the current project registry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LlmInput {
     /// Prompt template id, e.g. `guess_task_properties/v2`.
     pub template: String,
@@ -128,12 +140,14 @@ pub struct LlmInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AcceptRequest {
     /// The task as the user submitted it. `target` is required.
     pub draft: TaskDraft,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WriteStatus {
     /// Written to the target system.
@@ -145,6 +159,7 @@ pub enum WriteStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AcceptResponse {
     pub status: WriteStatus,
     /// Link to the created task, once sent.
@@ -153,6 +168,7 @@ pub struct AcceptResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ApiError {
     pub error: String,
 }
@@ -206,6 +222,7 @@ pub fn parse_database_ref(r: &str) -> Option<ContainerRef> {
 /// A task as the task routes and MCP tools return it: the fields that
 /// matter, without the source's passthrough properties.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskItem {
     /// See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.
     #[serde(rename = "ref")]
@@ -248,6 +265,7 @@ impl TaskItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TodayResponse {
     /// Today in the hub's time zone.
     pub date: NaiveDate,
@@ -265,6 +283,7 @@ pub struct TodayResponse {
 /// Filters for `GET /v1/tasks`. Every field narrows the result; dates are
 /// inclusive.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct TaskListQuery {
     pub account: Option<AccountId>,
@@ -282,6 +301,7 @@ pub struct TaskListQuery {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskList {
     /// By due date (undated last), then most recently edited.
     pub tasks: Vec<TaskItem>,
@@ -291,6 +311,7 @@ pub struct TaskList {
 
 /// A task database in [`ProjectsResponse`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DatabaseInfo {
     /// See [`database_ref`]. Pass it as `database` when creating a task.
     #[serde(rename = "ref")]
@@ -306,6 +327,7 @@ pub struct DatabaseInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProjectInfo {
     pub id: ProjectId,
     pub name: String,
@@ -318,6 +340,7 @@ pub struct ProjectInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProjectsResponse {
     pub projects: Vec<ProjectInfo>,
     /// Every task database the caller may read, including ones outside a
@@ -329,6 +352,7 @@ pub struct ProjectsResponse {
 
 /// A new task, written through the outbox.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct CreateTaskRequest {
     pub title: String,
@@ -351,6 +375,7 @@ pub struct CreateTaskRequest {
 
 /// Changes to a task. Absent fields stay as they are.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct UpdateTaskRequest {
     pub title: Option<String>,
@@ -364,6 +389,7 @@ pub struct UpdateTaskRequest {
 
 /// The outcome of a task write.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WriteResult {
     pub status: WriteStatus,
     /// The task as written, once sent.
@@ -378,6 +404,7 @@ pub struct WriteResult {
 /// A task proposed for the user to accept later. Fields as in
 /// [`CreateTaskRequest`]; `database` and `project` are optional here.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct CreateSuggestionRequest {
     pub title: String,
@@ -393,6 +420,7 @@ pub struct CreateSuggestionRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SearchHit {
     pub title: String,
     pub url: Option<String>,
@@ -406,6 +434,7 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SearchResponse {
     /// Best first.
     pub hits: Vec<SearchHit>,
@@ -415,6 +444,7 @@ pub struct SearchResponse {
 /// `data:` this as JSON). Events carry ids, not content: fetch what you need.
 /// A token sees an event with an `account` only if it may read that account.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type")]
 pub enum HubEvent {
     #[serde(rename = "suggestion.created")]

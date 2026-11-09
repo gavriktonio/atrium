@@ -1,13 +1,17 @@
 # Connecting clients
 
-How Claude Code, Codex, T3 agents and Hermes connect to the hub's MCP
-server, and how the REST API is reached. The decisions behind it are in
-[ADR 0010](adr/0010-api-access-and-mcp.md).
+How Claude Code, Codex, T3 agents and Hermes connect to the hub: the
+`atrium` CLI for agents with a shell, the MCP server for the rest, and the
+REST API underneath both. The decisions behind it are in
+[ADR 0010](adr/0010-api-access-and-mcp.md) and
+[ADR 0012](adr/0012-connection-layer-and-code-mode.md).
 
 | | |
 |---|---|
 | MCP endpoint | `http://hermes-live:7410/mcp` (Streamable HTTP) |
 | REST base | `http://hermes-live:7410/v1` |
+| Contract | `GET /v1/openapi.json` ([copy in the repo](api/openapi.json)) |
+| CLI | `atrium` ([Client and CLI](components/cli.md)) |
 | Auth | `Authorization: Bearer <token>`, one token per client |
 | Reachable from | the tailnet only |
 
@@ -51,7 +55,22 @@ atrium-hub token list
 atrium-hub token revoke codex-mac
 ```
 
-## 3. Register the MCP server
+## 3. Install the CLI (agents with a shell)
+Claude Code, Codex and T3 agents can run shell commands, and for anything
+that chains or loops over results the CLI works better than MCP: the agent
+writes one pipeline instead of making one tool call per step.
+
+```sh
+cargo install --path apps/cli
+export ATRIUM_TOKEN=...   # the same token as for MCP
+atrium today
+atrium ops                # everything the hub can do
+```
+
+Details and examples are in [Client and CLI](components/cli.md). Register
+MCP as well (below): the skill tells agents which one to use when.
+
+## 4. Register the MCP server
 
 ### Claude Code (and T3 threads running Claude)
 ```sh
@@ -96,9 +115,10 @@ restart Hermes. Check the exact keys against the Hermes version you run:
 some versions want the header value written out rather than taken from an
 env var.
 
-## 4. Install the T3 skill
+## 5. Install the T3 skill
 The skill tells agents when to reach for Atrium (a task, a deadline, "what's
-on today", project context). Link it into each agent's skills folder:
+on today", project context), and when to use the CLI rather than the MCP
+tools. Link it into each agent's skills folder:
 
 ```sh
 ln -s "$PWD/integrations/skills/atrium" ~/.claude/skills/atrium
@@ -109,7 +129,10 @@ ln -s "$PWD/integrations/skills/atrium" ~/.codex/skills/atrium
 
 The server is stateless (no MCP sessions) and answers with JSON. Its
 instructions tell agents what Atrium is, that `today` gives today's date
-and time zone, and that some accounts are read-only.
+and time zone, and that some accounts are read-only. Each tool wraps one
+operation of the hub's catalog and names it in its `_meta`
+(`atrium/operation`). The tools cover the common operations; the CLI and
+REST reach all of them.
 
 | Tool | Scope | Arguments | What it does |
 |---|---|---|---|
@@ -139,9 +162,11 @@ and time zone, and that some accounts are read-only.
   as tool errors with a message, not as protocol errors.
 
 ## REST
-The same operations are under `/v1` for the edge app and the dashboard. The
-request and response types live in `crates/core/src/api.rs`, which lists
-every route.
+Every operation is under `/v1`, for the edge app, the dashboard, scripts
+and the CLI. `GET /v1/openapi.json` describes all of them (OpenAPI 3.1,
+generated from the hub's operation catalog). Its copy in the repo is
+[`docs/api/openapi.json`](api/openapi.json), and `atrium ops` lists them.
+The Rust types live in `crates/core/src/api.rs`. The common routes:
 
 | Route | Scope | Body / query | Answer |
 |---|---|---|---|
@@ -155,6 +180,7 @@ every route.
 | `GET /v1/search` | `search` | `?q=&project=&limit=` | `SearchResponse` |
 | `GET /v1/sync-status` | `tasks:read` | | sync state per task database |
 | `GET /v1/events` | `events` | | Server-Sent Events |
+| `GET /v1/openapi.json` | any token | | the OpenAPI document |
 
 Errors are `{"error": "..."}` with 400 (bad input), 401 (bad token), 403
 (missing scope), 404 (unknown task), 409 (read-only account or a database

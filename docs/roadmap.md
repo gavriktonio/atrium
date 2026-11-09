@@ -12,6 +12,7 @@ flowchart LR
   m2["M2 AI + KB"]:::most
   m3["M3 Capture"]:::most
   m4["M4 API, MCP"]:::most
+  m4b["M4b Connection layer"]:::most
   m5["M5 Meetings"]:::todo
   m6["M6 Dashboard"]:::todo
   m7["M7 Migrate from Hermes"]:::todo
@@ -21,8 +22,8 @@ flowchart LR
   m1 & m2 --> m3
   m1 --> m4
   m3 --> m5
-  m4 --> m6 & m7
-  m4 --> m8
+  m4 --> m4b
+  m4b --> m5 & m6 & m7 & m8
   m2 --> m9
   classDef done fill:#def3e7,stroke:#1d7a4c,color:#16202c
   classDef most fill:#e4ebfb,stroke:#2650c0,color:#16202c
@@ -88,21 +89,37 @@ Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](c
 - [x] T3 skill (`integrations/skills/atrium`)
 - [ ] Register it in Claude Code / Codex on the Mac and PC (needs port 7410 in the tailnet policy, and a token per client)
 - [ ] Hermes `mcp_servers` entry pointing at Atrium (the user adds it; Atrium never edits Hermes's config)
-- [ ] `upcoming_events`: waits for a calendar source (M5)
+- [ ] `upcoming_events`: waits for a calendar source (M5); as `meetings.list` (ADR 0012)
+
+## M4b: Connection layer and code mode
+Atrium's core is a connection layer for agents and non-agents alike, and
+its operation catalog is the contract ([ADR 0012](adr/0012-connection-layer-and-code-mode.md)).
+- [x] Operation catalog (`apps/hub/src/ops.rs`): ids `<resource>.<verb>`, scope, effect, types; the router mounts exactly these
+- [x] OpenAPI 3.1 at `GET /v1/openapi.json` and `atrium-hub openapi`, schemas from the core types (`schema` feature); checked-in copy [`docs/api/openapi.json`](api/openapi.json) kept current by a test
+- [x] MCP tools name their operation in `_meta`; the schema-only enum copies are gone
+- [x] `atrium-client` (`crates/client`): one typed client, used by the edge app
+- [x] `atrium` CLI (`apps/cli`): shortcuts, `ops` and `call <id>` for any operation, `events`; built for Linux in releases
+- [x] Skill: agents with a shell use the CLI, MCP otherwise
+- [ ] Install the CLI on the Mac and PC (`cargo install --path apps/cli`) next to the MCP registration
+- [ ] Hermes: the CLI on the VPS if it has a terminal tool, MCP otherwise
+- [ ] New domains as catalog resources: `meetings.*` (M5), `time_entries.*` (M7), `messages.*` (M8)
+- [ ] Revisit an MCP cut down to `search` + `call` at about 30 operations, and a server-side code sandbox only if an agent without a shell needs to chain calls (ADR 0012)
 
 ## M5: Meetings
 - [ ] Edge app: OpenWhispr watcher (read-only DB)
 - [ ] Note → calendar event → Notion meeting page (create it if missing; Notion is the source of truth)
+- [ ] `meetings.list|get|update` operations in the catalog, so agents and the CLI reach meetings like tasks
 - [ ] Review screen: one click to push notes; action items → the same suggestion form as M3
 - [ ] Google Calendar connector: project Notion meetings into the personal Google calendar as time blocks (one-way)
 
 ## M6: Dashboard v1 (PWA)
+- [ ] TypeScript types generated from `docs/api/openapi.json`
 - [ ] Today (tasks by deadline across databases, meetings, pending suggestions), Inbox/Triage, Projects
 - [ ] Usable on the phone over Tailscale
 
 ## M7: Migrate from Hermes
 - [ ] Notion Tasks webhook relay → Atrium (adds a narrow public ingress)
-- [ ] Toggl → Notion time-tracking sync → Atrium job
+- [ ] Toggl → Notion time-tracking sync → Atrium job, with `time_entries.*` operations for reads and writes
 - [ ] Turn off the Hermes versions once Atrium's are verified
 
 ## M8: Email

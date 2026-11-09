@@ -9,6 +9,7 @@ use crate::capture::CapturePayload;
 use crate::model::TaskDraft;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
     Capture(CapturePayload),
@@ -26,6 +27,7 @@ pub enum Origin {
 
 /// One guessed field, shown to the user as a pre-filled dropdown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FieldGuess {
     /// Canonical field name: `project`, `target`, `assignees`, `priority`, `due`, `title`.
     pub field: String,
@@ -40,6 +42,7 @@ pub struct FieldGuess {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SuggestionStatus {
     Pending,
@@ -48,12 +51,14 @@ pub enum SuggestionStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     CreateTask(TaskDraft),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Suggestion {
     pub id: Uuid,
     pub action: Action,

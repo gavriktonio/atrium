@@ -1,0 +1,579 @@
+//! The operation catalog: every `/v1` operation the hub offers, with its
+//! id, route, scope, effect and request/response types (ADR 0012).
+//!
+//! It is the API's contract. [`crate::api::routes`] mounts exactly these
+//! operations, `GET /v1/openapi.json` ([`document`]) is generated from
+//! them, the `atrium` CLI discovers and calls operations by id from that
+//! document, and each MCP tool names the operation it wraps. A new
+//! operation goes here first; everything else follows from it.
+//!
+//! Ids are `<resource>.<verb>` (`tasks.list`, `suggestions.accept`). The
+//! verbs are the same for every resource where they apply: `list`, `get`,
+//! `create`, `update`, plus named actions (`accept`, `dismiss`) and views
+//! (`tasks.today`).
+
+use std::sync::OnceLock;
+
+use atrium_core::api::{
+    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
+    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
+    UpdateTaskRequest, WriteResult,
+};
+use atrium_core::suggestion::Suggestion;
+use axum::routing::MethodFilter;
+use schemars::generate::{SchemaGenerator, SchemaSettings};
+use schemars::{JsonSchema, Schema};
+use serde_json::{Map, Value, json};
+
+use crate::api::{SearchQuery, SuggestionListQuery};
+use crate::tasks::SyncStatus;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Method {
+    Get,
+    Post,
+    Patch,
+}
+
+impl Method {
+    pub fn filter(self) -> MethodFilter {
+        match self {
+            Self::Get => MethodFilter::GET,
+            Self::Post => MethodFilter::POST,
+            Self::Patch => MethodFilter::PATCH,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+            Self::Patch => "patch",
+        }
+    }
+}
+
+/// What an operation changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Changes nothing.
+    Read,
+    /// Changes only the hub's own state (suggestions).
+    Local,
+    /// Writes to an external system, through the outbox and the audit log.
+    External,
+}
+
+impl Effect {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Local => "local",
+            Self::External => "external",
+        }
+    }
+}
+
+type SchemaFn = fn(&mut SchemaGenerator) -> Schema;
+
+/// What a successful call answers.
+#[derive(Clone, Copy)]
+pub enum Answer {
+    Json(SchemaFn),
+    /// Server-Sent Events, each `data:` one of these as JSON.
+    Events(SchemaFn),
+}
+
+#[derive(Clone, Copy)]
+pub struct Op {
+    pub id: &'static str,
+    pub method: Method,
+    pub path: &'static str,
+    pub summary: &'static str,
+    /// The scope it needs, as `atrium-hub token create --scope` takes it.
+    pub scope: &'static str,
+    pub effect: Effect,
+    /// Query parameters, as one struct (its inline schema).
+    pub query: Option<SchemaFn>,
+    /// The JSON request body.
+    pub body: Option<SchemaFn>,
+    pub answer: Answer,
+}
+
+impl Op {
+    pub fn resource(&self) -> &'static str {
+        self.id.split_once('.').map_or(self.id, |(r, _)| r)
+    }
+}
+
+fn s<T: JsonSchema>(g: &mut SchemaGenerator) -> Schema {
+    g.subschema_for::<T>()
+}
+
+/// The schema itself rather than a reference: for query structs, which
+/// become parameters and need no entry in `components`.
+fn inline<T: JsonSchema>(g: &mut SchemaGenerator) -> Schema {
+    T::json_schema(g)
+}
+
+/// Any JSON value.
+fn any(_: &mut SchemaGenerator) -> Schema {
+    Schema::default()
+}
+
+const fn op(
+    id: &'static str,
+    method: Method,
+    path: &'static str,
+    scope: &'static str,
+    effect: Effect,
+    answer: Answer,
+    summary: &'static str,
+) -> Op {
+    Op {
+        id,
+        method,
+        path,
+        summary,
+        scope,
+        effect,
+        query: None,
+        body: None,
+        answer,
+    }
+}
+
+const fn query(mut o: Op, q: SchemaFn) -> Op {
+    o.query = Some(q);
+    o
+}
+
+const fn body(mut o: Op, b: SchemaFn) -> Op {
+    o.body = Some(b);
+    o
+}
+
+use Answer::{Events, Json};
+use Effect::{External, Local, Read};
+use Method::{Get, Patch, Post};
+
+/// Every operation, grouped by resource.
+pub const OPS: &[Op] = &[
+    op(
+        "tasks.today",
+        Get,
+        "/v1/today",
+        "tasks:read",
+        Read,
+        Json(s::<TodayResponse>),
+        "The user's open tasks due today or overdue, with today's date and time zone",
+    ),
+    query(
+        op(
+            "tasks.list",
+            Get,
+            "/v1/tasks",
+            "tasks:read",
+            Read,
+            Json(s::<TaskList>),
+            "Find tasks in the cache (open ones unless include_done)",
+        ),
+        inline::<TaskListQuery>,
+    ),
+    op(
+        "tasks.get",
+        Get,
+        "/v1/tasks/{ref}",
+        "tasks:read",
+        Read,
+        Json(s::<TaskItem>),
+        "One task by its ref",
+    ),
+    body(
+        op(
+            "tasks.create",
+            Post,
+            "/v1/tasks",
+            "tasks:write:<account>",
+            External,
+            Json(s::<WriteResult>),
+            "Create a task the user asked for (through the outbox)",
+        ),
+        s::<CreateTaskRequest>,
+    ),
+    body(
+        op(
+            "tasks.update",
+            Patch,
+            "/v1/tasks/{ref}",
+            "tasks:write:<account>",
+            External,
+            Json(s::<WriteResult>),
+            "Change a task's title, status, priority or due date (through the outbox)",
+        ),
+        s::<UpdateTaskRequest>,
+    ),
+    op(
+        "projects.list",
+        Get,
+        "/v1/projects",
+        "tasks:read",
+        Read,
+        Json(s::<ProjectsResponse>),
+        "Projects, their task databases (with refs and writability) and people",
+    ),
+    query(
+        op(
+            "suggestions.list",
+            Get,
+            "/v1/suggestions",
+            "suggestions:review",
+            Read,
+            Json(s::<Vec<Suggestion>>),
+            "Suggestions by status, newest first",
+        ),
+        inline::<SuggestionListQuery>,
+    ),
+    op(
+        "suggestions.get",
+        Get,
+        "/v1/suggestions/{id}",
+        "suggestions:review",
+        Read,
+        Json(s::<Suggestion>),
+        "One suggestion",
+    ),
+    body(
+        op(
+            "suggestions.create",
+            Post,
+            "/v1/suggestions",
+            "suggestions:write",
+            Local,
+            Json(s::<Suggestion>),
+            "Propose a task the user did not ask for; it waits for review",
+        ),
+        s::<CreateSuggestionRequest>,
+    ),
+    body(
+        op(
+            "suggestions.accept",
+            Post,
+            "/v1/suggestions/{id}/accept",
+            "suggestions:review",
+            External,
+            Json(s::<AcceptResponse>),
+            "Accept a suggestion as the user submitted it: writes the task",
+        ),
+        s::<AcceptRequest>,
+    ),
+    op(
+        "suggestions.dismiss",
+        Post,
+        "/v1/suggestions/{id}/dismiss",
+        "suggestions:review",
+        Local,
+        Json(s::<Suggestion>),
+        "Dismiss a suggestion",
+    ),
+    body(
+        op(
+            "captures.create",
+            Post,
+            "/v1/captures",
+            "capture",
+            Local,
+            Json(s::<CaptureResponse>),
+            "Turn captured text into a suggestion, with guessed fields",
+        ),
+        s::<CaptureRequest>,
+    ),
+    op(
+        "form_options.get",
+        Get,
+        "/v1/form-options",
+        "capture",
+        Read,
+        Json(s::<FormOptions>),
+        "What the capture form can offer: writable targets, projects, people",
+    ),
+    body(
+        op(
+            "debug.llm_input",
+            Post,
+            "/v1/debug/llm-input",
+            "capture",
+            Read,
+            Json(s::<LlmInput>),
+            "The model input a capture would produce, without calling the model",
+        ),
+        s::<LlmInputRequest>,
+    ),
+    query(
+        op(
+            "knowledge.search",
+            Get,
+            "/v1/search",
+            "search",
+            Read,
+            Json(s::<SearchResponse>),
+            "Search the knowledge base (Notion project pages) for background",
+        ),
+        inline::<SearchQuery>,
+    ),
+    op(
+        "sync.status",
+        Get,
+        "/v1/sync-status",
+        "tasks:read",
+        Read,
+        Json(s::<Vec<SyncStatus>>),
+        "Sync state per task database (diagnostics)",
+    ),
+    op(
+        "events.stream",
+        Get,
+        "/v1/events",
+        "events",
+        Read,
+        Events(s::<HubEvent>),
+        "Live events as Server-Sent Events: ids of what changed, not content",
+    ),
+    op(
+        "openapi.get",
+        Get,
+        "/v1/openapi.json",
+        "any token",
+        Read,
+        Json(any),
+        "This document: every operation, its scope and its types",
+    ),
+];
+
+/// What a path parameter is.
+fn path_param(name: &str) -> Value {
+    match name {
+        "ref" => json!({
+            "name": "ref", "in": "path", "required": true,
+            "description": "A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged.",
+            "schema": { "type": "string" }
+        }),
+        "id" => json!({
+            "name": "id", "in": "path", "required": true,
+            "description": "A suggestion id.",
+            "schema": { "type": "string", "format": "uuid" }
+        }),
+        other => panic!("path parameter {{{other}}} is not described in ops::path_param"),
+    }
+}
+
+fn path_params(path: &str) -> Vec<Value> {
+    path.split('{')
+        .skip(1)
+        .filter_map(|s| s.split_once('}'))
+        .map(|(name, _)| path_param(name))
+        .collect()
+}
+
+/// A query struct's fields as OpenAPI query parameters.
+fn query_params(g: &mut SchemaGenerator, q: SchemaFn) -> Vec<Value> {
+    let schema = q(g).to_value();
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let Some(props) = schema["properties"].as_object() else {
+        return Vec::new();
+    };
+    props
+        .iter()
+        .map(|(name, prop)| {
+            let mut prop = prop.clone();
+            let obj = prop.as_object_mut();
+            let description = obj
+                .and_then(|p| {
+                    if p.get("default").is_some_and(Value::is_null) {
+                        p.remove("default");
+                    }
+                    p.remove("description")
+                })
+                .unwrap_or(Value::Null);
+            // `Option<T>` is `[T, "null"]`; a query parameter is just absent.
+            if let Some(types) = prop.get("type").and_then(Value::as_array) {
+                let types: Vec<Value> = types.iter().filter(|t| *t != "null").cloned().collect();
+                prop["type"] = match types.as_slice() {
+                    [one] => one.clone(),
+                    _ => Value::Array(types),
+                };
+            }
+            let mut p = json!({
+                "name": name,
+                "in": "query",
+                "required": required.contains(&name.as_str()),
+                "schema": prop,
+            });
+            if !description.is_null() {
+                p["description"] = description;
+            }
+            p
+        })
+        .collect()
+}
+
+fn operation(g: &mut SchemaGenerator, o: &Op) -> Value {
+    let mut parameters = path_params(o.path);
+    if let Some(q) = o.query {
+        parameters.extend(query_params(g, q));
+    }
+    let (content_type, schema, what) = match o.answer {
+        Json(f) => ("application/json", f(g), "OK"),
+        Events(f) => (
+            "text/event-stream",
+            f(g),
+            "A stream of Server-Sent Events: `event:` the type, `data:` this as JSON",
+        ),
+    };
+    let mut v = json!({
+        "operationId": o.id,
+        "summary": o.summary,
+        "description": format!("Scope: `{}`. Effect: {}.", o.scope, o.effect.name()),
+        "tags": [o.resource()],
+        "x-atrium-scope": o.scope,
+        "x-atrium-effect": o.effect.name(),
+        "responses": {
+            "200": {
+                "description": what,
+                "content": { content_type: { "schema": schema } }
+            },
+            "default": {
+                "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable",
+                "content": { "application/json": { "schema": s::<ApiError>(g) } }
+            }
+        }
+    });
+    if !parameters.is_empty() {
+        v["parameters"] = Value::Array(parameters);
+    }
+    if let Some(b) = o.body {
+        v["requestBody"] = json!({
+            "required": true,
+            "content": { "application/json": { "schema": b(g) } }
+        });
+    }
+    v
+}
+
+fn build() -> Value {
+    let mut g = SchemaSettings::draft2020_12()
+        .with(|s| {
+            s.definitions_path = "/components/schemas".into();
+            s.meta_schema = None;
+        })
+        .into_generator();
+    let mut paths = Map::new();
+    for o in OPS {
+        let item = paths
+            .entry(o.path)
+            .or_insert_with(|| Value::Object(Map::new()));
+        item[o.method.key()] = operation(&mut g, o);
+    }
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Atrium hub API",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Every operation of the Atrium hub. Each one needs `Authorization: Bearer <token>` and the scope named in its description; results only cover the accounts the token may read. Generated from the hub's operation catalog (apps/hub/src/ops.rs, ADR 0012)."
+        },
+        "security": [{ "bearer": [] }],
+        "paths": paths,
+        "components": {
+            "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer" } },
+            "schemas": g.take_definitions(true),
+        }
+    })
+}
+
+/// The OpenAPI 3.1 document for every operation in [`OPS`].
+pub fn document() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(build)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn ids_and_routes_are_unique_and_well_formed() {
+        let mut ids = HashSet::new();
+        let mut routes = HashSet::new();
+        for o in OPS {
+            assert!(ids.insert(o.id), "duplicate id {}", o.id);
+            assert!(
+                routes.insert((o.path, o.method)),
+                "duplicate route {}",
+                o.path
+            );
+            let (resource, verb) = o.id.split_once('.').expect("<resource>.<verb>");
+            assert!(!resource.is_empty() && !verb.is_empty(), "{}", o.id);
+            assert!(o.path.starts_with("/v1/"), "{}", o.path);
+            assert_eq!(
+                o.body.is_some(),
+                o.method != Get && !matches!(o.id, "suggestions.dismiss"),
+                "{}: writes take a body, reads do not",
+                o.id
+            );
+        }
+    }
+
+    #[test]
+    fn the_document_resolves_every_reference() {
+        let doc = document();
+        let schemas = doc["components"]["schemas"].as_object().unwrap();
+        let text = doc.to_string();
+        for part in text.split("\"$ref\":\"#/components/schemas/").skip(1) {
+            let name = part.split('"').next().unwrap();
+            assert!(schemas.contains_key(name), "missing schema {name}");
+        }
+        let list = &doc["paths"]["/v1/tasks"]["get"];
+        assert_eq!(list["operationId"], "tasks.list");
+        let names: Vec<&str> = list["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"due_on_or_before"), "{names:?}");
+        let search = doc["paths"]["/v1/search"]["get"]["parameters"]
+            .as_array()
+            .unwrap();
+        let q = search.iter().find(|p| p["name"] == "q").unwrap();
+        assert_eq!(q["required"], true);
+        assert_eq!(
+            doc["paths"]["/v1/tasks/{ref}"]["patch"]["parameters"][0]["in"],
+            "path"
+        );
+    }
+
+    /// The copy in the wiki (`docs/api/openapi.json`) is the published
+    /// contract. Regenerate it with
+    /// `ATRIUM_UPDATE_OPENAPI=1 cargo test -p atrium-hub openapi`.
+    #[test]
+    fn openapi_copy_in_the_docs_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api/openapi.json");
+        let fresh = format!("{}\n", serde_json::to_string_pretty(document()).unwrap());
+        if std::env::var_os("ATRIUM_UPDATE_OPENAPI").is_some() {
+            std::fs::write(path, &fresh).unwrap();
+            return;
+        }
+        let saved = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            saved == fresh,
+            "docs/api/openapi.json is out of date: run \
+             `ATRIUM_UPDATE_OPENAPI=1 cargo test -p atrium-hub openapi` and commit it"
+        );
+    }
+}

@@ -9,6 +9,11 @@
 //! the token that sent it. Stateless mode builds a fresh server per request
 //! and keeps no sessions, so nothing is shared between tokens.
 //!
+//! Each tool wraps one operation of the catalog ([`crate::ops`], ADR 0012),
+//! listed in [`TOOL_OPS`]; the tool takes the same arguments with
+//! descriptions written for a model. Agents with a shell can reach every
+//! operation, not only these, through the `atrium` CLI.
+//!
 //! Tools run the synchronous service functions (which read SQLite) through
 //! [`db::blocking`], off the async runtime.
 //!
@@ -30,7 +35,7 @@ use axum::http::request::Parts;
 use chrono::NaiveDate;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
     ToolAnnotations,
 };
 use rmcp::service::RequestContext;
@@ -90,31 +95,6 @@ pub struct Server {
 
 // ---- Tool arguments: what the model sees as each tool's input schema ----
 
-// Schema only; the argument is parsed as `TaskStatus`.
-/// Task status.
-#[derive(JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[allow(dead_code, reason = "only its schema is used")]
-enum Status {
-    Todo,
-    InProgress,
-    Blocked,
-    Done,
-    Cancelled,
-}
-
-// Schema only; the argument is parsed as `Priority`.
-/// Task priority.
-#[derive(JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[allow(dead_code, reason = "only its schema is used")]
-enum Prio {
-    Urgent,
-    High,
-    Medium,
-    Low,
-}
-
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
@@ -158,9 +138,7 @@ struct CreateTaskArgs {
     database: Option<String>,
     /// A project id from list_projects: the task goes to its default database.
     project: Option<ProjectId>,
-    #[schemars(with = "Option<Status>")]
     status: Option<TaskStatus>,
-    #[schemars(with = "Option<Prio>")]
     priority: Option<Priority>,
     /// A real deadline (YYYY-MM-DD). Leave out when there is none.
     due: Option<NaiveDate>,
@@ -182,9 +160,7 @@ struct UpdateTaskArgs {
     #[serde(rename = "ref")]
     task_ref: String,
     title: Option<String>,
-    #[schemars(with = "Option<Status>")]
     status: Option<TaskStatus>,
-    #[schemars(with = "Option<Prio>")]
     priority: Option<Priority>,
     /// New due date (YYYY-MM-DD).
     due: Option<NaiveDate>,
@@ -204,7 +180,6 @@ struct CreateSuggestionArgs {
     database: Option<String>,
     /// A project id from list_projects, if you know it.
     project: Option<ProjectId>,
-    #[schemars(with = "Option<Prio>")]
     priority: Option<Priority>,
     /// A real deadline (YYYY-MM-DD), if there is one.
     due: Option<NaiveDate>,
@@ -229,8 +204,28 @@ struct SearchArgs {
     limit: Option<usize>,
 }
 
+/// The catalog operation behind each tool.
+pub const TOOL_OPS: &[(&str, &str)] = &[
+    ("today", "tasks.today"),
+    ("list_tasks", "tasks.list"),
+    ("get_task", "tasks.get"),
+    ("list_projects", "projects.list"),
+    ("create_task", "tasks.create"),
+    ("update_task", "tasks.update"),
+    ("create_suggestion", "suggestions.create"),
+    ("search_context", "knowledge.search"),
+];
+
+/// A tool, with the id of its operation in `_meta` (`atrium/operation`),
+/// so a client can match it to `atrium call <id>` and the OpenAPI document.
 fn tool<T: JsonSchema + 'static>(name: &'static str, description: &'static str) -> Tool {
-    Tool::new(name, description, Arc::new(Default::default())).with_input_schema::<T>()
+    let mut meta = serde_json::Map::new();
+    if let Some((_, op)) = TOOL_OPS.iter().find(|(n, _)| *n == name) {
+        meta.insert("atrium/operation".into(), (*op).into());
+    }
+    Tool::new(name, description, Arc::new(Default::default()))
+        .with_input_schema::<T>()
+        .with_meta(MetaObject(meta))
 }
 
 fn read_only() -> ToolAnnotations {
@@ -486,5 +481,31 @@ impl ServerHandler for Server {
             Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         Ok(result.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::{Effect, OPS};
+
+    #[test]
+    fn every_tool_wraps_a_catalog_operation_with_the_same_effect() {
+        let tools = tools();
+        assert_eq!(tools.len(), TOOL_OPS.len());
+        for t in &tools {
+            let id = t
+                .meta
+                .as_ref()
+                .and_then(|m| m.0.get("atrium/operation"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| panic!("{} is not in TOOL_OPS", t.name));
+            let op = OPS
+                .iter()
+                .find(|o| o.id == id)
+                .unwrap_or_else(|| panic!("{id} is not in the catalog"));
+            let read_only = t.annotations.as_ref().and_then(|a| a.read_only_hint);
+            assert_eq!(read_only, Some(op.effect == Effect::Read), "{}", t.name);
+        }
     }
 }
