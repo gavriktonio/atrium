@@ -3,7 +3,7 @@
 Atrium is a personal life-management hub. It brings tasks, meetings, notes,
 email and project context from many systems into one place, with local AI
 helping out and several control surfaces: a menu bar capture app, MCP for
-agents, a REST API and later a dashboard. The hub runs on the VPS
+agents, a REST API and the Atrium app (dashboard) on the desktop and Android. The hub runs on the VPS
 `hermes-live` and is written in Rust ([ADR 0006](adr/0006-language-and-stack.md)).
 
 There is also a one-page [plan overview](plan.html) for a quick visual tour.
@@ -32,7 +32,7 @@ There is also a one-page [plan overview](plan.html) for a quick visual tour.
 ```mermaid
 flowchart LR
   subgraph mac["Mac / PC"]
-    edge["Edge app<br/>capture"]
+    edge["Atrium app<br/>dashboard, capture"]
     agents["Claude Code, Codex, T3<br/>atrium CLI"]
     ollama["Ollama<br/>Qwen + embeddings"]
   end
@@ -58,7 +58,7 @@ flowchart LR
 | Hub service, store, API, MCP | [Hub](components/hub.md) | `apps/hub`, `crates/store` | M0, M4 |
 | Notion | [Notion connector](components/notion.md) | `connectors/notion` | M1 |
 | AI router, knowledge base | [AI and knowledge base](components/ai-kb.md) | `crates/ai`, `crates/kb` | M2 |
-| Capture | [Edge app](components/edge.md) | `apps/edge` | M3 |
+| Dashboard, capture | [Atrium app](components/edge.md) | `apps/edge` | M3, M6 |
 | API client, `atrium` CLI | [Client and CLI](components/cli.md) | `crates/client`, `apps/cli` | M4 |
 | Shared contracts | [Glossary](glossary.md), [Architecture](architecture.md#core-concepts) | `crates/core` | all |
 | Running it | [Deploy runbook](deploy.md), [Connecting clients](clients.md) | `deploy/`, `integrations/` | M0, M4 |

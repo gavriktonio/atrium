@@ -1,0 +1,16 @@
+{
+  // Type-checks the dashboard's JavaScript (JSDoc + @ts-check); nothing is
+  // emitted. CI runs `tsc -p apps/edge/ui` (see .github/workflows/ci.yml).
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "target": "es2022",
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "skipLibCheck": false
+  },
+  "include": ["app/**/*.js", "types/*.d.ts", "vendor/*.d.ts"]
+}

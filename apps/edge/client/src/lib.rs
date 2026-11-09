@@ -1,15 +1,25 @@
 //! Everything the edge app does that is not UI or OS-specific, so it works
-//! the same on macOS and Windows and is tested on any OS:
+//! the same on macOS, Windows and Android and is tested on any OS:
 //!
 //! - [`HubClient`]: the hub's `/v1` API (from `atrium-client`, shared
 //!   with the `atrium` CLI).
 //! - [`Queue`]: captures waiting for the hub, one JSON file each.
 //! - [`flush`]: sends queued captures once the hub is reachable again.
 //! - [`Settings`]: `edge.yaml`, and the cached form options.
+//! - [`Dashboard`]: the dashboard's cached [`views`], its [`writes`] and
+//!   the hub's live events.
 
+mod dashboard;
 mod queue;
 mod settings;
+pub mod store;
+pub mod views;
+pub mod writes;
 
 pub use atrium_client::{ClientError, HubClient};
+pub use dashboard::{Connection, Dashboard, Settled, SharedClient, Sink};
 pub use queue::{Flushed, Queue, QueuedCapture, RefusedDraft, flush};
-pub use settings::{Settings, TEMPLATE, load_options, save_options};
+pub use settings::{Settings, TEMPLATE, load_options, save_hub_url, save_options};
+pub use store::{Store, View};
+pub use views::ViewKey;
+pub use writes::WriteQueue;

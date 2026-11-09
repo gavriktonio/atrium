@@ -738,6 +738,42 @@ async fn writes_without_any_write_scope_are_refused_before_validation() {
 }
 
 #[tokio::test]
+async fn update_task_replaces_the_assignees() {
+    let s = setup().await;
+    let t = s.token("atrium-app", &["tasks:write:personal"]);
+    let uri = format!("/v1/tasks/{}", s.old_ref());
+    let (status, body) = s
+        .call("PATCH", &uri, &t, Some(json!({ "assignees": ["nobody"] })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "unknown person \"nobody\"");
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/pages/{OLD_PAGE}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_page(OLD_PAGE)))
+        .mount(&s.server)
+        .await;
+    let (status, body) = s
+        .call("PATCH", &uri, &t, Some(json!({ "assignees": ["anton"] })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "sent", "{body}");
+    let reqs = s.server.received_requests().await.unwrap();
+    let patch = reqs
+        .iter()
+        .rfind(|r| r.method.as_str() == "PATCH" && r.url.path() == format!("/v1/pages/{OLD_PAGE}"))
+        .expect("a page update");
+    let sent: Value = serde_json::from_slice(&patch.body).unwrap();
+    let people = sent["properties"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find_map(|v| v.get("people"))
+        .expect("an assignee property");
+    assert_eq!(people.as_array().unwrap().len(), 1, "{sent}");
+}
+
+#[tokio::test]
 async fn update_task_can_clear_the_due_date() {
     let s = setup().await;
     let t = s.token("hermes", &["tasks:write:personal"]);

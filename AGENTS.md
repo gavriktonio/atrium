@@ -17,8 +17,8 @@ crates/client      typed client for the hub's /v1 API (edge app, CLI)
 connectors/notion  Notion connector (track M1)
 apps/hub           the VPS service: API, MCP, sync, deploy (track M0); ops.rs is the API contract (ADR 0012)
 apps/cli           the `atrium` CLI: the API from a shell, for agents and scripts
-apps/edge          menu bar app (track M3, ADR 0009): capture/ (OS backends), client/, app/ (Tauri 2), ui/
-apps/web           dashboard PWA, TypeScript (M6)
+apps/edge          the Atrium app (M3, M6; ADR 0009, 0013): dashboard on desktop and Android, menu bar capture;
+                   capture/ (OS backends), client/ (store, queues, sync), app/ (Tauri 2), ui/, dev/fake_hub.py
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
 integrations/      agent skills and client snippets for the MCP server (M4)

@@ -19,6 +19,23 @@ jobs:
       - run: cargo clippy --workspace --all-targets --exclude atrium-edge -- -D warnings
       - run: cargo test --workspace --exclude atrium-edge
 
+  # The app's UI (apps/edge/ui): type-check the dashboard and make sure its
+  # API types match docs/api/openapi.json.
+  ui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx --yes -p typescript@5.9.3 tsc -p apps/edge/ui
+      - name: api.d.ts is current
+        run: |
+          npx --yes openapi-typescript@7.10.1 docs/api/openapi.json -o "$RUNNER_TEMP/api.d.ts"
+          diff -u apps/edge/ui/types/api.d.ts "$RUNNER_TEMP/api.d.ts" \
+            || { echo "::error::regenerate apps/edge/ui/types/api.d.ts (see apps/edge/README.md)"; exit 1; }
+      - run: python3 -m py_compile apps/edge/dev/fake_hub.py
+
   deploy-scripts:
     runs-on: ubuntu-24.04
     steps:

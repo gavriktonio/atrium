@@ -384,6 +384,8 @@ pub struct UpdateTaskRequest {
     pub due: Option<NaiveDate>,
     /// Removes the due date (`due` must then be absent).
     pub clear_due: bool,
+    /// Replaces the assignees (person ids); an empty list removes them all.
+    pub assignees: Option<Vec<PersonId>>,
     pub idempotency_key: Option<String>,
 }
 

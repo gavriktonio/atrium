@@ -167,6 +167,9 @@ struct UpdateTaskArgs {
     /// Remove the due date.
     #[serde(default)]
     clear_due: bool,
+    /// Replace the assignees with these person ids (from list_projects);
+    /// an empty list removes them all.
+    assignees: Option<Vec<String>>,
     /// Reuse the same key when retrying.
     idempotency_key: Option<String>,
 }
@@ -285,8 +288,8 @@ fn tools() -> Vec<Tool> {
         .with_annotations(writes()),
         tool::<UpdateTaskArgs>(
             "update_task",
-            "Change a task the user asked you to change: title, status, priority or due date \
-             (YYYY-MM-DD), or clear_due to remove the due date. `ref` comes from today, \
+            "Change a task the user asked you to change: title, status, priority, due date \
+             (YYYY-MM-DD) or assignees, or clear_due to remove the due date. `ref` comes from today, \
              list_tasks or get_task. Returns `sent`, `queued` or `failed` like create_task. \
              Tasks in read-only accounts cannot be changed.",
         )
@@ -409,6 +412,7 @@ impl Server {
                     priority: a.priority,
                     due: a.due,
                     clear_due: a.clear_due,
+                    assignees: a.assignees,
                     idempotency_key: a.idempotency_key,
                 };
                 json_result(service::update_task(api, p, &a.task_ref, r).await)

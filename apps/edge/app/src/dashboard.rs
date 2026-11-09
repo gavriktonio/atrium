@@ -1,0 +1,251 @@
+//! The dashboard window and its commands (ADR 0013). The logic is in
+//! [`atrium_edge_client::Dashboard`]; this module turns it into Tauri
+//! commands for the UI (`ui/app.html`) and forwards its changes as events:
+//!
+//! - `views:changed`: names of views with new data (`["today"]`).
+//! - `write:settled`: a write is done, or failed for good.
+//! - `connection:changed`: reachability, last sync, queued writes.
+//!
+//! `dash_view` answers from the cache at once and fetches in the background;
+//! a changed view arrives as `views:changed`, and `dash_peek` reads it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use atrium_core::api::{FormOptions, UpdateTaskRequest};
+use atrium_core::model::TaskDraft;
+use atrium_edge_client::{
+    Connection, Dashboard, HubClient, Settled, SharedClient, Sink, View, ViewKey,
+};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
+use uuid::Uuid;
+
+pub const WINDOW: &str = "dashboard";
+
+/// How long pairing waits for the hub.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What the dashboard commands share.
+pub struct State {
+    pub dash: Arc<Dashboard>,
+    pub hub: Arc<SharedClient>,
+    pub settings: PathBuf,
+    pub data_dir: PathBuf,
+    pub options: PathBuf,
+}
+
+fn state(app: &AppHandle) -> tauri::State<'_, State> {
+    app.state::<State>()
+}
+
+/// Forwards the dashboard's changes to the UI.
+pub struct EventSink(pub AppHandle);
+
+impl Sink for EventSink {
+    fn views_changed(&self, keys: &[ViewKey]) {
+        let names: Vec<String> = keys.iter().map(ViewKey::name).collect();
+        let _ = self.0.emit("views:changed", names);
+    }
+
+    fn write_settled(&self, settled: &Settled) {
+        let _ = self.0.emit("write:settled", settled);
+    }
+
+    fn connection_changed(&self, connection: &Connection) {
+        let _ = self.0.emit("connection:changed", connection);
+    }
+}
+
+/// Opens the dashboard window, or brings it to the front.
+pub fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        let _ = w.show();
+        let _ = w.set_focus();
+        #[cfg(desktop)]
+        crate::desktop::dock(app, true);
+        return;
+    }
+    let builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("app.html".into()));
+    #[cfg(desktop)]
+    let builder = builder
+        .title("Atrium")
+        .inner_size(1120.0, 740.0)
+        .min_inner_size(380.0, 520.0)
+        .center()
+        .focused(true);
+    match builder.build() {
+        #[cfg(desktop)]
+        Ok(w) => {
+            crate::desktop::dock(app, true);
+            let handle = w.clone();
+            // Closing hides the window: the app stays in the menu bar and
+            // reopens the dashboard instantly.
+            w.on_window_event(move |e| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                    api.prevent_close();
+                    let _ = handle.hide();
+                    crate::desktop::dock(handle.app_handle(), false);
+                }
+            });
+        }
+        #[cfg(mobile)]
+        Ok(_) => {}
+        Err(e) => tracing::error!(error = %e, "cannot open the dashboard window"),
+    }
+}
+
+fn key(name: &str) -> Result<ViewKey, String> {
+    ViewKey::parse(name).ok_or_else(|| format!("unknown view {name:?}"))
+}
+
+/// A view from the cache; a fresh copy follows as `views:changed`.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_view(app: AppHandle, view: String) -> Result<View, String> {
+    let key = key(&view)?;
+    let dash = state(&app).dash.clone();
+    let cached = dash.view(&key);
+    tauri::async_runtime::spawn(async move {
+        let _ = dash.refresh(&key).await;
+    });
+    Ok(cached)
+}
+
+/// A view from the cache only, after `views:changed`.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_peek(app: AppHandle, view: String) -> Result<View, String> {
+    Ok(state(&app).dash.view(&key(&view)?))
+}
+
+/// Fetches a view now (pull to refresh) and answers with it.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_refresh(app: AppHandle, view: String) -> Result<View, String> {
+    let key = key(&view)?;
+    let dash = state(&app).dash.clone();
+    dash.refresh(&key).await?;
+    Ok(dash.view(&key))
+}
+
+fn send(app: &AppHandle, id: Uuid) -> Uuid {
+    let dash = state(app).dash.clone();
+    tauri::async_runtime::spawn(async move { dash.send(id).await });
+    id
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_update_task(app: AppHandle, task_ref: String, change: UpdateTaskRequest) -> Uuid {
+    let id = state(&app).dash.update_task(task_ref, change);
+    send(&app, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_accept(app: AppHandle, suggestion: Uuid, draft: TaskDraft) -> Uuid {
+    let id = state(&app).dash.accept(suggestion, draft);
+    send(&app, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_dismiss(app: AppHandle, suggestion: Uuid) -> Uuid {
+    let id = state(&app).dash.dismiss(suggestion);
+    send(&app, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_quick_add(app: AppHandle, text: String) -> Result<Uuid, String> {
+    if text.trim().is_empty() {
+        return Err("type what the task is about".into());
+    }
+    let id = state(&app).dash.quick_add(&text, "Atrium");
+    Ok(send(&app, id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_connection(app: AppHandle) -> Connection {
+    state(&app).dash.connection()
+}
+
+/// Projects, databases and people for editing a suggestion: the cached
+/// copy (shared with the capture form), refreshed from the hub when it can.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_form_options(app: AppHandle) -> Option<FormOptions> {
+    let (hub, path) = {
+        let s = state(&app);
+        (s.hub.clone(), s.options.clone())
+    };
+    if let Some(client) = hub.get()
+        && let Ok(o) = client.form_options().await
+    {
+        if let Err(e) = atrium_edge_client::save_options(&path, &o) {
+            tracing::warn!(error = %e, "cannot cache the form options");
+        }
+        return Some(o);
+    }
+    atrium_edge_client::load_options(&path)
+}
+
+/// What the UI needs to know about the app it runs in.
+#[derive(Serialize)]
+pub struct AppInfo {
+    /// `macos`, `windows`, `android`, …
+    pub os: &'static str,
+    pub version: &'static str,
+    /// The capture hotkey, on the desktop.
+    pub hotkey: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_info(app: AppHandle) -> AppInfo {
+    let hotkey = atrium_edge_client::Settings::load_or_create(&state(&app).settings)
+        .ok()
+        .filter(|_| cfg!(desktop))
+        .map(|s| s.hotkey);
+    AppInfo {
+        os: std::env::consts::OS,
+        version: env!("CARGO_PKG_VERSION"),
+        hotkey,
+    }
+}
+
+/// Connects to a hub from a pairing link (`atrium://pair?hub=…&token=…`).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_pair(app: AppHandle, link: String) -> Result<Connection, String> {
+    match crate::link::parse(link.trim())? {
+        crate::link::Link::Pair { hub, token } => pair(&app, hub, token).await,
+        _ => Err("that is not a pairing link (atrium://pair?hub=…&token=…)".into()),
+    }
+}
+
+/// Checks the hub and the token, then stores both and reconnects.
+pub async fn pair(app: &AppHandle, hub: String, token: String) -> Result<Connection, String> {
+    let client = HubClient::with_agent(&hub, &token, PAIR_TIMEOUT, crate::AGENT);
+    client.today().await.map_err(|e| {
+        if e.is_unreachable() {
+            format!("{e}. Is Tailscale on, and is the address right?")
+        } else {
+            format!("{e}. Create a new token with `atrium-hub token create … --qr`.")
+        }
+    })?;
+    let s = state(app);
+    crate::token::save(&s.data_dir, &token)?;
+    atrium_edge_client::save_hub_url(&s.settings, &hub)?;
+    s.hub.set(
+        hub.clone(),
+        HubClient::with_agent(&hub, &token, crate::HUB_TIMEOUT, crate::AGENT),
+    );
+    s.dash.reconnect();
+    tracing::info!(hub, "paired");
+    Ok(s.dash.connection())
+}
+
+/// Opens a link (a task's Notion page) in the browser or the Notion app.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_open_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err(format!("not opening {url:?}: only https links"));
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}

@@ -612,13 +612,20 @@ pub async fn update_task(
             return bad(format!("the title is over {MAX_TITLE} characters"));
         }
     }
+    if let Some(people) = &req.assignees {
+        let reg = api.registry();
+        if let Some(p) = people.iter().find(|p| reg.person(p).is_none()) {
+            return bad(format!("unknown person {p:?}"));
+        }
+    }
     if title.is_none()
         && req.status.is_none()
         && req.priority.is_none()
         && req.due.is_none()
         && !req.clear_due
+        && req.assignees.is_none()
     {
-        return bad("nothing to change: give title, status, priority, due or clear_due");
+        return bad("nothing to change: give title, status, priority, due, clear_due or assignees");
     }
     let (tasks, cached) = (api.tasks.clone(), source.clone());
     if db::blocking(move || tasks.get(&cached)).await?.is_none() {
@@ -632,6 +639,7 @@ pub async fn update_task(
         priority: req.priority,
         due: req.due,
         clear_due: req.clear_due,
+        assignees: req.assignees,
     };
     write(api, p, &account, "task.update", &w, &key).await
 }

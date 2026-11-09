@@ -934,7 +934,7 @@ impl TaskSink for NotionConnector {
         self.ensure_writable(&task.container.account)?;
         let mapper = self.mapper(&task.container).await?;
         let client = self.client(&task.container.account)?;
-        let props = mapper.patch_properties(patch)?;
+        let props = mapper.patch_properties(patch, &self.directory())?;
         let page = if props.is_empty() {
             client.retrieve_page(&task.external_id).await?
         } else {

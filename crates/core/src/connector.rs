@@ -57,6 +57,8 @@ pub struct TaskPatch {
     pub status: Option<crate::model::TaskStatus>,
     pub priority: Option<crate::model::Priority>,
     pub due: Option<Option<NaiveDate>>,
+    /// Replaces the assignees (an empty list removes them all).
+    pub assignees: Option<Vec<crate::model::PersonId>>,
 }
 
 #[async_trait]

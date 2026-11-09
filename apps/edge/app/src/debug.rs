@@ -21,8 +21,7 @@ const TABLE_HEAD: &str = "| App | Bundle id | Method | Selection | Before | Afte
 
 async fn llm_input(edge: &Edge, capture: &CapturePayload) -> Result<LlmInput, String> {
     let client = edge
-        .client
-        .as_ref()
+        .client()
         .ok_or("no hub_url in edge.yaml, or no hub token")?;
     client.llm_input(capture).await.map_err(|e| e.to_string())
 }

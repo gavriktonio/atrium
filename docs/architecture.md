@@ -24,18 +24,17 @@ flowchart LR
       outbox["outbox + audit log"]
       rest["REST + SSE /v1"]
       mcp["MCP /mcp"]
-      web["web dashboard (PWA)"]:::planned
     end
     hermes["Hermes (client)"]
   end
   subgraph mac["Mac (antons-macbook-pro)"]
-    edge["edge app<br/>capture hotkey, notifications,<br/>OpenWhispr watcher (planned)"]
+    edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr watcher (planned)"]
     ollama["Ollama<br/>qwen3.8:27b, qwen3-embedding"]
     ow[("OpenWhispr DB<br/>read-only")]
     agents["Claude Code, Codex, T3"]
   end
   pc["Windows PC<br/>Ollama, agents"]
-  phone["phone / any browser"]
+  phone["Android phone<br/>Atrium app (dashboard)"]
   cloud["ChatGPT via Codex,<br/>or OpenAI API"]
 
   np & nw <--> conn
@@ -48,7 +47,7 @@ flowchart LR
   agents -- "/mcp" --> mcp
   pc -- "/mcp" --> mcp
   hermes -- "/mcp" --> mcp
-  phone -.-> web
+  phone -- "/v1 (Tailscale)" --> rest
   ai --> ollama
   ai -. "fallback" .-> cloud
   kb -- "embeddings" --> ollama
@@ -58,7 +57,7 @@ flowchart LR
 Dashed: planned, not built yet. Each part has its own page: the
 [hub](components/hub.md), the [Notion connector](components/notion.md),
 [AI and the knowledge base](components/ai-kb.md) and the
-[edge app](components/edge.md).
+[Atrium app](components/edge.md).
 
 The hub owns credentials, sync state and the API. The Mac contributes local
 compute (Qwen), local data (OpenWhispr) and desktop surfaces. When the Mac is
@@ -192,8 +191,10 @@ the front end. The hub's operation catalog is the contract
   instead of one tool call per step.
 - **MCP server** with scoped tokens, for agents without a shell (and quick
   single calls); each tool wraps one catalog operation.
-- **Web dashboard (PWA)**: Today, Inbox/Triage, Meeting review, Projects,
-  Settings/Mappings. Reachable on any tailnet device, including the Pixel.
+- **Dashboard (the Atrium app)**: Today, Inbox/Triage, Projects, and later
+  Meeting review, in the same Tauri app as capture: a window on the desktop,
+  the whole app on Android ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
+  It reads cached views and writes through Rust, never the hub directly.
 - **Capture (edge app)**: global hotkey → selected text + surrounding context →
   suggestion form (guessed project/assignee/priority/due as dropdowns) →
   Submit. macOS first, Windows later behind the same `Platform` trait
@@ -212,7 +213,8 @@ the front end. The hub's operation catalog is the contract
 
 ## Stack
 Rust (ADR 0006): tokio, axum, rusqlite (+ FTS5, sqlite-vec), reqwest, serde,
-rmcp for MCP, and Tauri 2 for the Mac edge app. The web dashboard is
-TypeScript, with types generated from the Rust API. The hub is a single
+rmcp for MCP, and Tauri 2 for the Atrium app (desktop and Android). The
+app's UI is JavaScript checked by TypeScript (`@ts-check`, Preact + htm),
+with types generated from the Rust API. The hub is a single
 binary under systemd as the `atrium` user. See `AGENTS.md` for the
 workspace layout.

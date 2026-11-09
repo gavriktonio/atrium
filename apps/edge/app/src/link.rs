@@ -5,6 +5,9 @@
 //! - `atrium://capture?text=…[&before=…&after=…&title=…&url=…&app=…]`:
 //!   capture the given text.
 //! - `atrium://review`: open the next pending suggestion.
+//! - `atrium://open`: open the dashboard.
+//! - `atrium://pair?hub=…&token=…`: connect this device to a hub, from the
+//!   QR code `atrium-hub token create --qr` prints.
 
 use atrium_capture::{Frontmost, Selection};
 use url::Url;
@@ -16,6 +19,11 @@ pub enum Link {
     /// Text handed over in the link.
     CaptureText(Frontmost, Selection),
     Review,
+    Open,
+    Pair {
+        hub: String,
+        token: String,
+    },
 }
 
 pub fn parse(link: &str) -> Result<Link, String> {
@@ -52,6 +60,19 @@ pub fn parse(link: &str) -> Result<Link, String> {
             )),
         },
         "review" => Ok(Link::Review),
+        "open" => Ok(Link::Open),
+        "pair" => {
+            let hub = get("hub").ok_or("the pairing link has no hub")?;
+            let token = get("token").ok_or("the pairing link has no token")?;
+            let parsed = Url::parse(&hub).map_err(|e| format!("hub {hub:?}: {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(format!("hub {hub:?} is not an http(s) address"));
+            }
+            Ok(Link::Pair {
+                hub: hub.trim_end_matches('/').to_owned(),
+                token,
+            })
+        }
         other => Err(format!("unknown atrium:// action {other:?}")),
     }
 }
@@ -75,6 +96,20 @@ mod tests {
         assert_eq!(sel.before, None);
         assert_eq!(front.url.as_deref(), Some("https://x.test/1"));
         assert_eq!(front.app_name.as_deref(), Some("Raycast"));
+    }
+
+    #[test]
+    fn parses_pairing_links() {
+        assert_eq!(
+            parse("atrium://pair?hub=http%3A%2F%2Fhermes-live%3A7410%2F&token=abc").unwrap(),
+            Link::Pair {
+                hub: "http://hermes-live:7410".into(),
+                token: "abc".into()
+            }
+        );
+        assert_eq!(parse("atrium://open").unwrap(), Link::Open);
+        assert!(parse("atrium://pair?hub=http%3A%2F%2Fh").is_err());
+        assert!(parse("atrium://pair?hub=file%3A%2F%2F%2Fetc&token=t").is_err());
     }
 
     #[test]

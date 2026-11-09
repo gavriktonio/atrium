@@ -14,7 +14,7 @@ use atrium_core::api::{FormOptions, WriteStatus};
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Action, Origin, Suggestion};
-use atrium_edge_client::{HubClient, Queue, QueuedCapture, Settings};
+use atrium_edge_client::{HubClient, Queue, QueuedCapture, Settings, SharedClient};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt;
@@ -79,7 +79,8 @@ pub struct Paths {
 pub struct Edge {
     pub settings: Settings,
     pub paths: Paths,
-    pub client: Option<HubClient>,
+    /// Shared with the dashboard; pairing replaces the client.
+    pub hub: Arc<SharedClient>,
     pub queue: Queue,
     pub platform: Arc<dyn Platform>,
     pub limits: Limits,
@@ -90,7 +91,7 @@ impl Edge {
     pub fn new(
         settings: Settings,
         paths: Paths,
-        client: Option<HubClient>,
+        hub: Arc<SharedClient>,
         platform: Arc<dyn Platform>,
     ) -> std::io::Result<Self> {
         let queue = Queue::open(&paths.queue)?;
@@ -102,12 +103,16 @@ impl Edge {
         Ok(Self {
             settings,
             paths,
-            client,
+            hub,
             queue,
             platform,
             limits,
             form: Mutex::new(None),
         })
+    }
+
+    pub fn client(&self) -> Option<HubClient> {
+        self.hub.get()
     }
 
     fn cached_options(&self) -> Option<FormOptions> {
@@ -212,7 +217,7 @@ pub async fn capture_selection(app: AppHandle, edge: Arc<Edge>) {
 /// Shows the form for a capture at once, then asks the hub for guesses.
 pub async fn open_capture(app: AppHandle, edge: Arc<Edge>, capture: CapturePayload) {
     let id = Uuid::new_v4();
-    let offline = edge.client.is_none();
+    let offline = edge.client().is_none();
     edge.set_form(
         &app,
         Some(Form {
@@ -232,7 +237,7 @@ pub async fn open_capture(app: AppHandle, edge: Arc<Edge>, capture: CapturePaylo
         }),
     );
     show_form(&app);
-    let Some(client) = edge.client.clone() else {
+    let Some(client) = edge.client() else {
         return;
     };
 
@@ -267,7 +272,7 @@ pub async fn open_capture(app: AppHandle, edge: Arc<Edge>, capture: CapturePaylo
 
 /// Opens the newest pending suggestion from the hub.
 pub async fn review_pending(app: AppHandle, edge: Arc<Edge>) {
-    let Some(client) = edge.client.clone() else {
+    let Some(client) = edge.client() else {
         notify(&app, "Set hub_url and the hub token to review suggestions.");
         return;
     };
@@ -318,7 +323,7 @@ pub async fn review_pending(app: AppHandle, edge: Arc<Edge>) {
 
 /// Sends queued captures; tells the user what happened.
 pub async fn flush_queue(app: &AppHandle, edge: &Edge, quiet: bool) {
-    let Some(client) = &edge.client else {
+    let Some(client) = edge.client() else {
         return;
     };
     if edge.queue.is_empty() {
@@ -327,7 +332,7 @@ pub async fn flush_queue(app: &AppHandle, edge: &Edge, quiet: bool) {
         }
         return;
     }
-    let out = atrium_edge_client::flush(client, &edge.queue).await;
+    let out = atrium_edge_client::flush(&client, &edge.queue).await;
     let mut parts = Vec::new();
     if !out.sent.is_empty() {
         parts.push(format!("{} queued task(s) sent", out.sent.len()));
@@ -389,7 +394,7 @@ pub async fn submit(app: AppHandle, draft: TaskDraft) -> Result<Submitted, Strin
             error: Some(why),
         })
     };
-    let out = match (&edge.client, &form.suggestion) {
+    let out = match (&edge.client(), &form.suggestion) {
         (Some(client), Some(s)) => match accept_on_hub(client, s, &draft, form.review).await? {
             Some(out) => out,
             None => save_offline("the hub is unreachable".into())?,
@@ -475,7 +480,7 @@ pub async fn save_for_later(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn dismiss(app: AppHandle) -> Result<(), String> {
     let edge = edge(&app);
-    if let (Some(client), Some(form)) = (&edge.client, edge.form())
+    if let (Some(client), Some(form)) = (edge.client(), edge.form())
         && let Some(s) = &form.suggestion
     {
         match client.dismiss(s.id).await {

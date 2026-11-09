@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use atrium_core::config::{Config, NotionAccount};
 use atrium_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
-use atrium_core::model::{Priority, SourceRef, Task, TaskDraft, TaskStatus};
+use atrium_core::model::{PersonId, Priority, SourceRef, Task, TaskDraft, TaskStatus};
 use atrium_notion::idempotency::{IdempotencyStore, KeyState};
 use atrium_notion::schema::Schema;
 use atrium_notion::{NotionConnector, NotionOptions};
@@ -206,6 +206,9 @@ pub enum Write {
         /// Removes the due date (`due` is then None).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clear_due: bool,
+        /// Replaces the assignees. Absent in entries queued before it existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignees: Option<Vec<PersonId>>,
     },
 }
 
@@ -466,6 +469,7 @@ impl Hub {
                     priority: priority.as_deref().map(parse).transpose()?,
                     due,
                     clear_due: false,
+                    assignees: None,
                 };
                 self.queue_and_send(&account, "task.update", write, key)
                     .await
@@ -745,6 +749,7 @@ impl Hub {
                     priority,
                     due,
                     clear_due,
+                    assignees,
                 } => {
                     let patch = TaskPatch {
                         title: title.clone(),
@@ -755,6 +760,7 @@ impl Hub {
                         } else {
                             due.map(Some)
                         },
+                        assignees: assignees.clone(),
                     };
                     self.connector.update_task(task, &patch).await
                 }

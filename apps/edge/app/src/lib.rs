@@ -1,0 +1,259 @@
+//! The Atrium app (ADR 0005, 0009, 0013). On the desktop: a menu bar app
+//! with a capture hotkey, the suggestion form, an offline queue and the
+//! dashboard window. On Android: the dashboard.
+//!
+//! OS-specific capture lives in `atrium-capture`; the hub client, queues,
+//! settings and the dashboard's logic in `atrium-edge-client`. This crate
+//! is the Tauri shell: windows, commands, events, `atrium://` links, and on
+//! the desktop the tray and hotkey.
+
+mod dashboard;
+#[cfg(desktop)]
+mod debug;
+#[cfg(desktop)]
+mod desktop;
+#[cfg(desktop)]
+mod flow;
+mod link;
+#[cfg(desktop)]
+mod probe;
+mod token;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use atrium_edge_client::{Dashboard, HubClient, Settings, SharedClient, Store, WriteQueue};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_deep_link::DeepLinkExt;
+use tracing_subscriber::EnvFilter;
+
+/// A capture waits for the AI's guesses on the hub (up to 90 s there).
+pub(crate) const HUB_TIMEOUT: Duration = Duration::from_secs(100);
+pub(crate) const AGENT: &str = concat!("atrium-edge/", env!("CARGO_PKG_VERSION"));
+
+#[cfg(mobile)]
+fn dash(app: &AppHandle) -> Arc<Dashboard> {
+    app.state::<dashboard::State>().dash.clone()
+}
+
+fn handle_link(app: &AppHandle, url: &str) {
+    match link::parse(url) {
+        Ok(link::Link::Open) => dashboard::show(app),
+        Ok(link::Link::Pair { hub, token }) => {
+            dashboard::show(app);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = dashboard::pair(&app, hub, token).await {
+                    tracing::warn!("pairing failed: {e}");
+                    use tauri::Emitter;
+                    let _ = app.emit("pair:failed", e);
+                }
+            });
+        }
+        #[cfg(desktop)]
+        Ok(link::Link::CaptureSelection) => desktop::capture_now(app),
+        #[cfg(desktop)]
+        Ok(link::Link::CaptureText(front, sel)) => {
+            let edge = desktop::edge(app);
+            let method = atrium_core::capture::CaptureMethod::UrlScheme;
+            let payload = atrium_capture::payload(front, sel, method, &edge.limits);
+            tauri::async_runtime::spawn(flow::open_capture(app.clone(), edge, payload));
+        }
+        #[cfg(desktop)]
+        Ok(link::Link::Review) => {
+            tauri::async_runtime::spawn(flow::review_pending(app.clone(), desktop::edge(app)));
+        }
+        // No capture form on a phone: text handed over becomes a quick add.
+        #[cfg(mobile)]
+        Ok(link::Link::CaptureText(_, sel)) => {
+            let d = dash(app);
+            let id = d.quick_add(&sel.text, "atrium://capture");
+            tauri::async_runtime::spawn(async move { d.send(id).await });
+            dashboard::show(app);
+        }
+        #[cfg(mobile)]
+        Ok(link::Link::CaptureSelection | link::Link::Review) => dashboard::show(app),
+        Err(e) => tracing::warn!("ignored link: {e}"),
+    }
+}
+
+/// Moves the settings and queue from before the rename to Atrium (bundle id
+/// `dev.lifehub.edge`) into `dir`, unless `dir` already exists. Only for the
+/// real app: a build with another identifier (a test build) leaves it alone.
+fn adopt_legacy_dir(dir: &std::path::Path) {
+    if dir.file_name().and_then(|n| n.to_str()) != Some("dev.atrium.edge") {
+        return;
+    }
+    let Some(legacy) = dir.parent().map(|p| p.join("dev.lifehub.edge")) else {
+        return;
+    };
+    if dir.exists() || !legacy.is_dir() {
+        return;
+    }
+    match std::fs::rename(&legacy, dir) {
+        Ok(()) => tracing::info!("moved {} to {}", legacy.display(), dir.display()),
+        Err(e) => tracing::warn!(error = %e, "cannot move {}", legacy.display()),
+    }
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let config_dir = app.path().app_config_dir()?;
+    let data_dir = app.path().app_data_dir()?;
+    adopt_legacy_dir(&config_dir);
+    if data_dir != config_dir {
+        adopt_legacy_dir(&data_dir);
+    }
+    let settings_path = config_dir.join("edge.yaml");
+    let options_path = data_dir.join("form-options.json");
+    let settings = match Settings::load_or_create(&settings_path) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("settings: {e}; using defaults");
+            Settings::default()
+        }
+    };
+    // For development against a local hub, without editing edge.yaml.
+    let hub_url = std::env::var("ATRIUM_EDGE_HUB_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .or_else(|| settings.hub_url.clone());
+    let client = match (&hub_url, token::load(&data_dir)) {
+        (Some(url), Some(token)) => Some(HubClient::with_agent(url, &token, HUB_TIMEOUT, AGENT)),
+        (Some(_), None) => {
+            tracing::warn!(
+                "no hub token (keychain {}/{}, {} in {}, or ATRIUM_EDGE_TOKEN); pair this device",
+                token::SERVICE,
+                token::ACCOUNT,
+                token::FILE,
+                data_dir.display()
+            );
+            None
+        }
+        (None, _) => None,
+    };
+    let hub = Arc::new(SharedClient::new(
+        hub_url.filter(|_| client.is_some()),
+        client,
+    ));
+
+    let dash = Arc::new(Dashboard::new(
+        hub.clone(),
+        Store::open(&data_dir.join("cache"))?,
+        WriteQueue::open(&data_dir.join("queue").join("writes"))?,
+        std::env::consts::OS,
+        Arc::new(dashboard::EventSink(app.handle().clone())),
+    ));
+    app.manage(dashboard::State {
+        dash: dash.clone(),
+        hub: hub.clone(),
+        settings: settings_path.clone(),
+        data_dir: data_dir.clone(),
+        options: options_path.clone(),
+    });
+    tauri::async_runtime::spawn(dash.run_live());
+
+    #[cfg(desktop)]
+    {
+        let paths = flow::Paths {
+            settings: settings_path,
+            queue: data_dir.join("queue"),
+            options: options_path,
+        };
+        desktop::setup(app, settings, paths, hub)?;
+    }
+    #[cfg(mobile)]
+    {
+        let _ = settings;
+        dashboard::show(app.handle());
+    }
+
+    let handle = app.handle().clone();
+    let links = handle.clone();
+    handle.deep_link().on_open_url(move |event| {
+        for url in event.urls() {
+            handle_link(&links, url.as_str());
+        }
+    });
+    if let Ok(Some(urls)) = handle.deep_link().get_current() {
+        for url in urls {
+            handle_link(&handle, url.as_str());
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .try_init();
+
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = desktop::plugins(builder).invoke_handler(tauri::generate_handler![
+        flow::get_form,
+        flow::submit,
+        flow::save_for_later,
+        flow::dismiss,
+        flow::close_form,
+        probe::get_probes,
+        probe::test_again,
+        probe::clear_probes,
+        debug::debug_context,
+        debug::copy_probes,
+        dashboard::dash_view,
+        dashboard::dash_peek,
+        dashboard::dash_refresh,
+        dashboard::dash_update_task,
+        dashboard::dash_accept,
+        dashboard::dash_dismiss,
+        dashboard::dash_quick_add,
+        dashboard::dash_connection,
+        dashboard::dash_form_options,
+        dashboard::dash_info,
+        dashboard::dash_pair,
+        dashboard::dash_open_url,
+    ]);
+    #[cfg(mobile)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        dashboard::dash_view,
+        dashboard::dash_peek,
+        dashboard::dash_refresh,
+        dashboard::dash_update_task,
+        dashboard::dash_accept,
+        dashboard::dash_dismiss,
+        dashboard::dash_quick_add,
+        dashboard::dash_connection,
+        dashboard::dash_form_options,
+        dashboard::dash_info,
+        dashboard::dash_pair,
+        dashboard::dash_open_url,
+    ]);
+
+    builder
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(setup)
+        .build(tauri::generate_context!())
+        .expect("cannot start the Atrium app")
+        .run(|app, event| match event {
+            // On the desktop, stay in the menu bar when the windows close.
+            #[cfg(desktop)]
+            tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+                api.prevent_exit();
+            }
+            // Clicking the app in the Dock or Finder while it runs.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => dashboard::show(app),
+            // Phones close the event stream in the background.
+            tauri::RunEvent::Resumed => {
+                if let Some(s) = app.try_state::<dashboard::State>() {
+                    s.dash.resumed();
+                }
+            }
+            _ => {}
+        });
+}

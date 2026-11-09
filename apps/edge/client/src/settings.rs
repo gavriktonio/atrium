@@ -63,6 +63,40 @@ impl Settings {
     }
 }
 
+/// Sets `hub_url` in the settings file (from pairing), keeping the rest of
+/// the file and its comments as they are.
+pub fn save_hub_url(path: &Path, url: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let line = format!(
+        "hub_url: {}",
+        serde_json::to_string(url).map_err(|e| e.to_string())?
+    );
+    let mut found = false;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.starts_with("hub_url:") {
+                found = true;
+                line.clone()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    if !found {
+        lines.push(line);
+    }
+    let out = lines.join("\n") + "\n";
+    let parsed = Settings::from_yaml(&out)?;
+    if parsed.hub_url.as_deref() != Some(url) {
+        return Err("cannot set hub_url in the settings file".into());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The last form options from the hub, for captures made offline.
 pub fn load_options(path: &Path) -> Option<FormOptions> {
     let bytes = std::fs::read(path).ok()?;
@@ -94,6 +128,25 @@ mod tests {
         assert_eq!(Settings::from_yaml("{}").unwrap(), Settings::default());
         assert!(Settings::from_yaml("hub: x").is_err());
         assert!(Settings::from_yaml("hotkey: ' '").is_err());
+    }
+
+    #[test]
+    fn pairing_sets_the_hub_url_and_keeps_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edge.yaml");
+        Settings::load_or_create(&path).unwrap();
+        save_hub_url(&path, "http://100.64.0.1:7410").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# atrium edge app settings"), "{text}");
+        let s = Settings::load_or_create(&path).unwrap();
+        assert_eq!(s.hub_url.as_deref(), Some("http://100.64.0.1:7410"));
+        assert_eq!(s.hotkey, "Ctrl+Alt+T");
+        let fresh = dir.path().join("new/edge.yaml");
+        save_hub_url(&fresh, "http://h:1").unwrap();
+        assert_eq!(
+            Settings::load_or_create(&fresh).unwrap().hub_url.as_deref(),
+            Some("http://h:1")
+        );
     }
 
     #[test]

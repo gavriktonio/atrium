@@ -1,14 +1,19 @@
-# Edge app
+# Atrium app
 
-The menu bar app: press the hotkey on selected text anywhere and get a
-pre-filled "new task" form. Track M3; see ADR 0005 and ADR 0009.
+The dashboard and the capture tool in one Tauri 2 app. On the desktop it is
+a menu bar app: press the hotkey on selected text anywhere and get a
+pre-filled "new task" form, and open the dashboard window (Today, Inbox,
+Projects) from the menu. On Android the dashboard is the whole app. Tracks
+M3 and M6; see ADR 0005, 0009 and 0013, and
+[docs/components/edge.md](../../docs/components/edge.md) for how it works.
 
 | Crate | What | Builds on |
 |---|---|---|
 | `capture/` (`atrium-capture`) | reads the selection, surrounding text, app, window and URL; `probe` | any OS (backend: macOS) |
-| `client/` (`atrium-edge-client`) | offline queue, settings; the hub API client comes from `crates/client` (`atrium-client`) | any OS |
-| `app/` (`atrium-edge`) | Tauri shell: tray, hotkey, `atrium://` links, form window | macOS, Windows |
-| `ui/` | the form (no build step) | |
+| `client/` (`atrium-edge-client`) | dashboard store, write queue and live sync; capture queue, settings; the hub API client comes from `crates/client` (`atrium-client`) | any OS |
+| `app/` (`atrium-edge`) | Tauri shell: windows, commands, `atrium://` links; tray and hotkey on the desktop | macOS, Windows, Android |
+| `ui/` | the dashboard (`app.html`, `app/`) and the form (`index.html`); no build step | |
+| `dev/fake_hub.py` | a fake hub with invented data, for development and the emulator | Python 3 |
 
 ## How a capture works
 1. The hotkey (default `Ctrl+Alt+T`) reads the selection and up to 1,500
@@ -36,6 +41,16 @@ Review pending, Send queued captures, **Test capture in an app…** (see
 [docs/capture-probe.md](../../docs/capture-probe.md)), Open at login (on
 after the first run) and Settings.
 
+## The dashboard
+Opening Atrium (Finder, Spotlight, or the menu bar → **Open Atrium**, or
+`atrium://open`) shows the dashboard window; starting at login keeps it in
+the menu bar. Keys: ⌘N new task (a quick add the hub turns into a
+suggestion), ⌘R refresh, Esc closes the pane. Below 760 px wide it switches
+to the phone layout. **Connection** shows the hub, the last sync and
+changes waiting to be sent, and pairs the device with a link from
+`atrium-hub token create … --qr` (scopes in
+[docs/components/edge.md](../../docs/components/edge.md#pairing-a-device)).
+
 ## Setup
 1. **Hub and token**: `deploy/enable-capture-api.sh` from the Mac. It
    deploys a hub with the API, creates the token in the Mac keychain
@@ -49,6 +64,21 @@ after the first run) and Settings.
 4. **Accessibility**: allow Atrium in System Settings → Privacy & Security
    → Accessibility (the app asks on first run).
 
+## Android
+Needs a JDK 17, the Android SDK (platform, build-tools) and the NDK, with
+`JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME` set, and the Rust targets
+(`rustup target add aarch64-linux-android x86_64-linux-android`).
+```sh
+cd apps/edge/app
+cargo tauri android init          # once: writes gen/android
+cargo tauri android dev           # on a running emulator or a phone
+cargo tauri android build --debug --apk --target aarch64   # a debug APK to sideload
+```
+Pair the phone with a QR code from `token create --qr`. On the emulator,
+run the fake hub on the host and pair with
+`adb shell am start -a android.intent.action.VIEW -d 'atrium://pair?hub=http%3A%2F%2F10.0.2.2%3A7411&token=dev'`
+(10.0.2.2 is the host as the emulator sees it).
+
 ## Develop
 ```sh
 cargo run -p atrium-edge                      # unbundled; links need the .app
@@ -58,6 +88,22 @@ open target/debug/bundle/macos/atrium.app
 ```
 Against a local hub without editing `edge.yaml`:
 `open --env ATRIUM_EDGE_HUB_URL=http://127.0.0.1:7410 --env ATRIUM_EDGE_TOKEN=… target/debug/bundle/macos/atrium.app`
+
+**Without the real hub:** `python3 apps/edge/dev/fake_hub.py` serves invented
+tasks, projects and suggestions on port 7411, with live events. To keep a
+dev build away from your real settings, queue and login item, give it its
+own identifier:
+```sh
+python3 apps/edge/dev/fake_hub.py &
+cd apps/edge/app && ATRIUM_EDGE_HUB_URL=http://127.0.0.1:7411 ATRIUM_EDGE_TOKEN=dev \
+  cargo tauri dev --no-watch -c '{"identifier":"dev.atrium.edge-dev","productName":"Atrium Dev"}'
+```
+It adds an "Atrium Dev" login item on first run; turn it off in the menu
+or delete `~/Library/LaunchAgents/Atrium Dev.plist`.
+
+**The UI** is checked by TypeScript: `npx -p typescript@5.9.3 tsc -p apps/edge/ui`.
+After an API change, regenerate its types:
+`npx openapi-typescript@7.10.1 docs/api/openapi.json -o apps/edge/ui/types/api.d.ts`.
 
 **Signing.** macOS ties the Accessibility permission to the code signature.
 Tauri signs ad hoc by default, so every rebuild needs the permission granted

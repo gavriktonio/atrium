@@ -478,11 +478,48 @@ pub enum TokenCommand {
         /// Let the token expire after this many days.
         #[arg(long)]
         expires_days: Option<u32>,
+        /// Also print an `atrium://pair` link and its QR code for the Atrium
+        /// app, with the hub address as the device reaches it, e.g.
+        /// `http://hermes-live:7410`.
+        #[arg(long, value_name = "HUB_URL")]
+        qr: Option<String>,
     },
     /// List tokens (no secrets).
     List,
     /// Revoke a token by name. Takes effect on the next request.
     Revoke { name: String },
+}
+
+/// Percent-encodes a query value.
+fn query_value(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The link the Atrium app pairs with (`apps/edge/app/src/link.rs`).
+fn pairing_link(hub: &str, token: &str) -> String {
+    format!(
+        "atrium://pair?hub={}&token={}",
+        query_value(hub.trim_end_matches('/')),
+        query_value(token)
+    )
+}
+
+/// A QR code in block characters, light on dark like a terminal.
+fn qr_code(text: &str) -> anyhow::Result<String> {
+    use qrcode::render::unicode::Dense1x2;
+    let code = qrcode::QrCode::new(text.as_bytes())?;
+    Ok(code
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build())
 }
 
 fn fmt_time(t: Option<DateTime<Utc>>) -> String {
@@ -496,7 +533,13 @@ pub fn run(config: &Config, db: &Db, cmd: TokenCommand) -> anyhow::Result<()> {
             name,
             scopes,
             expires_days,
+            qr,
         } => {
+            if let Some(url) = &qr
+                && !(url.starts_with("http://") || url.starts_with("https://"))
+            {
+                bail!("--qr {url:?}: give the hub's address, e.g. http://hermes-live:7410");
+            }
             for s in &scopes {
                 let (Scope::TasksRead(Some(a)) | Scope::TasksWrite(Some(a))) = s else {
                     continue;
@@ -523,6 +566,13 @@ pub fn run(config: &Config, db: &Db, cmd: TokenCommand) -> anyhow::Result<()> {
             );
             eprintln!("store it now; it will not be shown again:");
             println!("{}", created.token);
+            if let Some(url) = qr {
+                let link = pairing_link(&url, &created.token);
+                println!("\n{}\n{link}", qr_code(&link)?);
+                eprintln!(
+                    "scan it with the phone's camera, or paste the link in Atrium → Connection"
+                );
+            }
         }
         TokenCommand::List => {
             println!(
@@ -561,6 +611,16 @@ pub fn run(config: &Config, db: &Db, cmd: TokenCommand) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pairing_links_encode_the_hub_and_token() {
+        let link = pairing_link("http://hermes-live:7410/", "atr_ab+c");
+        assert_eq!(
+            link,
+            "atrium://pair?hub=http%3A%2F%2Fhermes-live%3A7410&token=atr_ab%2Bc"
+        );
+        assert!(qr_code(&link).unwrap().lines().count() > 10);
+    }
     use super::*;
 
     fn store() -> Store {
@@ -782,11 +842,13 @@ mod tests {
             name,
             scopes,
             expires_days,
+            qr,
         } = cli.cmd
         else {
             panic!("not create");
         };
         assert_eq!(name, "hermes");
+        assert_eq!(qr, None);
         assert_eq!(
             scopes,
             [

@@ -14,7 +14,7 @@ flowchart LR
   m4["M4 API, MCP"]:::most
   m4b["M4b Connection layer"]:::most
   m5["M5 Meetings"]:::todo
-  m6["M6 Dashboard"]:::todo
+  m6["M6 Dashboard"]:::most
   m7["M7 Migrate from Hermes"]:::todo
   m8["M8 Email"]:::todo
   m9["M9 More knowledge"]:::todo
@@ -113,10 +113,18 @@ its operation catalog is the contract ([ADR 0012](adr/0012-connection-layer-and-
 - [ ] Review screen: one click to push notes; action items → the same suggestion form as M3
 - [ ] Google Calendar connector: project Notion meetings into the personal Google calendar as time blocks (one-way)
 
-## M6: Dashboard v1 (PWA)
-- [ ] TypeScript types generated from `docs/api/openapi.json`
-- [ ] Today (tasks by deadline across databases, meetings, pending suggestions), Inbox/Triage, Projects
-- [ ] Usable on the phone over Tailscale
+## M6: Dashboard v1 (the Atrium app)
+The dashboard is part of the Tauri app, on the desktop and Android, not a
+PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
+- [x] TypeScript types generated from `docs/api/openapi.json`; `tsc` in CI
+- [x] Store, write queue and live sync in `atrium-edge-client` (cache first, optimistic writes, SSE → refetch), tested against a fake hub
+- [x] Today (overdue, today, next 7 days, pending suggestions), Inbox/Triage, Projects, task and suggestion panes, quick add
+- [x] Desktop: dashboard window (tray → Open Atrium, `atrium://open`); `tasks.update` takes `assignees`
+- [x] Pairing: `atrium-hub token create --qr`, `atrium://pair` links, token in the keychain or the app's private folder
+- [ ] Android build verified on the emulator and a phone (`cargo tauri android build`), then a CI job that builds the APK
+- [ ] Meetings on Today (waits for M5, `meetings.list`)
+- [ ] Windows build of the app
+- [ ] Later: Android share target and widget, push notifications (needs an ADR)
 
 ## M7: Migrate from Hermes
 - [ ] Notion Tasks webhook relay → Atrium (adds a narrow public ingress)

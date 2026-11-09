@@ -32,7 +32,8 @@
     "deep-link": {
       "desktop": {
         "schemes": ["atrium"]
-      }
+      },
+      "mobile": [{ "scheme": ["atrium"], "appLink": false }]
     }
   }
 }

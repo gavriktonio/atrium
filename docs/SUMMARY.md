@@ -14,7 +14,7 @@
 - [Notion connector](components/notion.md)
   - [Notion structure](notion-structure.md)
 - [AI and knowledge base](components/ai-kb.md)
-- [Edge app](components/edge.md)
+- [Atrium app (edge)](components/edge.md)
   - [Capture probe](capture-probe.md)
 - [Client and CLI](components/cli.md)
 
@@ -38,6 +38,7 @@
   - [0010 API access and MCP](adr/0010-api-access-and-mcp.md)
   - [0011 Rename to Atrium](adr/0011-rename-to-atrium.md)
   - [0012 Connection layer, API as the contract](adr/0012-connection-layer-and-code-mode.md)
+  - [0013 The dashboard is the app](adr/0013-dashboard-in-the-app.md)
 - [Open questions](open-questions.md)
 
 # Background

@@ -1,6 +1,6 @@
 [package]
 name = "atrium-edge"
-description = "atrium's menu bar app: capture hotkey, suggestion form, offline queue"
+description = "The Atrium app: dashboard on desktop and Android; menu bar capture, form and offline queue on desktop"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -8,6 +8,11 @@ version.workspace = true
 
 [lints]
 workspace = true
+
+# A library too, for Tauri's mobile targets (Android loads it as a cdylib).
+[lib]
+name = "atrium_edge_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
@@ -20,16 +25,20 @@ atrium-edge-client.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2.12.5", features = ["tray-icon", "image-png"] }
-tauri-plugin-autostart = "2.7.0"
 tauri-plugin-deep-link = "2.6.3"
-tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-notification = "2.8.0"
-tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
+tauri-plugin-opener = "2.7.2"
 tokio = { version = "1.54.1", features = ["macros", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1.29.1", features = ["v4", "serde"] }
+
+# Tray, hotkey and login item: desktop only.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }

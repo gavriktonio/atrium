@@ -1,33 +1,4 @@
-:root {
-  --bg: #f4f6f9;
-  --surface: #ffffff;
-  --fg: #16202c;
-  --muted: #5a6778;
-  --line: #d9dfe7;
-  --accent: #2650c0;
-  --accent-fg: #ffffff;
-  --good: #1d7a4c;
-  --warn: #a35f00;
-  --bad: #b3261e;
-  --mark: rgba(38, 80, 192, 0.16);
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e131a;
-    --surface: #151c25;
-    --fg: #e5eaf1;
-    --muted: #93a0b0;
-    --line: #26313e;
-    --accent: #85a6ff;
-    --accent-fg: #0e131a;
-    --good: #5cc58f;
-    --warn: #e5a743;
-    --bad: #ff8a80;
-    --mark: rgba(133, 166, 255, 0.2);
-    color-scheme: dark;
-  }
-}
+@import url("tokens.css");
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }

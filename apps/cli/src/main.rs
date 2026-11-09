@@ -229,6 +229,12 @@ struct UpdateArgs {
     /// Remove the due date.
     #[arg(long)]
     clear_due: bool,
+    /// Replace the assignees (person id; repeat for several).
+    #[arg(long = "assignee", conflicts_with = "clear_assignees")]
+    assignees: Vec<String>,
+    /// Remove every assignee.
+    #[arg(long)]
+    clear_assignees: bool,
     #[arg(long)]
     idempotency_key: Option<String>,
 }
@@ -474,6 +480,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 priority: a.priority,
                 due: a.due,
                 clear_due: a.clear_due,
+                assignees: (a.clear_assignees || !a.assignees.is_empty()).then_some(a.assignees),
                 idempotency_key: a.idempotency_key,
             };
             out.print(&hub.update_task(&a.task_ref, &req).await?)?;

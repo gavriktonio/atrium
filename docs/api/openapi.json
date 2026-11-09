@@ -1271,6 +1271,17 @@
       "UpdateTaskRequest": {
         "description": "Changes to a task. Absent fields stay as they are.",
         "properties": {
+          "assignees": {
+            "default": null,
+            "description": "Replaces the assignees (person ids); an empty list removes them all.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "clear_due": {
             "default": false,
             "description": "Removes the due date (`due` must then be absent).",

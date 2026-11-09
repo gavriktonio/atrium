@@ -717,7 +717,11 @@ impl TaskMapper {
     }
 
     /// Properties for `PATCH /v1/pages/{id}`. Only fields set in the patch are sent.
-    pub fn patch_properties(&self, patch: &TaskPatch) -> Result<Map<String, Value>> {
+    pub fn patch_properties(
+        &self,
+        patch: &TaskPatch,
+        dir: &Directory,
+    ) -> Result<Map<String, Value>> {
         let mut props = Map::new();
         if let Some(t) = &patch.title {
             let b = self
@@ -734,6 +738,9 @@ impl TaskMapper {
         }
         if let Some(d) = patch.due {
             self.put_due(&mut props, d)?;
+        }
+        if let Some(people) = &patch.assignees {
+            self.put_assignees(&mut props, people, dir)?;
         }
         Ok(props)
     }
@@ -1433,11 +1440,31 @@ passthrough: ["State"]
             due: Some(None),
             ..TaskPatch::default()
         };
-        let props = mapper().patch_properties(&patch).unwrap();
+        let props = mapper().patch_properties(&patch, &directory()).unwrap();
         assert_eq!(
             Value::Object(props),
             json!({ "Stage": { "status": { "name": "Blocked" } }, "Deadline": { "date": null } })
         );
+    }
+
+    #[test]
+    fn patch_replaces_or_clears_assignees() {
+        let m = mapper();
+        let set = TaskPatch {
+            assignees: Some(vec!["alex".into()]),
+            ..TaskPatch::default()
+        };
+        let props = m.patch_properties(&set, &directory()).unwrap();
+        assert_eq!(
+            Value::Object(props),
+            json!({ "Owner": { "people": [{ "object": "user", "id": ALEX }] } })
+        );
+        let clear = TaskPatch {
+            assignees: Some(vec![]),
+            ..TaskPatch::default()
+        };
+        let props = m.patch_properties(&clear, &directory()).unwrap();
+        assert_eq!(Value::Object(props), json!({ "Owner": { "people": [] } }));
     }
 
     #[test]
@@ -1451,10 +1478,13 @@ passthrough: ["State"]
             TaskStatus::Done,
         ] {
             let props = m
-                .patch_properties(&TaskPatch {
-                    status: Some(status.clone()),
-                    ..TaskPatch::default()
-                })
+                .patch_properties(
+                    &TaskPatch {
+                        status: Some(status.clone()),
+                        ..TaskPatch::default()
+                    },
+                    &directory(),
+                )
                 .unwrap();
             let mut p = page();
             p.properties.insert(
@@ -1472,10 +1502,13 @@ passthrough: ["State"]
             Priority::Low,
         ] {
             let props = m
-                .patch_properties(&TaskPatch {
-                    priority: Some(prio),
-                    ..TaskPatch::default()
-                })
+                .patch_properties(
+                    &TaskPatch {
+                        priority: Some(prio),
+                        ..TaskPatch::default()
+                    },
+                    &directory(),
+                )
                 .unwrap();
             let mut p = page();
             p.properties.insert(
@@ -1491,10 +1524,13 @@ passthrough: ["State"]
     #[test]
     fn errors_on_unmapped_canonical_value() {
         let err = mapper()
-            .patch_properties(&TaskPatch {
-                status: Some(TaskStatus::Cancelled),
-                ..TaskPatch::default()
-            })
+            .patch_properties(
+                &TaskPatch {
+                    status: Some(TaskStatus::Cancelled),
+                    ..TaskPatch::default()
+                },
+                &directory(),
+            )
             .unwrap_err();
         assert!(matches!(err, Error::Mapping(m) if m.contains("cancelled")));
     }
@@ -1585,10 +1621,13 @@ passthrough: ["State"]
         });
         let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
         let err = mapper
-            .patch_properties(&TaskPatch {
-                status: Some(TaskStatus::Done),
-                ..TaskPatch::default()
-            })
+            .patch_properties(
+                &TaskPatch {
+                    status: Some(TaskStatus::Done),
+                    ..TaskPatch::default()
+                },
+                &directory(),
+            )
             .unwrap_err();
         assert!(err.to_string().contains("read-only"));
     }
@@ -1615,10 +1654,13 @@ passthrough: ["State"]
         assert_eq!(t.status, Some(TaskStatus::Done));
         assert_eq!(t.priority, Some(Priority::Low));
         let props = mapper
-            .patch_properties(&TaskPatch {
-                status: Some(TaskStatus::Todo),
-                ..TaskPatch::default()
-            })
+            .patch_properties(
+                &TaskPatch {
+                    status: Some(TaskStatus::Todo),
+                    ..TaskPatch::default()
+                },
+                &directory(),
+            )
             .unwrap();
         assert_eq!(props["Stage"], json!({ "status": { "name": "Backlog" } }));
     }

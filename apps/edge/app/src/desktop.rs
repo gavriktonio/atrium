@@ -1,0 +1,279 @@
+//! The desktop-only parts: the menu bar (tray), the capture hotkey, Open at
+//! login, the capture form and the dock icon while the dashboard is open.
+
+use std::sync::Arc;
+
+use atrium_capture::Platform;
+use atrium_edge_client::{Settings, SharedClient};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+use crate::flow::{self, Edge, Paths};
+use crate::probe;
+
+/// Passed when the app starts at login: it then stays in the menu bar.
+/// Opened any other way, it shows the dashboard.
+const AUTOSTART_ARG: &str = "--autostart";
+
+/// The plugins only the desktop has. Single-instance comes first, so a
+/// second launch (e.g. an atrium:// link on Windows) hands its arguments to
+/// the running app and exits.
+pub fn plugins(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
+    builder
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            crate::dashboard::show(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![AUTOSTART_ARG]),
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        capture_now(app);
+                    }
+                })
+                .build(),
+        )
+}
+
+/// The capture backend for this OS.
+fn platform() -> Arc<dyn Platform> {
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(atrium_capture::macos::MacPlatform::new())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Arc::new(Unsupported)
+    }
+}
+
+/// Until an OS has a backend, every capture is a blank form.
+#[cfg(not(target_os = "macos"))]
+struct Unsupported;
+
+#[cfg(not(target_os = "macos"))]
+impl Platform for Unsupported {
+    fn frontmost(&self) -> atrium_capture::Frontmost {
+        atrium_capture::Frontmost::default()
+    }
+    fn read_selection(&self) -> atrium_capture::Result<Option<atrium_capture::Selection>> {
+        Ok(None)
+    }
+    fn copy_selection(&self) -> atrium_capture::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+pub fn edge(app: &AppHandle) -> Arc<Edge> {
+    app.state::<Arc<Edge>>().inner().clone()
+}
+
+pub fn capture_now(app: &AppHandle) {
+    let (app, edge) = (app.clone(), edge(app));
+    tauri::async_runtime::spawn(flow::capture_selection(app, edge));
+}
+
+/// Shows the dock icon (and the app menu) while the dashboard is open; the
+/// app is menu-bar-only otherwise.
+pub fn dock(app: &AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if visible {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        if let Err(e) = app.set_activation_policy(policy) {
+            tracing::warn!(error = %e, "cannot change the dock icon");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
+/// Opens a file in its default app (the settings file in a text editor).
+fn open_file(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("open")
+        .args(["-t"])
+        .arg(path)
+        .spawn();
+    #[cfg(windows)]
+    let res = std::process::Command::new("notepad").arg(path).spawn();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let res = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = res {
+        tracing::warn!(error = %e, path = %path.display(), "cannot open file");
+    }
+}
+
+fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Atrium", true, None::<&str>)?;
+    let capture = MenuItem::with_id(
+        app,
+        "capture",
+        format!("Capture selection ({hotkey})"),
+        true,
+        None::<&str>,
+    )?;
+    let review = MenuItem::with_id(app, "review", "Review pending…", true, None::<&str>)?;
+    let send = MenuItem::with_id(app, "send", "Send queued captures", true, None::<&str>)?;
+    let test = MenuItem::with_id(app, "test", "Test capture in an app…", true, None::<&str>)?;
+    let login = CheckMenuItem::with_id(
+        app,
+        "login",
+        "Open at login",
+        true,
+        app.autolaunch().is_enabled().unwrap_or(false),
+        None::<&str>,
+    )?;
+    let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Atrium", true, None::<&str>)?;
+    let sep = || PredefinedMenuItem::separator(app);
+    #[cfg(target_os = "macos")]
+    let menu = {
+        let access = MenuItem::with_id(
+            app,
+            "accessibility",
+            "Accessibility permission…",
+            true,
+            None::<&str>,
+        )?;
+        Menu::with_items(
+            app,
+            &[
+                &open,
+                &sep()?,
+                &capture,
+                &review,
+                &sep()?,
+                &send,
+                &test,
+                &sep()?,
+                &login,
+                &settings,
+                &access,
+                &sep()?,
+                &quit,
+            ],
+        )?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &sep()?,
+            &capture,
+            &review,
+            &sep()?,
+            &send,
+            &test,
+            &sep()?,
+            &login,
+            &settings,
+            &sep()?,
+            &quit,
+        ],
+    )?;
+
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+    TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .icon_as_template(true)
+        .tooltip("atrium")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => crate::dashboard::show(app),
+            "capture" => capture_now(app),
+            "review" => {
+                tauri::async_runtime::spawn(flow::review_pending(app.clone(), edge(app)));
+            }
+            "send" => {
+                let (app, edge) = (app.clone(), edge(app));
+                tauri::async_runtime::spawn(async move {
+                    flow::flush_queue(&app, &edge, false).await;
+                });
+            }
+            "test" => {
+                tauri::async_runtime::spawn(probe::start(app.clone()));
+            }
+            "login" => {
+                let auto = app.autolaunch();
+                let on = auto.is_enabled().unwrap_or(false);
+                let res = if on { auto.disable() } else { auto.enable() };
+                if let Err(e) = res {
+                    flow::notify(app, &format!("Cannot change Open at login: {e}"));
+                }
+            }
+            "settings" => open_file(&edge(app).paths.settings),
+            #[cfg(target_os = "macos")]
+            "accessibility" => {
+                if atrium_capture::macos::is_trusted(true) {
+                    flow::notify(app, "Accessibility access is on.");
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// The desktop part of setup: the capture flow, tray, hotkey and login item.
+pub fn setup(
+    app: &mut tauri::App,
+    settings: Settings,
+    paths: Paths,
+    hub: Arc<SharedClient>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+    let data_dir = app.path().app_data_dir()?;
+    let hotkey = settings.hotkey.clone();
+    let edge = Arc::new(Edge::new(settings, paths, hub, platform())?);
+    app.manage(edge.clone());
+    app.manage(probe::Reports::default());
+
+    let handle = app.handle().clone();
+    // Turn Open at login on once; after that the menu item decides.
+    let marker = data_dir.join("open-at-login-set");
+    if !marker.exists() {
+        match handle.autolaunch().enable() {
+            Ok(()) => {
+                let _ = std::fs::write(&marker, b"");
+            }
+            Err(e) => tracing::warn!(error = %e, "cannot turn on Open at login"),
+        }
+    } else if handle.autolaunch().is_enabled().unwrap_or(false) {
+        // Rewrites a login item from before AUTOSTART_ARG existed.
+        let _ = handle.autolaunch().enable();
+    }
+    if !std::env::args().any(|a| a == AUTOSTART_ARG) {
+        crate::dashboard::show(&handle);
+    }
+    build_tray(&handle, &hotkey)?;
+    if let Err(e) = handle.global_shortcut().register(hotkey.as_str()) {
+        tracing::error!(hotkey, error = %e, "cannot register the hotkey");
+        flow::notify(
+            &handle,
+            &format!("Cannot use the hotkey {hotkey}: {e}. Change it in Settings."),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    if !atrium_capture::macos::is_trusted(false) {
+        // Shows macOS's prompt; captures fall back to the clipboard until allowed.
+        atrium_capture::macos::is_trusted(true);
+    }
+
+    flow::spawn_flush_loop(handle, edge);
+    Ok(())
+}
