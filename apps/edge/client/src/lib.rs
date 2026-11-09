@@ -11,5 +11,5 @@ mod queue;
 mod settings;
 
 pub use hub::{ClientError, HubClient};
-pub use queue::{Flushed, Queue, QueuedCapture, flush};
+pub use queue::{Flushed, Queue, QueuedCapture, RefusedDraft, flush};
 pub use settings::{Settings, TEMPLATE, load_options, save_options};

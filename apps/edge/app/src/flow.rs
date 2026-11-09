@@ -13,7 +13,7 @@ use lifehub_capture::{Limits, Platform};
 use lifehub_core::api::{FormOptions, WriteStatus};
 use lifehub_core::capture::CapturePayload;
 use lifehub_core::model::TaskDraft;
-use lifehub_core::suggestion::{Origin, Suggestion};
+use lifehub_core::suggestion::{Action, Origin, Suggestion};
 use lifehub_edge_client::{HubClient, Queue, QueuedCapture, Settings};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -46,6 +46,9 @@ pub struct Form {
     pub hotkey: String,
     /// Opened from "Review pending", not from a new capture.
     pub review: bool,
+    /// Why the hub refused this draft, which the user submitted offline;
+    /// the suggestion then carries the user's draft, not the guesses.
+    pub refused: Option<String>,
 }
 
 /// How a submit ended, for the form's last message.
@@ -225,6 +228,7 @@ pub async fn open_capture(app: AppHandle, edge: Arc<Edge>, capture: CapturePaylo
             note: offline.then(|| "No hub_url in edge.yaml, or no hub token".to_owned()),
             hotkey: edge.settings.hotkey.clone(),
             review: false,
+            refused: None,
         }),
     );
     show_form(&app);
@@ -274,7 +278,7 @@ pub async fn review_pending(app: AppHandle, edge: Arc<Edge>) {
             return;
         }
     };
-    let Some(suggestion) = pending.into_iter().next() else {
+    let Some(mut suggestion) = pending.into_iter().next() else {
         notify(&app, "Nothing to review.");
         return;
     };
@@ -285,6 +289,11 @@ pub async fn review_pending(app: AppHandle, edge: Arc<Edge>) {
         );
         return;
     };
+    // A draft submitted offline that the hub refused: start from it.
+    let refused = edge.queue.refused(suggestion.id).map(|r| {
+        suggestion.action = Action::CreateTask(r.draft);
+        r.error
+    });
     let options = client
         .form_options()
         .await
@@ -301,6 +310,7 @@ pub async fn review_pending(app: AppHandle, edge: Arc<Edge>) {
             note: None,
             hotkey: edge.settings.hotkey.clone(),
             review: true,
+            refused,
         }),
     );
     show_form(&app);
@@ -328,8 +338,11 @@ pub async fn flush_queue(app: &AppHandle, edge: &Edge, quiet: bool) {
             out.to_review.len()
         ));
     }
-    if out.failed > 0 {
-        parts.push(format!("{} refused by the hub", out.failed));
+    if let Some(first) = out.failed.first() {
+        parts.push(format!(
+            "{} not sent ({first}); kept in the queue folder as .failed.json",
+            out.failed.len()
+        ));
     }
     if out.remaining > 0 && !quiet {
         parts.push(format!(
@@ -383,6 +396,12 @@ pub async fn submit(app: AppHandle, draft: TaskDraft) -> Result<Submitted, Strin
         },
         _ => save_offline("the hub is unreachable".into())?,
     };
+    if form.review
+        && let Some(s) = &form.suggestion
+        && let Err(e) = edge.queue.forget_refused(s.id)
+    {
+        tracing::warn!(error = %e, "cannot remove a refused draft");
+    }
     edge.set_form(&app, None);
     hide_form(&app);
     let message = match out.status {
@@ -458,9 +477,13 @@ pub async fn dismiss(app: AppHandle) -> Result<(), String> {
     let edge = edge(&app);
     if let (Some(client), Some(form)) = (&edge.client, edge.form())
         && let Some(s) = &form.suggestion
-        && let Err(e) = client.dismiss(s.id).await
     {
-        tracing::warn!(error = %e, "dismiss not sent; the suggestion stays pending");
+        match client.dismiss(s.id).await {
+            Ok(_) => {
+                let _ = edge.queue.forget_refused(s.id);
+            }
+            Err(e) => tracing::warn!(error = %e, "dismiss not sent; the suggestion stays pending"),
+        }
     }
     edge.set_form(&app, None);
     hide_form(&app);

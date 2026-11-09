@@ -15,7 +15,8 @@
  * @typedef {{ selection: string, context_before?: string|null, context_after?: string|null, app_name?: string|null,
  *   window_title?: string|null, url?: string|null, method: string }} Capture
  * @typedef {{ id: string, capture: Capture, options: FormOptions|null, suggestion: Suggestion|null,
- *   phase: "guessing"|"ready"|"offline", note: string|null, hotkey: string, review: boolean }} Form
+ *   phase: "guessing"|"ready"|"offline", note: string|null, hotkey: string, review: boolean,
+ *   refused: string|null }} Form
  */
 
 // @ts-ignore: injected by Tauri (app.withGlobalTauri).
@@ -160,7 +161,8 @@ function renderDefaults() {
   setField("priority", d?.priority ?? "");
   setField("due", d?.due ?? "");
   setField("notes", d?.body ?? "");
-  $("notes-hint").textContent = d?.body && !touched.has("notes") ? "written from the context" : "";
+  $("notes-hint").textContent =
+    d?.body && !touched.has("notes") && !form.refused ? "written from the context" : "";
 }
 
 function renderStatus() {
@@ -174,6 +176,10 @@ function renderStatus() {
     status.classList.add("offline");
     status.textContent = "Hub unreachable: Submit saves this here and sends it later.";
     status.title = form.note ?? "";
+  } else if (form.refused) {
+    status.classList.add("offline");
+    status.textContent = `Your offline draft was refused: ${form.refused}`;
+    status.title = "";
   } else {
     status.textContent = form.note ? `No guesses: ${form.note}` : "";
     status.title = "";
