@@ -917,6 +917,33 @@ async fn a_repeated_accept_does_not_reveal_a_task_written_to_another_account() {
 }
 
 #[tokio::test]
+async fn an_agent_suggestion_with_a_long_body_can_be_accepted_unchanged() {
+    let s = setup().await;
+    // Over the capture form's notes limit, within an agent body's.
+    let body = "x".repeat(25_000);
+    let (status, created) = s
+        .call(
+            "POST",
+            "/v1/suggestions",
+            TOKEN,
+            Some(json!({ "title": "Long", "database": database_ref(&s.personal), "body": body })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let draft = json!({ "draft": { "title": "Long", "target": s.personal, "body": body } });
+    let (status, res) = s
+        .call(
+            "POST",
+            &format!("/v1/suggestions/{id}/accept"),
+            TOKEN,
+            Some(draft),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+}
+
+#[tokio::test]
 async fn suggestions_are_only_reviewable_by_tokens_that_may_read_their_account() {
     let s = setup().await;
     let work_events = s.token("work-events", &["events", "tasks:read:work"]);

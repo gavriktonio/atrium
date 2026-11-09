@@ -537,17 +537,19 @@ fn prepare_draft(api: &Api, origin: &Origin, draft: TaskDraft) -> Result<TaskDra
             service::Error::BadInput(m) => ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, m),
             e => ApiErr::from(e),
         })?;
-    if draft
-        .body
-        .as_ref()
-        .is_some_and(|b| b.chars().count() > MAX_NOTES)
-    {
-        return Err(ApiErr::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("the notes are over {MAX_NOTES} characters"),
-        ));
-    }
     if let Origin::Capture(c) = origin {
+        // Notes typed in the capture form; an agent's body has the larger
+        // cap of check_draft.
+        if draft
+            .body
+            .as_ref()
+            .is_some_and(|b| b.chars().count() > MAX_NOTES)
+        {
+            return Err(ApiErr::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("the notes are over {MAX_NOTES} characters"),
+            ));
+        }
         if !c.selection.trim().is_empty() {
             draft.body = Some(body_with_capture(draft.body.as_deref(), c));
         }
