@@ -11,9 +11,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    name: "suggestions/0001_init",
-    sql: "CREATE TABLE suggestions (
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "suggestions/0001_init",
+        sql: "CREATE TABLE suggestions (
               id TEXT PRIMARY KEY,
               client_id TEXT UNIQUE,
               status TEXT NOT NULL,
@@ -26,7 +27,13 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
               decided_at TEXT
           );
           CREATE INDEX suggestions_status ON suggestions (status, created_at);",
-}];
+    },
+    // Who accepted or dismissed it: an API token's name.
+    Migration {
+        name: "suggestions/0002_decided_by",
+        sql: "ALTER TABLE suggestions ADD COLUMN decided_by TEXT;",
+    },
+];
 
 /// How the suggestion's guesses were made.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -76,12 +83,18 @@ impl Store {
 
     /// The suggestion already made for a client's capture id, if any.
     pub fn by_client_id(&self, client_id: Uuid) -> anyhow::Result<Option<Row>> {
+        self.by_key(&client_id.to_string())
+    }
+
+    /// The suggestion stored under a client key: a capture id, or an
+    /// agent's `agent:<principal>:<key>`.
+    fn by_key(&self, key: &str) -> anyhow::Result<Option<Row>> {
         let id: Option<String> = self
             .db
             .conn()?
             .query_row(
                 "SELECT id FROM suggestions WHERE client_id = ?1",
-                [client_id.to_string()],
+                [key],
                 |r| r.get(0),
             )
             .optional()?;
@@ -99,8 +112,21 @@ impl Store {
         client_id: Option<Uuid>,
         guess: &GuessMeta,
     ) -> anyhow::Result<Row> {
+        self.insert_keyed(s, client_id.map(|c| c.to_string()).as_deref(), guess)
+    }
+
+    /// Like [`Self::insert`], with any string key (agents' idempotency
+    /// keys, namespaced by the caller so they never match a capture id).
+    /// When the key already had a suggestion, that one is returned (with
+    /// another id than `s`).
+    pub fn insert_keyed(
+        &self,
+        s: &Suggestion,
+        client_id: Option<&str>,
+        guess: &GuessMeta,
+    ) -> anyhow::Result<Row> {
         if let Some(cid) = client_id
-            && let Some(row) = self.by_client_id(cid)?
+            && let Some(row) = self.by_key(cid)?
         {
             return Ok(row);
         }
@@ -111,7 +137,7 @@ impl Store {
              ON CONFLICT (client_id) DO NOTHING",
             params![
                 s.id.to_string(),
-                client_id.map(|c| c.to_string()),
+                client_id,
                 status_str(s.status),
                 serde_json::to_string(s)?,
                 serde_json::to_string(guess)?,
@@ -124,7 +150,7 @@ impl Store {
         {
             // A concurrent request for the same capture won.
             return self
-                .by_client_id(cid)?
+                .by_key(cid)?
                 .ok_or_else(|| anyhow::anyhow!("suggestion for client id {cid} vanished"));
         }
         Ok(Row {
@@ -147,39 +173,55 @@ impl Store {
         raw.map(|(status, raw)| decode(&status, raw)).transpose()
     }
 
-    /// Newest first.
-    pub fn list(&self, status: SuggestionStatus, limit: usize) -> anyhow::Result<Vec<Suggestion>> {
+    /// Newest first: the first `limit` suggestions with `status` that `keep`
+    /// accepts (e.g. those the caller may see).
+    pub fn list(
+        &self,
+        status: SuggestionStatus,
+        limit: usize,
+        keep: impl Fn(&Suggestion) -> bool,
+    ) -> anyhow::Result<Vec<Suggestion>> {
         let conn = self.db.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT body FROM suggestions WHERE status = ?1 ORDER BY created_at DESC LIMIT ?2",
-        )?;
-        let bodies = stmt
-            .query_map(params![status_str(status), limit as i64], |r| {
-                r.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        bodies
-            .iter()
-            .map(|b| {
-                let mut s: Suggestion = serde_json::from_str(b)?;
-                s.status = status;
-                Ok(s)
-            })
-            .collect()
+        let mut stmt = conn
+            .prepare("SELECT body FROM suggestions WHERE status = ?1 ORDER BY created_at DESC")?;
+        let mut rows = stmt.query([status_str(status)])?;
+        let mut out = Vec::new();
+        while out.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let mut s: Suggestion = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            s.status = status;
+            if keep(&s) {
+                out.push(s);
+            }
+        }
+        Ok(out)
     }
 
-    /// Marks a pending suggestion accepted with the submitted draft and the
-    /// outbox entry that writes it. Returns false if it was not pending.
-    pub fn accept(&self, id: Uuid, draft: &TaskDraft, outbox_id: i64) -> anyhow::Result<bool> {
-        let n = self.db.conn()?.execute(
+    /// Marks a pending suggestion accepted by `by` with the submitted draft
+    /// and the outbox entry that writes it. Returns false if it was not
+    /// pending.
+    /// Marks a pending suggestion accepted with its queued write. Runs on
+    /// the caller's connection, inside the transaction that queues the write
+    /// ([`crate::notion::Hub::queue_with`]); `false` if it was decided
+    /// meanwhile.
+    pub fn accept_on(
+        conn: &rusqlite::Connection,
+        id: Uuid,
+        draft: &TaskDraft,
+        outbox_id: i64,
+        by: &str,
+    ) -> lifehub_store::Result<bool> {
+        let n = conn.execute(
             "UPDATE suggestions SET status = 'accepted', accepted_draft = ?2, outbox_id = ?3,
-                 decided_at = ?4
+                 decided_at = ?4, decided_by = ?5
              WHERE id = ?1 AND status = 'pending'",
             params![
                 id.to_string(),
                 serde_json::to_string(draft)?,
                 outbox_id,
-                Utc::now().to_rfc3339()
+                Utc::now().to_rfc3339(),
+                by
             ],
         )?;
         Ok(n == 1)
@@ -193,31 +235,56 @@ impl Store {
         Ok(())
     }
 
-    /// Returns false if it was not pending.
-    pub fn dismiss(&self, id: Uuid) -> anyhow::Result<bool> {
+    /// Marks a pending suggestion dismissed by `by`. Returns false if it was
+    /// not pending.
+    pub fn dismiss(&self, id: Uuid, by: &str) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
-            "UPDATE suggestions SET status = 'dismissed', decided_at = ?2
+            "UPDATE suggestions SET status = 'dismissed', decided_at = ?2, decided_by = ?3
              WHERE id = ?1 AND status = 'pending'",
-            params![id.to_string(), Utc::now().to_rfc3339()],
+            params![id.to_string(), Utc::now().to_rfc3339(), by],
         )?;
         Ok(n == 1)
     }
 
-    /// The task URL recorded in the audit log when an outbox entry was sent.
-    pub fn sent_url(&self, outbox_id: i64) -> anyhow::Result<Option<String>> {
-        let detail: Option<Option<String>> = self
+    /// Who accepted or dismissed the suggestion, if it was decided.
+    #[cfg(test)]
+    pub fn decided_by(&self, id: Uuid) -> anyhow::Result<Option<String>> {
+        Ok(self
             .db
             .conn()?
             .query_row(
-                "SELECT detail FROM audit_log WHERE outbox_id = ?1 ORDER BY id DESC LIMIT 1",
-                [outbox_id],
+                "SELECT decided_by FROM suggestions WHERE id = ?1",
+                [id.to_string()],
                 |r| r.get(0),
             )
+            .optional()?
+            .flatten())
+    }
+
+    /// The task URL recorded in the audit log when an outbox entry was sent.
+    pub fn sent_url(&self, outbox_id: i64) -> anyhow::Result<Option<String>> {
+        Ok(self.sent(outbox_id)?.and_then(|(_, url)| url))
+    }
+
+    /// The external id and URL of the task an outbox entry wrote, from the
+    /// audit log.
+    pub fn sent(&self, outbox_id: i64) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
+        let row: Option<(Option<String>, Option<String>)> = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT target, detail FROM audit_log WHERE outbox_id = ?1
+                 ORDER BY id DESC LIMIT 1",
+                [outbox_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        Ok(detail
-            .flatten()
-            .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
-            .and_then(|d| d["url"].as_str().map(str::to_owned)))
+        Ok(row.map(|(target, detail)| {
+            let url = detail
+                .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+                .and_then(|d| d["url"].as_str().map(str::to_owned));
+            (target, url)
+        }))
     }
 }
 
@@ -275,7 +342,12 @@ mod tests {
             .insert(&suggestion(), Some(cid), &GuessMeta::default())
             .unwrap();
         assert_eq!(a.suggestion.id, b.suggestion.id);
-        assert_eq!(st.list(SuggestionStatus::Pending, 10).unwrap().len(), 1);
+        assert_eq!(
+            st.list(SuggestionStatus::Pending, 10, |_| true)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -285,10 +357,12 @@ mod tests {
             .insert(&suggestion(), None, &GuessMeta::default())
             .unwrap()
             .suggestion;
-        assert!(st.dismiss(s.id).unwrap());
-        assert!(!st.dismiss(s.id).unwrap());
+        assert_eq!(st.decided_by(s.id).unwrap(), None);
+        assert!(st.dismiss(s.id, "edge").unwrap());
+        assert!(!st.dismiss(s.id, "hermes").unwrap());
         let row = st.get(s.id).unwrap().unwrap();
         assert_eq!(row.suggestion.status, SuggestionStatus::Dismissed);
+        assert_eq!(st.decided_by(s.id).unwrap().as_deref(), Some("edge"));
         assert!(st.get(Uuid::new_v4()).unwrap().is_none());
     }
 }

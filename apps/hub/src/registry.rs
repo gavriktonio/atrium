@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use chrono::{DateTime, SecondsFormat, Utc};
 use lifehub_core::api::{FormOptions, PersonOption, ProjectOption, TargetOption};
-use lifehub_core::model::{ContainerRef, Identity, Person, PersonId, Project};
+use lifehub_core::model::{ContainerRef, Identity, Person, PersonId, Project, ProjectId};
 use lifehub_notion::api::{PropertyValue, User};
 use lifehub_notion::client::Query;
 use lifehub_notion::discovery::{ContainerKind, DiscoveredContainer, slugify};
@@ -25,6 +25,8 @@ use lifehub_store::{Db, Migration};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::db;
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -64,15 +66,20 @@ struct Assignee {
     user: User,
 }
 
-/// A task database the hub can write to: mapped, in a writable account.
+/// A mapped task database. In [`Registry::targets`] the hub can write to
+/// it; in [`Registry::read_only`] it is in a read-only account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Target {
     pub container: ContainerRef,
     pub name: String,
+    /// The project's name, for labels.
     pub project: Option<String>,
     /// Who a task here can be assigned to.
     #[serde(default)]
     pub people: Vec<PersonId>,
+    /// The id of the project the database belongs to.
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,6 +88,15 @@ pub struct Registry {
     pub projects: Vec<Project>,
     pub people: Vec<Person>,
     pub targets: Vec<Target>,
+    /// Mapped task databases in read-only accounts (readable, never
+    /// written).
+    #[serde(default)]
+    pub read_only: Vec<Target>,
+    /// Accounts whose project discovery succeeded in this refresh, so an
+    /// account without projects really has none (empty in snapshots saved
+    /// before this was recorded: unknown).
+    #[serde(default)]
+    pub discovered: Vec<String>,
     pub refreshed_at: Option<DateTime<Utc>>,
 }
 
@@ -98,6 +114,29 @@ impl Registry {
 
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.id == id)
+    }
+
+    /// The account a project lives in: its page's, else its task
+    /// databases' (writable or read-only).
+    pub fn project_account(&self, id: &str) -> Option<String> {
+        let p = self.project(id)?;
+        if let Some(page) = &p.page {
+            return Some(page.container.account.clone());
+        }
+        // Without a page, only when every database of the project is in one
+        // account: a project spanning accounts has no single owner.
+        let mut accounts = p
+            .task_containers
+            .iter()
+            .chain(
+                self.read_only
+                    .iter()
+                    .filter(|t| t.project_id.as_deref() == Some(id))
+                    .map(|t| &t.container),
+            )
+            .map(|c| c.account.as_str());
+        let first = accounts.next()?;
+        accounts.all(|a| a == first).then(|| first.to_owned())
     }
 
     pub fn person(&self, id: &str) -> Option<&Person> {
@@ -259,6 +298,7 @@ impl Registry {
                     continue;
                 }
             };
+            reg.discovered.push(account.clone());
             let norm = |c: &ContainerRef| connector.container(&c.account, &c.container_id);
 
             // Database names and the project each belongs to, by normalised id.
@@ -293,24 +333,29 @@ impl Registry {
                 }
             }
 
-            // Only mapped databases in writable accounts can take a task.
-            if *writable {
-                for id in &task_dbs {
-                    let container = connector.container(account, id);
-                    match connector.mapper(&container).await {
-                        Ok(mapper) => {
-                            mappers.push((container.clone(), mapper));
-                            let (name, project) =
-                                names.get(id).cloned().unwrap_or_else(|| (id.clone(), None));
-                            reg.targets.push(Target {
-                                container,
-                                name,
-                                project,
-                                people: Vec::new(),
-                            });
+            // Only mapped databases in writable accounts can take a task;
+            // those in read-only accounts are listed for reading.
+            for id in &task_dbs {
+                let container = connector.container(account, id);
+                match connector.mapper(&container).await {
+                    Ok(mapper) => {
+                        let (name, project) =
+                            names.get(id).cloned().unwrap_or_else(|| (id.clone(), None));
+                        let target = Target {
+                            container: container.clone(),
+                            name,
+                            project,
+                            people: Vec::new(),
+                            project_id: None,
+                        };
+                        if *writable {
+                            mappers.push((container, mapper));
+                            reg.targets.push(target);
+                        } else {
+                            reg.read_only.push(target);
                         }
-                        Err(e) => tracing::debug!(account, id, error = %e, "not a target"),
                     }
+                    Err(e) => tracing::debug!(account, id, error = %e, "not mapped"),
                 }
             }
             reg.projects.extend(projects);
@@ -328,10 +373,6 @@ impl Registry {
             anyhow::bail!("every notion account failed discovery");
         }
 
-        for p in &mut reg.projects {
-            p.task_containers
-                .retain(|c| reg.targets.iter().any(|t| &t.container == c));
-        }
         // Project ids are unique per account; make them unique overall.
         let mut seen: Vec<String> = Vec::new();
         for p in &mut reg.projects {
@@ -344,6 +385,17 @@ impl Registry {
                 p.id = format!("{}-{account}", p.id);
             }
             seen.push(p.id.clone());
+        }
+        for t in reg.targets.iter_mut().chain(&mut reg.read_only) {
+            t.project_id = reg
+                .projects
+                .iter()
+                .find(|p| p.task_containers.contains(&t.container))
+                .map(|p| p.id.clone());
+        }
+        for p in &mut reg.projects {
+            p.task_containers
+                .retain(|c| reg.targets.iter().any(|t| &t.container == c));
         }
 
         for (container, mapper) in &mappers {
@@ -360,7 +412,9 @@ impl Registry {
                 );
             }
         }
-        let assignees: Vec<Assignee> = load_assignees(db)?
+        let store = db.clone();
+        let assignees: Vec<Assignee> = db::blocking(move || load_assignees(&store))
+            .await?
             .into_iter()
             .filter(|a| reg.targets.iter().any(|t| t.container == a.container))
             .collect();
@@ -393,19 +447,19 @@ async fn scan_assignees(
     let Some(property) = mapper.assignee_people_property() else {
         return Ok(0);
     };
-    let since: Option<String> = db
-        .conn()?
-        .query_row(
-            "SELECT edited_since FROM registry_assignee_scans
-             WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
-            params![
-                container.connector,
-                container.account,
-                container.container_id
-            ],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let (store, c) = (db.clone(), container.clone());
+    let since: Option<String> = db::blocking(move || -> anyhow::Result<_> {
+        Ok(store
+            .conn()?
+            .query_row(
+                "SELECT edited_since FROM registry_assignee_scans
+                 WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
+                params![c.connector, c.account, c.container_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })
+    .await?;
     let mut filter = vec![json!({ "property": property, "people": { "is_not_empty": true } })];
     // Notion keeps edit times to the minute, so the boundary is read again.
     if let Some(since) = &since {
@@ -424,45 +478,53 @@ async fn scan_assignees(
         .await?;
 
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    let mut conn = db.conn()?;
-    let tx = conn.transaction()?;
-    for page in &pages {
-        let Some(PropertyValue::People(users)) = page.properties.get(property) else {
-            continue;
-        };
-        for u in users.iter().filter(|u| u.kind.as_deref() != Some("bot")) {
+    // Who is assigned where, and the newest edit seen.
+    let users: Vec<(String, Option<String>)> = pages
+        .iter()
+        .filter_map(|page| match page.properties.get(property) {
+            Some(PropertyValue::People(users)) => Some(users),
+            _ => None,
+        })
+        .flatten()
+        .filter(|u| u.kind.as_deref() != Some("bot"))
+        .map(|u| {
+            let name = u.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            (normalize_id(&u.id), name.map(str::to_owned))
+        })
+        .collect();
+    let latest = pages.iter().map(|p| p.last_edited_time).max();
+    let (store, c) = (db.clone(), container.clone());
+    db::blocking(move || -> anyhow::Result<()> {
+        let mut conn = store.conn()?;
+        let tx = conn.transaction()?;
+        for (user_id, name) in &users {
             tx.execute(
                 "INSERT INTO registry_assignees
                      (connector, account, container_id, user_id, name, last_seen)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (connector, account, container_id, user_id) DO UPDATE
                  SET name = COALESCE(excluded.name, name), last_seen = excluded.last_seen",
+                params![c.connector, c.account, c.container_id, user_id, name, now],
+            )?;
+        }
+        if let Some(latest) = latest {
+            tx.execute(
+                "INSERT INTO registry_assignee_scans (connector, account, container_id, edited_since)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (connector, account, container_id) DO UPDATE
+                 SET edited_since = excluded.edited_since, scanned_at = datetime('now')",
                 params![
-                    container.connector,
-                    container.account,
-                    container.container_id,
-                    normalize_id(&u.id),
-                    u.name.as_deref().map(str::trim).filter(|n| !n.is_empty()),
-                    now
+                    c.connector,
+                    c.account,
+                    c.container_id,
+                    latest.to_rfc3339_opts(SecondsFormat::Millis, true)
                 ],
             )?;
         }
-    }
-    if let Some(latest) = pages.iter().map(|p| p.last_edited_time).max() {
-        tx.execute(
-            "INSERT INTO registry_assignee_scans (connector, account, container_id, edited_since)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (connector, account, container_id) DO UPDATE
-             SET edited_since = excluded.edited_since, scanned_at = datetime('now')",
-            params![
-                container.connector,
-                container.account,
-                container.container_id,
-                latest.to_rfc3339_opts(SecondsFormat::Millis, true)
-            ],
-        )?;
-    }
-    tx.commit()?;
+        tx.commit()?;
+        Ok(())
+    })
+    .await?;
     Ok(pages.len())
 }
 
@@ -602,6 +664,7 @@ mod tests {
             name: container.container_id.clone(),
             project: None,
             people: Vec::new(),
+            project_id: None,
         };
         let project = |id: &str, targets: Vec<ContainerRef>| Project {
             id: id.into(),
@@ -781,5 +844,59 @@ mod tests {
             Some("anton-gavrilov")
         );
         assert_eq!(back.resolve_me("someone"), None);
+    }
+
+    #[test]
+    fn a_page_less_project_spanning_accounts_has_no_single_account() {
+        let db_in = |account: &str, id: &str| ContainerRef {
+            connector: "notion".into(),
+            account: account.into(),
+            container_id: id.into(),
+        };
+        let project = |id: &str, containers: Vec<ContainerRef>| Project {
+            id: id.into(),
+            name: id.into(),
+            aliases: vec![],
+            keywords: vec![],
+            page: None,
+            task_containers: containers,
+            calendar_containers: vec![],
+            people: vec![],
+        };
+        let reg = Registry {
+            projects: vec![
+                project("one", vec![db_in("personal", "a"), db_in("personal", "b")]),
+                project("mixed", vec![db_in("personal", "c")]),
+            ],
+            read_only: vec![Target {
+                container: db_in("work", "d"),
+                name: "Tasks".into(),
+                project: Some("mixed".into()),
+                people: vec![],
+                project_id: Some("mixed".into()),
+            }],
+            ..Registry::default()
+        };
+        assert_eq!(reg.project_account("one").as_deref(), Some("personal"));
+        assert_eq!(reg.project_account("mixed"), None);
+        assert_eq!(reg.project_account("unknown"), None);
+    }
+
+    #[test]
+    fn snapshots_without_discovered_accounts_still_load() {
+        let old: Registry = serde_json::from_str(
+            r#"{"projects": [], "people": [], "targets": [], "refreshed_at": null}"#,
+        )
+        .unwrap();
+        assert!(old.discovered.is_empty());
+        let db = Db::open_in_memory().unwrap();
+        db.migrate(MIGRATIONS).unwrap();
+        Registry {
+            discovered: vec!["work".into()],
+            ..Registry::default()
+        }
+        .save(&db)
+        .unwrap();
+        assert_eq!(Registry::load(&db).unwrap().unwrap().discovered, ["work"]);
     }
 }

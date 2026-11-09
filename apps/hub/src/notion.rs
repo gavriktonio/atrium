@@ -13,6 +13,7 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use clap::Subcommand;
+use lifehub_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use lifehub_core::config::{Config, NotionAccount};
 use lifehub_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
 use lifehub_core::model::{Priority, SourceRef, Task, TaskDraft, TaskStatus};
@@ -20,11 +21,14 @@ use lifehub_notion::idempotency::{IdempotencyStore, KeyState};
 use lifehub_notion::schema::Schema;
 use lifehub_notion::{NotionConnector, NotionOptions};
 use lifehub_store::audit::AuditRecord;
-use lifehub_store::outbox::{Enqueued, Entry, NewEntry, Outbox, Retry, Status};
+use lifehub_store::outbox::{Claim, Enqueued, Entry, NewEntry, Outbox, Retry, Status};
 use lifehub_store::{Db, Migration};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::db;
+use crate::tokens::CLI_ACTOR;
 
 pub const MIGRATIONS: &[Migration] = &[Migration {
     name: "notion/0001_idempotency",
@@ -187,7 +191,7 @@ impl IdempotencyStore for SqliteIdempotencyStore {
 }
 
 /// What a queued Notion write does. Stored as the outbox payload.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Write {
     Create {
@@ -199,7 +203,22 @@ pub enum Write {
         status: Option<TaskStatus>,
         priority: Option<Priority>,
         due: Option<NaiveDate>,
+        /// Removes the due date (`due` is then None).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_due: bool,
     },
+}
+
+/// The outbox payload: the write, and who asked for it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Queued {
+    #[serde(flatten)]
+    pub write: Write,
+    /// The principal that queued the write (an API token's name, or `cli`).
+    /// Copied into the audit record. Absent in entries queued before it was
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
 }
 
 /// What happened to one outbox entry when it was sent.
@@ -258,6 +277,11 @@ pub struct Hub {
     /// One flush at a time, so a caller waiting for its own write sees the
     /// outcome instead of finding the entry claimed by another flush.
     flushing: tokio::sync::Mutex<()>,
+    /// Where sent tasks are copied so reads see them before the next sync
+    /// (the service sets it; the CLI has none).
+    tasks: Option<crate::tasks::Cache>,
+    /// Where finished writes are announced (the service sets it).
+    events: Option<crate::events::Bus>,
 }
 
 impl Hub {
@@ -279,6 +303,8 @@ impl Hub {
             connector,
             outbox: Outbox::new(db),
             flushing: tokio::sync::Mutex::new(()),
+            tasks: None,
+            events: None,
         })
     }
 
@@ -298,7 +324,57 @@ impl Hub {
             connector,
             outbox: Outbox::new(db),
             flushing: tokio::sync::Mutex::new(()),
+            tasks: None,
+            events: None,
         })
+    }
+
+    /// Copies every task this hub writes into `cache`.
+    pub fn with_task_cache(mut self, cache: crate::tasks::Cache) -> Self {
+        self.tasks = Some(cache);
+        self
+    }
+
+    /// Announces every finished write on `events`.
+    pub fn with_events(mut self, events: crate::events::Bus) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    /// The configured Notion accounts.
+    pub fn accounts(&self) -> &[NotionAccount] {
+        &self.config.notion
+    }
+
+    /// Whether `id` is a configured account with `writable: true`.
+    pub fn is_writable(&self, id: &str) -> bool {
+        self.require_writable(id).is_ok()
+    }
+
+    fn emit(&self, event: HubEvent) {
+        if let Some(events) = &self.events {
+            events.emit(event);
+        }
+    }
+
+    fn finished(&self, outbox_id: i64, account: &str, task: Option<&SourceRef>) {
+        if let Some(t) = task {
+            self.emit(HubEvent::TaskChanged {
+                account: account.to_owned(),
+                database: database_ref(&t.container),
+                task: Some(task_ref(t)),
+            });
+        }
+        self.emit(HubEvent::WriteFinished {
+            outbox_id,
+            account: account.to_owned(),
+            status: if task.is_some() {
+                WriteStatus::Sent
+            } else {
+                WriteStatus::Failed
+            },
+            task: task.map(task_ref),
+        });
     }
 
     pub fn connector(&self) -> &NotionConnector {
@@ -389,6 +465,7 @@ impl Hub {
                     status: status.as_deref().map(parse).transpose()?,
                     priority: priority.as_deref().map(parse).transpose()?,
                     due,
+                    clear_due: false,
                 };
                 self.queue_and_send(&account, "task.update", write, key)
                     .await
@@ -472,23 +549,43 @@ impl Hub {
         Ok(())
     }
 
-    /// Queues a write for a writable account. Idempotent on `key`.
+    /// Queues a write for a writable account on behalf of `actor`, which
+    /// the audit record names. Idempotent on `key`.
     pub fn queue(
         &self,
         account: &str,
         action: &str,
         write: &Write,
         key: &str,
+        actor: &str,
     ) -> anyhow::Result<Enqueued> {
+        let queued = self.queue_with(account, action, write, key, actor, |_, _| Ok(true))?;
+        Ok(queued.expect("kept unconditionally"))
+    }
+
+    /// [`Self::queue`], atomically with `then` (see
+    /// [`Outbox::enqueue_with`]): `None` when `then` declined.
+    pub fn queue_with(
+        &self,
+        account: &str,
+        action: &str,
+        write: &Write,
+        key: &str,
+        actor: &str,
+        then: impl FnOnce(&rusqlite::Connection, i64) -> lifehub_store::Result<bool>,
+    ) -> anyhow::Result<Option<Enqueued>> {
         self.require_writable(account)?;
         let connector = format!("notion:{account}");
-        let payload = serde_json::to_value(write)?;
-        Ok(self.outbox.enqueue(&NewEntry {
+        // The flattened form of [`Queued`].
+        let mut payload = serde_json::to_value(write)?;
+        payload["actor"] = actor.into();
+        let entry = NewEntry {
             idempotency_key: key,
             connector: &connector,
             action,
             payload: &payload,
-        })?)
+        };
+        Ok(self.outbox.enqueue_with(&entry, then)?)
     }
 
     async fn queue_and_send(
@@ -499,7 +596,7 @@ impl Hub {
         key: Option<String>,
     ) -> anyhow::Result<()> {
         let key = key.unwrap_or_else(|| format!("cli:{}", uuid::Uuid::new_v4()));
-        let queued = self.queue(account, action, &write, &key)?;
+        let queued = self.queue(account, action, &write, &key, CLI_ACTOR)?;
         println!("queued outbox #{} (key {key})", queued.id());
         self.flush(account).await.into_result()
     }
@@ -557,15 +654,20 @@ impl Hub {
         if self.require_writable(account).is_err() {
             // Fail everything queued, including writes still backing off,
             // so nothing is sent if the account is made writable again.
-            let n = self
-                .outbox
-                .cancel_pending(&connector, "notion account is read-only")?;
+            let (outbox, c) = (self.outbox.clone(), connector.clone());
+            let n = db::blocking(move || outbox.cancel_pending(&c, "notion account is read-only"))
+                .await?;
             if n > 0 {
                 bail!("failed {n} queued write(s) for read-only notion account {account:?}");
             }
             return Ok(());
         }
-        while let Some(entry) = self.outbox.claim(Some(&connector), 1, LEASE)?.pop() {
+        loop {
+            let (outbox, c) = (self.outbox.clone(), connector.clone());
+            let claimed = db::blocking(move || outbox.claim(Some(&c), 1, LEASE)).await?;
+            let Some(entry) = claimed.into_iter().next() else {
+                break;
+            };
             let (outbox_id, action) = (entry.id, entry.action.clone());
             match self.send(account, &connector, entry).await {
                 Ok(sent) => flush.reports.push(SendReport {
@@ -581,17 +683,39 @@ impl Hub {
         Ok(())
     }
 
+    /// Fails a claimed entry, off the runtime ([`db::blocking`]).
+    async fn fail(&self, claim: Claim, error: String, retry: Retry) -> anyhow::Result<Status> {
+        let outbox = self.outbox.clone();
+        Ok(db::blocking(move || outbox.fail(claim, &error, retry)).await?)
+    }
+
     async fn send(&self, account: &str, connector: &str, entry: Entry) -> anyhow::Result<Sent> {
         let claim = entry.claim();
+        let sent = self.send_entry(account, connector, entry).await;
+        match &sent {
+            Ok(Sent::Done(task)) => self.finished(claim.id(), account, Some(&task.source)),
+            Ok(Sent::WillRetry(_)) => {}
+            Ok(Sent::GaveUp(_)) | Err(_) => self.finished(claim.id(), account, None),
+        }
+        sent
+    }
+
+    async fn send_entry(
+        &self,
+        account: &str,
+        connector: &str,
+        entry: Entry,
+    ) -> anyhow::Result<Sent> {
+        let claim = entry.claim();
         if let Err(e) = self.require_writable(account) {
-            self.outbox.fail(claim, &e.to_string(), Retry::Never)?;
+            self.fail(claim, e.to_string(), Retry::Never).await?;
             return Err(e);
         }
-        let write: Write = match serde_json::from_value(entry.payload.clone()) {
-            Ok(w) => w,
+        let Queued { write, actor } = match serde_json::from_value(entry.payload.clone()) {
+            Ok(q) => q,
             Err(e) => {
                 let msg = format!("bad payload: {e}");
-                self.outbox.fail(claim, &msg, Retry::Never)?;
+                self.fail(claim, msg.clone(), Retry::Never).await?;
                 return Ok(Sent::GaveUp(msg));
             }
         };
@@ -604,7 +728,7 @@ impl Hub {
         let target_ok = target.is_some_and(|t| t.connector == "notion" && t.account == account);
         if !target_ok {
             let msg = format!("write target {target:?} is not in notion account {account:?}");
-            self.outbox.fail(claim, &msg, Retry::Never)?;
+            self.fail(claim, msg.clone(), Retry::Never).await?;
             bail!(msg);
         }
         let dispatch = async {
@@ -620,12 +744,17 @@ impl Hub {
                     status,
                     priority,
                     due,
+                    clear_due,
                 } => {
                     let patch = TaskPatch {
                         title: title.clone(),
                         status: status.clone(),
                         priority: *priority,
-                        due: due.map(Some),
+                        due: if *clear_due {
+                            Some(None)
+                        } else {
+                            due.map(Some)
+                        },
                     };
                     self.connector.update_task(task, &patch).await
                 }
@@ -641,21 +770,33 @@ impl Hub {
             });
         match result {
             Ok(task) => {
-                let detail = json!({ "title": task.title, "url": task.url });
-                self.outbox.complete(
-                    claim,
-                    &AuditRecord {
-                        connector,
-                        action: &entry.action,
-                        target: Some(&task.source.external_id),
-                        detail: Some(&detail),
-                    },
-                )?;
+                let detail = json!({ "title": task.title, "url": task.url, "actor": actor });
+                let (outbox, cache) = (self.outbox.clone(), self.tasks.clone());
+                let (connector, action) = (connector.to_owned(), entry.action.clone());
+                let task = db::blocking(move || -> anyhow::Result<Task> {
+                    outbox.complete(
+                        claim,
+                        &AuditRecord {
+                            connector: &connector,
+                            action: &action,
+                            target: Some(&task.source.external_id),
+                            detail: Some(&detail),
+                        },
+                    )?;
+                    if let Some(cache) = &cache
+                        && let Err(e) = cache.upsert(&task)
+                    {
+                        // The next sync picks it up anyway.
+                        tracing::warn!(error = %e, "cannot cache the written task");
+                    }
+                    Ok(task)
+                })
+                .await?;
                 Ok(Sent::Done(Box::new(task)))
             }
             Err(e) => {
                 let retry = retry_for(&e);
-                let status = self.outbox.fail(claim, &e.to_string(), retry)?;
+                let status = self.fail(claim, e.to_string(), retry).await?;
                 Ok(match status {
                     Status::Pending => Sent::WillRetry(e.to_string()),
                     _ => Sent::GaveUp(e.to_string()),
@@ -809,5 +950,34 @@ mod tests {
         // The public `flush` command covers read-only accounts too.
         assert!(hub.run(NotionCommand::Flush).await.is_err());
         assert_eq!(hub.outbox.counts().unwrap(), vec![(Status::Failed, 1)]);
+    }
+
+    #[test]
+    fn queued_payloads_carry_the_actor_and_old_ones_still_load() {
+        let db = Db::open_in_memory().unwrap();
+        let hub = Hub::open(config(true), Path::new("config/example.yaml"), db).unwrap();
+        let write = Write::Create {
+            draft: TaskDraft {
+                title: "x".into(),
+                due: NaiveDate::from_ymd_opt(2026, 11, 13),
+                ..TaskDraft::default()
+            },
+        };
+        let queued = hub
+            .queue("personal", "task.create", &write, "k4", "hermes")
+            .unwrap();
+        let entry = hub.outbox.get(queued.id()).unwrap().unwrap();
+        assert_eq!(entry.payload["op"], "create");
+        let q: Queued = serde_json::from_value(entry.payload).unwrap();
+        assert_eq!(q.actor.as_deref(), Some("hermes"));
+        let Write::Create { draft } = q.write else {
+            panic!("not a create")
+        };
+        assert_eq!(draft.due, NaiveDate::from_ymd_opt(2026, 11, 13));
+
+        // Entries queued before the actor was recorded.
+        let old: Queued = serde_json::from_value(serde_json::to_value(&write).unwrap()).unwrap();
+        assert_eq!(old.actor, None);
+        assert!(matches!(old.write, Write::Create { .. }));
     }
 }

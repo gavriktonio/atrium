@@ -592,10 +592,20 @@ impl NotionClient {
 
     /// All direct children of a block or page.
     pub async fn block_children_all(&self, id: &str) -> NResult<Vec<Block>> {
+        self.block_children_up_to(id, usize::MAX).await
+    }
+
+    /// The first `max` direct children of a block or page; stops paging
+    /// once it has them.
+    pub async fn block_children_up_to(&self, id: &str, max: usize) -> NResult<Vec<Block>> {
         let mut out = Vec::new();
+        if max == 0 {
+            return Ok(out);
+        }
         let mut cursor: Option<String> = None;
         loop {
-            let mut query = vec![("page_size", "100".to_owned())];
+            let size = (max - out.len()).min(100);
+            let mut query = vec![("page_size", size.to_string())];
             if let Some(c) = &cursor {
                 query.push(("start_cursor", c.clone()));
             }
@@ -609,6 +619,10 @@ impl NotionClient {
                 )
                 .await?;
             out.extend(page.results);
+            if out.len() >= max {
+                out.truncate(max);
+                return Ok(out);
+            }
             match (page.has_more, page.next_cursor) {
                 (true, Some(c)) => cursor = Some(c),
                 _ => return Ok(out),
@@ -1016,5 +1030,47 @@ mod tests {
         let before = Instant::now();
         l.acquire().await;
         assert!(before.elapsed() >= Duration::from_secs(5));
+    }
+    #[tokio::test]
+    async fn block_children_up_to_stops_paging_at_the_cap() {
+        use wiremock::matchers::query_param;
+        let server = MockServer::start().await;
+        let blocks = |from: usize, n: usize| -> Vec<Value> {
+            (from..from + n)
+                .map(|i| json!({ "object": "block", "id": format!("b{i}"), "type": "paragraph", "paragraph": {} }))
+                .collect()
+        };
+        Mock::given(method("GET"))
+            .and(path("/v1/blocks/p1/children"))
+            .and(query_param("page_size", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "list", "results": blocks(0, 100), "next_cursor": "c2", "has_more": true
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/blocks/p1/children"))
+            .and(query_param("page_size", "30"))
+            .and(query_param("start_cursor", "c2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "list", "results": blocks(100, 30), "next_cursor": "c3", "has_more": true
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let got = client(&server)
+            .block_children_up_to("p1", 130)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 130);
+        assert_eq!(got[129].id, "b129");
+        assert!(
+            client(&server)
+                .block_children_up_to("p1", 0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

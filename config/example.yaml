@@ -9,6 +9,9 @@ hub:
   # Your own person (id, name or email from `lifehub-hub registry`).
   me: Anton Gavrilov
   timezone: Europe/Amsterdam
+  # Browser origins allowed to call /mcp. Native MCP clients send no Origin;
+  # by default any request that carries one is refused.
+  # mcp_allowed_origins: ["https://dashboard.example:443"]
 
 notion:
   - id: personal

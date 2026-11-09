@@ -31,13 +31,13 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [x] Project discovery: crawl project pages → child task/calendar databases → project registry
 - [x] Schema introspection + mapping engine (two-way value maps, Notion users, passthrough)
 - [ ] Mapping wizard (CLI): AI drafts the mapping YAML, the human reviews it (heuristic draft done: `notion-dev draft-mapping`)
-- [ ] Incremental sync into the canonical store; outbox + audit log for writes (connector side done: `task_changes`, idempotent `create_task`)
-- [ ] CLI: `lifehub tasks today`, `lifehub task create`
+- [x] Incremental sync into the canonical store (local task cache, every 60 s, hourly full pass for removals); outbox + audit log for writes
+- [x] CLI: `lifehub-hub tasks today|list|sync`, `lifehub-hub notion create-task`
 
 ## M2: AI layer + knowledge base foundation
 - [x] AI router: Qwen over tailnet → cloud fallback (ChatGPT subscription via Codex, or OpenAI API); structured output; prompt templates in the repo (ADR 0008)
 - [x] Knowledge base core: document model, ingestion interface (any source can push docs), chunking, FTS5 + `sqlite-vec`, embeddings provider (Qwen3-Embedding-0.6B on the Mac/PC, ADR 0008)
-- [ ] First ingestion source: the personal Notion project pages (base layer)
+- [x] First ingestion source: the Notion project pages, every account (`lifehub-hub kb ingest|search|stats`)
 - [x] Jobs: `guess_task_properties(selection, context, source_app)` → project, database, assignee, priority, due, title
 - [ ] Eval set built from real captures (harness + 14 invented cases done; add real, anonymised captures)
 
@@ -52,10 +52,14 @@ Split so a Windows backend can follow (ADR 0009).
 - [ ] Windows capture backend (UI Automation) and its probe run
 
 ## M4: API, MCP, T3 and Hermes
-- [ ] REST + SSE API with scoped tokens (the capture routes exist since M3, behind one token)
-- [ ] MCP server: `today`, `list_tasks`, `create_task`, `update_task`, `search_context`, `create_suggestion`, `upcoming_events`
-- [ ] Register it in Claude Code / Codex on the Mac and PC; add a T3 skill
-- [ ] Hermes `mcp_servers` entry pointing at lifehub
+Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](clients.md).
+- [x] Per-client tokens with scopes (`lifehub-hub token create|list|revoke`); the M3 token keeps working
+- [x] REST task routes + SSE `/v1/events`, one service layer shared with MCP
+- [x] MCP server at `/mcp` (Streamable HTTP): `today`, `list_tasks`, `get_task`, `list_projects`, `create_task`, `update_task`, `create_suggestion`, `search_context`
+- [x] T3 skill (`integrations/skills/lifehub`)
+- [ ] Register it in Claude Code / Codex on the Mac and PC (needs port 7410 in the tailnet policy, and a token per client)
+- [ ] Hermes `mcp_servers` entry pointing at lifehub (the user adds it; lifehub never edits Hermes's config)
+- [ ] `upcoming_events`: waits for a calendar source (M5)
 
 ## M5: Meetings
 - [ ] Edge app: OpenWhispr watcher (read-only DB)

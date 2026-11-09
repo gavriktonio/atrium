@@ -88,6 +88,18 @@ pub struct Stats {
     pub space: Option<String>,
 }
 
+/// A search hit with its source, account and best chunk.
+#[derive(Debug, Clone)]
+pub struct ScopedHit {
+    pub hit: SearchHit,
+    pub source: String,
+    /// The document's `metadata.account`, if it has one.
+    pub account: Option<String>,
+    /// Heading path and full text of the best-matching chunk.
+    pub heading: String,
+    pub text: String,
+}
+
 #[derive(Clone)]
 struct PendingEmbedding {
     chunk_id: i64,
@@ -298,6 +310,173 @@ impl Kb {
         .await
     }
 
+    /// Hybrid search like [`KnowledgeBase::search`], returning each hit's
+    /// source, account and best chunk too. With `accounts`, only documents
+    /// whose `metadata.account` is in the list match (documents without an
+    /// account never do), e.g. to honour a token's account scopes.
+    pub async fn search_scoped(
+        &self,
+        query: &SearchQuery,
+        accounts: Option<&[String]>,
+    ) -> Result<Vec<ScopedHit>> {
+        let limit = if query.limit == 0 { 10 } else { query.limit };
+        let candidates = (limit * CANDIDATES_PER_HIT).max(20);
+
+        let query_vec = match &self.space {
+            Some(space) if !query.text.trim().is_empty() => {
+                match space.embedder.embed_query(&query.text).await {
+                    Ok(v) => Some((space.table.clone(), vector_bytes(&v))),
+                    Err(e) => {
+                        tracing::warn!("kb: vector search skipped: {e}");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let fts = Self::fts_query(&query.text);
+        let project = query.project.clone();
+        let sources = query.sources.clone();
+        let accounts = accounts.map(<[String]>::to_vec);
+
+        self.blocking(move |conn| {
+            // Filters shared by both rankings, applied on the joined document.
+            let mut filter = String::new();
+            let mut filter_params: Vec<String> = Vec::new();
+            if let Some(p) = &project {
+                filter.push_str(" AND d.project = ?");
+                filter_params.push(p.clone());
+            }
+            if !sources.is_empty() {
+                filter.push_str(&format!(
+                    " AND d.source IN ({})",
+                    vec!["?"; sources.len()].join(", ")
+                ));
+                filter_params.extend(sources.iter().cloned());
+            }
+            if let Some(accounts) = &accounts {
+                if accounts.is_empty() {
+                    filter.push_str(" AND 0");
+                } else {
+                    filter.push_str(&format!(
+                        " AND json_extract(d.metadata, '$.account') IN ({})",
+                        vec!["?"; accounts.len()].join(", ")
+                    ));
+                    filter_params.extend(accounts.iter().cloned());
+                }
+            }
+
+            // chunk id -> (fused score, snippet)
+            let mut scores: HashMap<i64, f32> = HashMap::new();
+            let mut snippets: HashMap<i64, String> = HashMap::new();
+
+            if let Some(fts) = &fts {
+                let sql = format!(
+                    "SELECT c.id, snippet(kb_fts, 2, '', '', '…', 32)
+                     FROM kb_fts JOIN kb_chunks c ON c.id = kb_fts.rowid
+                     JOIN kb_documents d ON d.id = c.document_id
+                     WHERE kb_fts MATCH ?{filter}
+                     ORDER BY bm25(kb_fts, 4.0, 2.0, 1.0) LIMIT {candidates}"
+                );
+                let mut stmt = conn.prepare(&sql).map_err(store_err)?;
+                let params = std::iter::once(fts.clone()).chain(filter_params.iter().cloned());
+                let rows = stmt
+                    .query_map(params_from_iter(params), |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(store_err)?;
+                for (rank, row) in rows.enumerate() {
+                    let (id, snippet) = row.map_err(store_err)?;
+                    *scores.entry(id).or_default() += 1.0 / (RRF_K + rank as f32 + 1.0);
+                    snippets.insert(id, snippet);
+                }
+            }
+
+            if let Some((table, bytes)) = &query_vec {
+                let ids = vector_ranked(
+                    conn,
+                    table,
+                    bytes,
+                    project.as_deref(),
+                    &sources,
+                    accounts.as_deref(),
+                    candidates,
+                )?;
+                let mut check = conn
+                    .prepare(&format!(
+                        "SELECT 1 FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
+                         WHERE c.id = ?{filter}"
+                    ))
+                    .map_err(store_err)?;
+                let mut rank = 0;
+                for id in ids {
+                    let params = std::iter::once(rusqlite::types::Value::from(id))
+                        .chain(filter_params.iter().cloned().map(Into::into));
+                    let ok = check.exists(params_from_iter(params)).map_err(store_err)?;
+                    if ok {
+                        *scores.entry(id).or_default() += 1.0 / (RRF_K + rank as f32 + 1.0);
+                        rank += 1;
+                    }
+                }
+            }
+
+            // Best chunk per document.
+            let mut ranked: Vec<(i64, f32)> = scores.into_iter().collect();
+            ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            let mut seen = std::collections::HashSet::new();
+            let mut hits = Vec::new();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT d.id, d.title, d.url, d.project, c.text, d.source,
+                         json_extract(d.metadata, '$.account'), c.heading
+                     FROM kb_chunks c
+                     JOIN kb_documents d ON d.id = c.document_id WHERE c.id = ?1",
+                )
+                .map_err(store_err)?;
+            for (chunk_id, score) in ranked {
+                if hits.len() >= limit {
+                    break;
+                }
+                let (doc_id, title, url, project, text, source, account, heading) = stmt
+                    .query_row([chunk_id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, String>(7)?,
+                        ))
+                    })
+                    .map_err(store_err)?;
+                if !seen.insert(doc_id.clone()) {
+                    continue;
+                }
+                let snippet = snippets
+                    .remove(&chunk_id)
+                    .unwrap_or_else(|| text.chars().take(240).collect());
+                hits.push(ScopedHit {
+                    hit: SearchHit {
+                        document_id: doc_id,
+                        title,
+                        snippet,
+                        url,
+                        project,
+                        score,
+                    },
+                    source,
+                    account,
+                    heading,
+                    text,
+                });
+            }
+            Ok(hits)
+        })
+        .await
+    }
+
     fn fts_query(text: &str) -> Option<String> {
         let terms: Vec<String> = text
             .split(|c: char| !c.is_alphanumeric())
@@ -392,17 +571,25 @@ fn insert_vector(
 
 /// Nearest chunks to the query vector, best first, at most `candidates`.
 ///
-/// Filters run inside the KNN (vec0 metadata columns), so they apply before
-/// the top-k cut: with several sources there is one KNN per source and the
-/// results are merged by distance.
+/// Filters run inside the KNN, so they apply before the top-k cut and
+/// excluded chunks can never crowd out allowed ones: project and source
+/// through vec0 metadata columns (with several sources there is one KNN per
+/// source and the results are merged by distance), accounts through a
+/// `chunk_id IN (...)` constraint, which vec0 applies while it scans. With
+/// `accounts`, only chunks of documents whose `metadata.account` is listed
+/// match, as in [`Kb::search_scoped`].
 fn vector_ranked(
     conn: &Connection,
     table: &str,
     query: &[u8],
     project: Option<&str>,
     sources: &[String],
+    accounts: Option<&[String]>,
     candidates: usize,
 ) -> Result<Vec<i64>> {
+    if accounts.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
+    }
     let mut unique: Vec<&str> = sources.iter().map(String::as_str).collect();
     unique.sort_unstable();
     unique.dedup();
@@ -425,6 +612,15 @@ fn vector_ranked(
         if let Some(s) = source {
             sql.push_str(" AND v.source = ?");
             params.push(s.to_string().into());
+        }
+        if let Some(accounts) = accounts {
+            sql.push_str(&format!(
+                " AND v.chunk_id IN (SELECT c.id FROM kb_chunks c
+                     JOIN kb_documents d ON d.id = c.document_id
+                     WHERE json_extract(d.metadata, '$.account') IN ({}))",
+                vec!["?"; accounts.len()].join(", ")
+            ));
+            params.extend(accounts.iter().map(|a| a.clone().into()));
         }
         let mut stmt = conn.prepare(&sql).map_err(store_err)?;
         let rows = stmt
@@ -609,132 +805,8 @@ impl KnowledgeBase for Kb {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
-        let limit = if query.limit == 0 { 10 } else { query.limit };
-        let candidates = (limit * CANDIDATES_PER_HIT).max(20);
-
-        let query_vec = match &self.space {
-            Some(space) if !query.text.trim().is_empty() => {
-                match space.embedder.embed_query(&query.text).await {
-                    Ok(v) => Some((space.table.clone(), vector_bytes(&v))),
-                    Err(e) => {
-                        tracing::warn!("kb: vector search skipped: {e}");
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        let fts = Self::fts_query(&query.text);
-        let project = query.project.clone();
-        let sources = query.sources.clone();
-
-        self.blocking(move |conn| {
-            // Filters shared by both rankings, applied on the joined document.
-            let mut filter = String::new();
-            let mut filter_params: Vec<String> = Vec::new();
-            if let Some(p) = &project {
-                filter.push_str(" AND d.project = ?");
-                filter_params.push(p.clone());
-            }
-            if !sources.is_empty() {
-                filter.push_str(&format!(
-                    " AND d.source IN ({})",
-                    vec!["?"; sources.len()].join(", ")
-                ));
-                filter_params.extend(sources.iter().cloned());
-            }
-
-            // chunk id -> (fused score, snippet)
-            let mut scores: HashMap<i64, f32> = HashMap::new();
-            let mut snippets: HashMap<i64, String> = HashMap::new();
-
-            if let Some(fts) = &fts {
-                let sql = format!(
-                    "SELECT c.id, snippet(kb_fts, 2, '', '', '…', 32)
-                     FROM kb_fts JOIN kb_chunks c ON c.id = kb_fts.rowid
-                     JOIN kb_documents d ON d.id = c.document_id
-                     WHERE kb_fts MATCH ?{filter}
-                     ORDER BY bm25(kb_fts, 4.0, 2.0, 1.0) LIMIT {candidates}"
-                );
-                let mut stmt = conn.prepare(&sql).map_err(store_err)?;
-                let params = std::iter::once(fts.clone()).chain(filter_params.iter().cloned());
-                let rows = stmt
-                    .query_map(params_from_iter(params), |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                    })
-                    .map_err(store_err)?;
-                for (rank, row) in rows.enumerate() {
-                    let (id, snippet) = row.map_err(store_err)?;
-                    *scores.entry(id).or_default() += 1.0 / (RRF_K + rank as f32 + 1.0);
-                    snippets.insert(id, snippet);
-                }
-            }
-
-            if let Some((table, bytes)) = &query_vec {
-                let ids =
-                    vector_ranked(conn, table, bytes, project.as_deref(), &sources, candidates)?;
-                let mut check = conn
-                    .prepare(&format!(
-                        "SELECT 1 FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
-                         WHERE c.id = ?{filter}"
-                    ))
-                    .map_err(store_err)?;
-                let mut rank = 0;
-                for id in ids {
-                    let params = std::iter::once(rusqlite::types::Value::from(id))
-                        .chain(filter_params.iter().cloned().map(Into::into));
-                    let ok = check.exists(params_from_iter(params)).map_err(store_err)?;
-                    if ok {
-                        *scores.entry(id).or_default() += 1.0 / (RRF_K + rank as f32 + 1.0);
-                        rank += 1;
-                    }
-                }
-            }
-
-            // Best chunk per document.
-            let mut ranked: Vec<(i64, f32)> = scores.into_iter().collect();
-            ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-            let mut seen = std::collections::HashSet::new();
-            let mut hits = Vec::new();
-            let mut stmt = conn
-                .prepare(
-                    "SELECT d.id, d.title, d.url, d.project, c.text FROM kb_chunks c
-                     JOIN kb_documents d ON d.id = c.document_id WHERE c.id = ?1",
-                )
-                .map_err(store_err)?;
-            for (chunk_id, score) in ranked {
-                if hits.len() >= limit {
-                    break;
-                }
-                let (doc_id, title, url, project, text): (
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    String,
-                ) = stmt
-                    .query_row([chunk_id], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                    })
-                    .map_err(store_err)?;
-                if !seen.insert(doc_id.clone()) {
-                    continue;
-                }
-                let snippet = snippets
-                    .remove(&chunk_id)
-                    .unwrap_or_else(|| text.chars().take(240).collect());
-                hits.push(SearchHit {
-                    document_id: doc_id,
-                    title,
-                    snippet,
-                    url,
-                    project,
-                    score,
-                });
-            }
-            Ok(hits)
-        })
-        .await
+        let hits = self.search_scoped(query, None).await?;
+        Ok(hits.into_iter().map(|h| h.hit).collect())
     }
 }
 

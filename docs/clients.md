@@ -1,0 +1,185 @@
+# Connecting clients
+
+How Claude Code, Codex, T3 agents and Hermes connect to the hub's MCP
+server, and how the REST API is reached. The decisions behind it are in
+[ADR 0010](adr/0010-api-access-and-mcp.md).
+
+| | |
+|---|---|
+| MCP endpoint | `http://hermes-live:7410/mcp` (Streamable HTTP) |
+| REST base | `http://hermes-live:7410/v1` |
+| Auth | `Authorization: Bearer <token>`, one token per client |
+| Reachable from | the tailnet only |
+
+## 1. Allow port 7410 on the tailnet (once)
+Other machines time out on 7410 until the Tailscale access policy allows
+it. See [deploy.md](deploy.md#tailnet-access). Check from the Mac:
+
+```sh
+curl -fsS http://hermes-live:7410/health
+```
+
+## 2. Create a token per client
+On the VPS, as the `lifehub` user (see [deploy.md](deploy.md#running-hub-commands-on-the-vps)
+for the full `runuser` incantation):
+
+```sh
+lifehub-hub token create claude-mac \
+  --scope tasks:read --scope tasks:write:personal \
+  --scope suggestions:write --scope search
+```
+
+It prints the token once. Store it in the client machine's keychain or a
+git-ignored env file, never in a repo.
+
+Suggested tokens:
+
+| Client | Name | Scopes |
+|---|---|---|
+| Claude Code / T3 on the Mac | `claude-mac` | `tasks:read tasks:write:personal suggestions:write search` |
+| Codex on the Mac | `codex-mac` | same |
+| Claude Code / Codex on the PC | `agents-pc` | same |
+| Hermes | `hermes` | same (ADR 0004: Hermes is owner-only, so a normal token) |
+| Edge app | (the `hub.api_token_env` token) | `*` |
+| Background jobs that should only propose | e.g. `rules` | `tasks:read suggestions:write` |
+
+Agents never get `suggestions:review`: accepting a suggestion is for you,
+in the edge app or the dashboard.
+
+```sh
+lifehub-hub token list
+lifehub-hub token revoke codex-mac
+```
+
+## 3. Register the MCP server
+
+### Claude Code (and T3 threads running Claude)
+```sh
+export LIFEHUB_TOKEN=...   # e.g. from the keychain in ~/.zshrc:
+# export LIFEHUB_TOKEN="$(security find-generic-password -s lifehub-mcp -w)"
+claude mcp add --scope user --transport http lifehub http://hermes-live:7410/mcp \
+  --header 'Authorization: Bearer ${LIFEHUB_TOKEN}'
+claude mcp list
+```
+
+The single quotes keep `${LIFEHUB_TOKEN}` literal, so Claude Code expands
+it at start-up and the token is not written into `~/.claude.json`.
+
+### Codex (and T3 threads running Codex)
+In `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.lifehub]
+url = "http://hermes-live:7410/mcp"
+bearer_token_env_var = "LIFEHUB_TOKEN"
+```
+
+### The PC
+Same as above with the PC's own token. On Windows, set `LIFEHUB_TOKEN` as
+a user environment variable.
+
+### Hermes
+lifehub never edits Hermes's files (AGENTS.md), so add this yourself. Hermes
+runs on the same VPS, so it reaches the hub on the tailnet address. In
+Hermes's config, under `mcp_servers`:
+
+```yaml
+mcp_servers:
+  lifehub:
+    url: "http://100.67.16.14:7410/mcp"
+    headers:
+      Authorization: "Bearer ${LIFEHUB_TOKEN}"
+```
+
+Put the `hermes` token in Hermes's own secrets as `LIFEHUB_TOKEN`, then
+restart Hermes. Check the exact keys against the Hermes version you run:
+some versions want the header value written out rather than taken from an
+env var.
+
+## 4. Install the T3 skill
+The skill tells agents when to reach for lifehub (a task, a deadline, "what's
+on today", project context). Link it into each agent's skills folder:
+
+```sh
+ln -s "$PWD/integrations/skills/lifehub" ~/.claude/skills/lifehub
+ln -s "$PWD/integrations/skills/lifehub" ~/.codex/skills/lifehub
+```
+
+## MCP tools
+
+The server is stateless (no MCP sessions) and answers with JSON. Its
+instructions tell agents what lifehub is, that `today` gives today's date
+and time zone, and that some accounts are read-only.
+
+| Tool | Scope | Arguments | What it does |
+|---|---|---|---|
+| `today` | `tasks:read` | none | Your open tasks due today or overdue, across every account the token may read, plus today's date, the time zone and your person id |
+| `list_tasks` | `tasks:read` | `account`, `project`, `assignee` (person id or `me`), `due_on_or_before`, `due_on_or_after`, `include_done`, `text`, `limit` (default 50, max 200) | Tasks matching the filters, soonest due first; `truncated` says more matched |
+| `get_task` | `tasks:read:<account>` | `ref` | One task |
+| `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref` and `writable`) and assignable people |
+| `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status`, `priority`, `due`, `assignees`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
+| `update_task` | `tasks:write:<account>` | `ref`, `title`, `status`, `priority`, `due`, `clear_due`, `idempotency_key` | Changes a task |
+| `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
+| `search_context` | `search` | `query`, `project`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
+
+- Dates are `YYYY-MM-DD`. Statuses: `todo`, `in_progress`, `blocked`,
+  `done`, `cancelled`. Priorities: `urgent`, `high`, `medium`, `low`.
+- A task's `ref` is `<connector>:<account>:<database>:<id>`, e.g.
+  `notion:personal:d5000000-…:c0000000-…`; a database's is
+  `<connector>:<account>:<database>`. Pass them back unchanged.
+- `create_task` and `update_task` answer `sent` (with the task), `queued`
+  (with the outbox id; the hub keeps retrying) or `failed` (with an error).
+  They wait up to 20 s for Notion. Retrying with the same `idempotency_key`
+  never writes twice; without one, every call is a new write.
+- Results only include accounts the token may read; `tasks:read` without an
+  account covers all of them. Some accounts are read-only in the hub config
+  (`writable: false`): writes there are refused whatever the token says, and
+  `list_projects` marks their databases `writable: false`.
+- Refusals (a missing scope, a read-only account, bad arguments) come back
+  as tool errors with a message, not as protocol errors.
+
+## REST
+The same operations are under `/v1` for the edge app and the dashboard. The
+request and response types live in `crates/core/src/api.rs`, which lists
+every route.
+
+| Route | Scope | Body / query | Answer |
+|---|---|---|---|
+| `GET /v1/today` | `tasks:read` | | `TodayResponse` |
+| `GET /v1/tasks` | `tasks:read` | `?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&limit=` | `TaskList` |
+| `GET /v1/tasks/{ref}` | `tasks:read:<account>` | | `TaskItem` |
+| `POST /v1/tasks` | `tasks:write:<account>` | `CreateTaskRequest` | `WriteResult` |
+| `PATCH /v1/tasks/{ref}` | `tasks:write:<account>` | `UpdateTaskRequest` | `WriteResult` |
+| `GET /v1/projects` | `tasks:read` | | `ProjectsResponse` |
+| `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` |
+| `GET /v1/search` | `search` | `?q=&project=&limit=` | `SearchResponse` |
+| `GET /v1/sync-status` | `tasks:read` | | sync state per task database |
+| `GET /v1/events` | `events` | | Server-Sent Events |
+
+Errors are `{"error": "..."}` with 400 (bad input), 401 (bad token), 403
+(missing scope), 404 (unknown task), 409 (read-only account or a database
+the hub cannot write to) or 503 (knowledge base unavailable).
+
+```sh
+curl -fsS -H "Authorization: Bearer $LIFEHUB_TOKEN" http://hermes-live:7410/v1/today
+curl -fsS -H "Authorization: Bearer $LIFEHUB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title":"Renew the passport","project":"home","due":"2026-12-01"}' \
+  http://hermes-live:7410/v1/tasks
+```
+
+### Events
+`GET /v1/events` streams one SSE message per event; `event:` is the type
+and `data:` the JSON. Events carry ids, not content, and a token only gets
+events of accounts it may read (events without an account go to every
+`events` token):
+
+| Event | Data |
+|---|---|
+| `suggestion.created` | `id`, `account` (of the draft's database, or null) |
+| `suggestion.updated` | `id`, `status` (`accepted`/`dismissed`), `account` |
+| `task.changed` | `account`, `database` (ref), `task` (ref, or null when a sync pass changed the database) |
+| `write.finished` | `outbox_id`, `account`, `status` (`sent`/`failed`), `task` (ref) |
+| `resync` | none: events were missed, reload what you show |
+
+Idle streams get a keep-alive comment every 15 s. A token revoked while a
+stream is open keeps that stream until it reconnects.

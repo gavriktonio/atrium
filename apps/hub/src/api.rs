@@ -1,52 +1,81 @@
 //! HTTP API under `/v1` (contracts in [`lifehub_core::api`]): the capture
-//! flow's form options, captures → suggestions, accept/dismiss, and the
-//! rendered model input for debugging captures.
+//! flow's form options, captures → suggestions, accept/dismiss, the
+//! rendered model input for debugging captures, tasks, projects, agent
+//! suggestions, search, sync status and the event stream; and the MCP
+//! server at `/mcp` ([`crate::mcp`]). Task, project, suggestion-writing and
+//! search handlers are thin wrappers over [`crate::service`], as are the
+//! MCP tools.
 //!
-//! Every route needs the bearer token named by `hub.api_token_env`. Accepted
-//! suggestions are written through the outbox, so they are retried and
-//! audited like every other external write.
+//! Every route needs a bearer token: a per-client token from
+//! [`crate::tokens`], or the legacy one named by `hub.api_token_env` (scope
+//! `*`). [`auth`] resolves it to a [`Principal`], which handlers take as an
+//! extractor and check with [`Principal::require`]: an unknown, revoked or
+//! expired token is 401, a missing scope 403. Accepted suggestions are
+//! written through the outbox, so they are retried and audited like every
+//! other external write, with the principal's name as the actor.
+//!
+//! Handlers and the auth middleware never touch SQLite on the async runtime:
+//! database work, including the synchronous [`crate::service`] functions,
+//! runs through [`db::blocking`].
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use axum::extract::{Path, Query, Request, State};
+use std::convert::Infallible;
+
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use chrono_tz::Tz;
+use futures_util::Stream;
 use lifehub_ai::jobs::guess_task_properties::{body_with_capture, prepare};
 use lifehub_ai::jobs::{GuessInput, guess_task_properties};
 use lifehub_core::api::{
-    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse, FormOptions,
-    LlmInput, LlmInputRequest, WriteStatus,
+    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
+    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
+    UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use lifehub_core::capture::CapturePayload;
-use lifehub_core::model::TaskDraft;
+use lifehub_core::model::{Task, TaskDraft};
 use lifehub_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
 use lifehub_store::outbox::Status;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::db;
 use crate::notion::{self, Sent, Write};
 use crate::registry::Registry;
+use crate::service;
 use crate::suggestions::{self, GuessMeta};
+use crate::tasks::SyncStatus;
+use crate::tokens::{self, Forbidden, Principal, Scope};
 
 /// Longest accepted selection and context, in characters. The edge app
 /// trims well below this; anything bigger is a bug or abuse.
 const MAX_SELECTION: usize = 20_000;
 const MAX_CONTEXT: usize = 10_000;
-const MAX_TITLE: usize = 2_000;
 const MAX_NOTES: usize = 20_000;
+/// How often an idle event stream gets a keep-alive comment.
+const EVENTS_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 pub struct Api {
     pub hub: Arc<notion::Hub>,
     pub suggestions: suggestions::Store,
     pub registry: Arc<RwLock<Registry>>,
     pub ai: Option<Arc<lifehub_ai::Router>>,
-    pub token: String,
+    /// Search over the knowledge base (Notion project pages, ...).
+    pub knowledge: Option<Arc<crate::knowledge::Knowledge>>,
+    /// The legacy token from `hub.api_token_env`, if set.
+    pub token: Option<String>,
+    pub tokens: tokens::Store,
     /// `hub.me` from the config, resolved against the people directory.
     pub me: Option<String>,
     pub timezone: Tz,
@@ -55,17 +84,34 @@ pub struct Api {
     pub guess_timeout: Duration,
     /// How long accept waits for the write before answering "queued".
     pub send_timeout: Duration,
+    /// Local copy of every mapped task, kept fresh by [`crate::sync`].
+    pub tasks: crate::tasks::Cache,
+    /// Live events for `GET /v1/events`.
+    pub events: crate::events::Bus,
+    /// `hub.mcp_allowed_origins`: browser origins `/mcp` accepts.
+    pub mcp_allowed_origins: Vec<String>,
 }
 
 pub fn routes(api: Arc<Api>) -> Router {
     Router::new()
         .route("/v1/form-options", get(form_options))
         .route("/v1/captures", post(capture))
-        .route("/v1/suggestions", get(list_suggestions))
+        .route(
+            "/v1/suggestions",
+            get(list_suggestions).post(create_suggestion),
+        )
         .route("/v1/suggestions/{id}", get(get_suggestion))
         .route("/v1/suggestions/{id}/accept", post(accept))
         .route("/v1/suggestions/{id}/dismiss", post(dismiss))
         .route("/v1/debug/llm-input", post(llm_input))
+        .route("/v1/today", get(today))
+        .route("/v1/tasks", get(list_tasks).post(create_task))
+        .route("/v1/tasks/{ref}", get(get_task).patch(update_task))
+        .route("/v1/projects", get(list_projects))
+        .route("/v1/search", get(search))
+        .route("/v1/sync-status", get(sync_status))
+        .route("/v1/events", get(events))
+        .route_service("/mcp", crate::mcp::service(api.clone()))
         .route_layer(middleware::from_fn_with_state(api.clone(), auth))
         .with_state(api)
 }
@@ -81,6 +127,42 @@ impl ApiErr {
 impl IntoResponse for ApiErr {
     fn into_response(self) -> Response {
         (self.0, Json(ApiError { error: self.1 })).into_response()
+    }
+}
+
+impl From<Forbidden> for ApiErr {
+    fn from(e: Forbidden) -> Self {
+        Self(StatusCode::FORBIDDEN, e.to_string())
+    }
+}
+
+impl From<service::Error> for ApiErr {
+    fn from(e: service::Error) -> Self {
+        use service::Error as E;
+        let status = match &e {
+            E::BadInput(_) => StatusCode::BAD_REQUEST,
+            E::Forbidden(_) => StatusCode::FORBIDDEN,
+            E::NotFound(_) => StatusCode::NOT_FOUND,
+            E::Conflict(_) => StatusCode::CONFLICT,
+            E::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            E::Internal(e) => {
+                tracing::error!(error = %e, "api error");
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        Self(status, e.to_string())
+    }
+}
+
+impl From<QueryRejection> for ApiErr {
+    fn from(e: QueryRejection) -> Self {
+        Self(StatusCode::BAD_REQUEST, e.body_text())
+    }
+}
+
+impl From<JsonRejection> for ApiErr {
+    fn from(e: JsonRejection) -> Self {
+        Self(StatusCode::BAD_REQUEST, e.body_text())
     }
 }
 
@@ -101,22 +183,55 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-async fn auth(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response {
-    let ok = req
+/// Middleware for every `/v1` route (and later ones such as MCP): resolves
+/// the bearer token to a [`Principal`] and puts it in the request extensions,
+/// or answers 401.
+pub async fn auth(State(api): State<Arc<Api>>, mut req: Request, next: Next) -> Response {
+    let token = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| same_secret(t.trim().as_bytes(), api.token.as_bytes()));
-    if ok {
-        next.run(req).await
-    } else {
-        ApiErr::new(StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response()
+        .map(|t| t.trim().to_owned());
+    let store = api.clone();
+    match db::blocking(move || token.map(|t| store.authenticate(&t)).transpose()).await {
+        Ok(Some(Some(principal))) => {
+            req.extensions_mut().insert(principal);
+            next.run(req).await
+        }
+        Ok(_) => {
+            ApiErr::new(StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response()
+        }
+        Err(e) => ApiErr::from(e).into_response(),
+    }
+}
+
+/// The caller, as resolved by [`auth`]. Handlers check scopes with
+/// `principal.require(&Scope::...)?`, which turns into a 403.
+impl<S: Send + Sync> FromRequestParts<S> for Principal {
+    type Rejection = ApiErr;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiErr> {
+        parts
+            .extensions
+            .get::<Principal>()
+            .cloned()
+            .ok_or_else(|| ApiErr::new(StatusCode::UNAUTHORIZED, "missing or wrong bearer token"))
     }
 }
 
 impl Api {
-    fn registry(&self) -> Registry {
+    /// The legacy token, then per-client tokens.
+    fn authenticate(&self, token: &str) -> anyhow::Result<Option<Principal>> {
+        if let Some(legacy) = &self.token
+            && same_secret(token.as_bytes(), legacy.as_bytes())
+        {
+            return Ok(Some(Principal::legacy()));
+        }
+        self.tokens.authenticate(token)
+    }
+
+    pub(crate) fn registry(&self) -> Registry {
         self.registry.read().expect("registry lock").clone()
     }
 
@@ -126,68 +241,113 @@ impl Api {
             .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, format!("no suggestion {id}")))
     }
 
-    /// Where the write for an outbox entry stands now.
-    fn outbox_status(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
-        let entry = self.hub.outbox().get(outbox_id)?;
-        Ok(match entry {
-            Some(e) if e.status == Status::Done => AcceptResponse {
-                status: WriteStatus::Sent,
-                url: self.suggestions.sent_url(outbox_id)?,
-                error: None,
-            },
-            Some(e) if e.status == Status::Failed => AcceptResponse {
-                status: WriteStatus::Failed,
-                url: None,
-                error: e.last_error,
-            },
-            Some(e) => AcceptResponse {
-                status: WriteStatus::Queued,
-                url: None,
-                error: e.last_error,
-            },
-            None => AcceptResponse {
-                status: WriteStatus::Failed,
-                url: None,
-                error: Some(format!("outbox entry {outbox_id} is missing")),
-            },
-        })
+    /// The suggestion, if the caller may see it ([`service::may_see_suggestion`]);
+    /// 404 otherwise, as if it did not exist.
+    fn visible_row(&self, caller: &Principal, id: Uuid) -> Result<suggestions::Row, ApiErr> {
+        let row = self.row(id)?;
+        let account = service::suggestion_account(&self.registry(), &row.suggestion);
+        if service::may_see_suggestion(self, caller, account.as_deref()) {
+            Ok(row)
+        } else {
+            Err(ApiErr::new(
+                StatusCode::NOT_FOUND,
+                format!("no suggestion {id}"),
+            ))
+        }
     }
 
-    /// Flushes the account's queue and reports on `outbox_id`. The flush runs
-    /// as its own task, so a slow write carries on after the timeout.
-    async fn send_now(&self, account: &str, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
+    /// Where the write for an outbox entry stands now.
+    fn outbox_status(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
+        outbox_status(&self.hub, &self.suggestions, outbox_id)
+    }
+
+    /// [`Self::outbox_status`], off the runtime.
+    async fn outbox_status_blocking(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
+        let (hub, suggestions) = (self.hub.clone(), self.suggestions.clone());
+        db::blocking(move || outbox_status(&hub, &suggestions, outbox_id)).await
+    }
+
+    /// Flushes the account's queue and reports on `outbox_id`, with the
+    /// task written if this flush sent it. The flush runs as its own task,
+    /// so a slow write carries on after the timeout.
+    pub(crate) async fn send_now(
+        &self,
+        account: &str,
+        outbox_id: i64,
+    ) -> anyhow::Result<(AcceptResponse, Option<Task>)> {
         let hub = self.hub.clone();
         let account = account.to_owned();
         let flush = tokio::spawn(async move { hub.flush(&account).await });
         let Ok(Ok(flush)) = tokio::time::timeout(self.send_timeout, flush).await else {
-            return self.outbox_status(outbox_id);
+            return Ok((self.outbox_status_blocking(outbox_id).await?, None));
         };
         if let Some(e) = &flush.refused {
             tracing::warn!(error = %e, "flush refused a write");
         }
         let report = flush.reports.into_iter().find(|r| r.outbox_id == outbox_id);
         Ok(match report.map(|r| r.sent) {
-            Some(Sent::Done(task)) => AcceptResponse {
-                status: WriteStatus::Sent,
-                url: task.url,
-                error: None,
-            },
-            Some(Sent::WillRetry(e)) => AcceptResponse {
-                status: WriteStatus::Queued,
-                url: None,
-                error: Some(e),
-            },
-            Some(Sent::GaveUp(e)) => AcceptResponse {
-                status: WriteStatus::Failed,
-                url: None,
-                error: Some(e),
-            },
-            None => self.outbox_status(outbox_id)?,
+            Some(Sent::Done(task)) => (
+                AcceptResponse {
+                    status: WriteStatus::Sent,
+                    url: task.url.clone(),
+                    error: None,
+                },
+                Some(*task),
+            ),
+            Some(Sent::WillRetry(e)) => (
+                AcceptResponse {
+                    status: WriteStatus::Queued,
+                    url: None,
+                    error: Some(e),
+                },
+                None,
+            ),
+            Some(Sent::GaveUp(e)) => (
+                AcceptResponse {
+                    status: WriteStatus::Failed,
+                    url: None,
+                    error: Some(e),
+                },
+                None,
+            ),
+            None => (self.outbox_status_blocking(outbox_id).await?, None),
         })
     }
 }
 
-async fn form_options(State(api): State<Arc<Api>>) -> ApiResult<FormOptions> {
+/// Where the write for an outbox entry stands now.
+fn outbox_status(
+    hub: &notion::Hub,
+    suggestions: &suggestions::Store,
+    outbox_id: i64,
+) -> anyhow::Result<AcceptResponse> {
+    let entry = hub.outbox().get(outbox_id)?;
+    Ok(match entry {
+        Some(e) if e.status == Status::Done => AcceptResponse {
+            status: WriteStatus::Sent,
+            url: suggestions.sent_url(outbox_id)?,
+            error: None,
+        },
+        Some(e) if e.status == Status::Failed => AcceptResponse {
+            status: WriteStatus::Failed,
+            url: None,
+            error: e.last_error,
+        },
+        Some(e) => AcceptResponse {
+            status: WriteStatus::Queued,
+            url: None,
+            error: e.last_error,
+        },
+        None => AcceptResponse {
+            status: WriteStatus::Failed,
+            url: None,
+            error: Some(format!("outbox entry {outbox_id} is missing")),
+        },
+    })
+}
+
+async fn form_options(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<FormOptions> {
+    caller.require(&Scope::Capture)?;
     let reg = api.registry();
     let me = api.me.as_deref().and_then(|m| reg.resolve_me(m));
     Ok(Json(reg.form_options(me)))
@@ -222,10 +382,13 @@ fn plain_draft(c: &CapturePayload) -> TaskDraft {
 
 async fn capture(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Json(req): Json<CaptureRequest>,
 ) -> ApiResult<CaptureResponse> {
+    caller.require(&Scope::Capture)?;
     check_capture(&req.capture)?;
-    if let Some(row) = api.suggestions.by_client_id(req.client_id)? {
+    let (store, client_id) = (api.suggestions.clone(), req.client_id);
+    if let Some(row) = db::blocking(move || store.by_client_id(client_id)).await? {
         return Ok(Json(CaptureResponse {
             suggestion: row.suggestion,
             guess_error: row.guess.error,
@@ -283,9 +446,14 @@ async fn capture(
         status: SuggestionStatus::Pending,
         created_at: Utc::now(),
     };
-    let row = api
-        .suggestions
-        .insert(&suggestion, Some(req.client_id), &meta)?;
+    let (store, new) = (api.suggestions.clone(), suggestion.clone());
+    let row = db::blocking(move || store.insert(&new, Some(client_id), &meta)).await?;
+    if row.suggestion.id == suggestion.id {
+        api.events.emit(HubEvent::SuggestionCreated {
+            id: suggestion.id,
+            account: service::suggestion_account(&api.registry(), &row.suggestion),
+        });
+    }
     Ok(Json(CaptureResponse {
         suggestion: row.suggestion,
         guess_error: row.guess.error,
@@ -296,8 +464,10 @@ async fn capture(
 /// [`capture`]. Calls no model and stores nothing.
 async fn llm_input(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Json(req): Json<LlmInputRequest>,
 ) -> ApiResult<LlmInput> {
+    caller.require(&Scope::Capture)?;
     check_capture(&req.capture)?;
     let reg = api.registry();
     let me = api.me.as_deref().and_then(|m| reg.resolve_me(m));
@@ -326,71 +496,60 @@ struct ListQuery {
 
 async fn list_suggestions(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Vec<Suggestion>> {
+    caller.require(&Scope::SuggestionsReview)?;
     let status = match q.status.as_deref() {
         None => SuggestionStatus::Pending,
         Some(s) => suggestions::parse_status(s)
             .ok_or_else(|| ApiErr::new(StatusCode::BAD_REQUEST, format!("bad status {s:?}")))?,
     };
     let limit = q.limit.unwrap_or(50).min(500);
-    Ok(Json(api.suggestions.list(status, limit)?))
+    let list = db::blocking(move || {
+        let reg = api.registry();
+        let visible = |s: &Suggestion| {
+            let account = service::suggestion_account(&reg, s);
+            service::may_see_suggestion(&api, &caller, account.as_deref())
+        };
+        api.suggestions.list(status, limit, visible)
+    })
+    .await?;
+    Ok(Json(list))
 }
 
 async fn get_suggestion(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Suggestion> {
-    Ok(Json(api.row(id)?.suggestion))
+    caller.require(&Scope::SuggestionsReview)?;
+    let row = db::blocking(move || api.visible_row(&caller, id)).await?;
+    Ok(Json(row.suggestion))
 }
 
-/// Checks a submitted draft against the registry, adds the capture below
-/// the notes in the body and fills in the source link.
-fn prepare_draft(
-    reg: &Registry,
-    origin: &Origin,
-    mut draft: TaskDraft,
-) -> Result<TaskDraft, ApiErr> {
-    let bad = |msg: String| ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, msg);
-    draft.title = draft.title.trim().to_owned();
-    if draft.title.is_empty() {
-        return Err(bad("the title is empty".into()));
-    }
-    if draft.title.chars().count() > MAX_TITLE {
-        return Err(bad(format!("the title is over {MAX_TITLE} characters")));
-    }
-    if draft
-        .body
-        .as_ref()
-        .is_some_and(|b| b.chars().count() > MAX_NOTES)
-    {
-        return Err(bad(format!("the notes are over {MAX_NOTES} characters")));
-    }
-    let Some(target) = &draft.target else {
-        return Err(bad("choose a task database".into()));
-    };
-    let Some(target) = reg.target(target) else {
-        return Err(bad(format!(
-            "{}:{}/{} is not a writable, mapped task database",
-            target.connector, target.account, target.container_id
-        )));
-    };
-    if let Some(p) = &draft.project
-        && reg.project(p).is_none()
-    {
-        return Err(bad(format!("unknown project {p:?}")));
-    }
-    if let Some(p) = draft.assignees.iter().find(|p| reg.person(p).is_none()) {
-        return Err(bad(format!("unknown person {p:?}")));
-    }
-    if let Some(p) = draft.assignees.iter().find(|p| !target.people.contains(p)) {
-        let name = reg.person(p).map_or(p.as_str(), |p| p.name.as_str());
-        return Err(bad(format!(
-            "{name} cannot be assigned tasks in {}",
-            target.name
-        )));
-    }
+/// Checks a submitted draft against the registry ([`service::check_draft`];
+/// 409 for a read-only account, 422 otherwise), adds the capture below the
+/// notes in the body and fills in the source link.
+fn prepare_draft(api: &Api, origin: &Origin, draft: TaskDraft) -> Result<TaskDraft, ApiErr> {
+    let mut draft =
+        service::check_draft(api, &api.registry(), draft, true).map_err(|e| match e {
+            service::Error::BadInput(m) => ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, m),
+            e => ApiErr::from(e),
+        })?;
     if let Origin::Capture(c) = origin {
+        // Notes typed in the capture form; an agent's body has the larger
+        // cap of check_draft.
+        if draft
+            .body
+            .as_ref()
+            .is_some_and(|b| b.chars().count() > MAX_NOTES)
+        {
+            return Err(ApiErr::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("the notes are over {MAX_NOTES} characters"),
+            ));
+        }
         if !c.selection.trim().is_empty() {
             draft.body = Some(body_with_capture(draft.body.as_deref(), c));
         }
@@ -403,10 +562,44 @@ fn prepare_draft(
 
 async fn accept(
     State(api): State<Arc<Api>>,
+    caller: Principal,
     Path(id): Path<Uuid>,
     Json(req): Json<AcceptRequest>,
 ) -> ApiResult<AcceptResponse> {
-    let row = api.row(id)?;
+    caller.require(&Scope::SuggestionsReview)?;
+    // A draft without a target is refused below (422).
+    if let Some(target) = &req.draft.target {
+        caller.require(&Scope::TasksWrite(Some(target.account.clone())))?;
+    }
+    let (store, by) = (api.clone(), caller.clone());
+    let (account, outbox_id) =
+        match db::blocking(move || queue_accepted(&store, &by, id, req.draft)).await? {
+            Accepting::Answered(r) => return Ok(Json(r)),
+            Accepting::Queued { account, outbox_id } => (account, outbox_id),
+        };
+    let (result, _) = api.send_now(&account, outbox_id).await?;
+    let (store, r) = (api.suggestions.clone(), result.clone());
+    db::blocking(move || store.set_result(id, &r)).await?;
+    Ok(Json(result))
+}
+
+/// Where [`queue_accepted`] left an accept.
+enum Accepting {
+    /// Decided before: the answer to give.
+    Answered(AcceptResponse),
+    /// Marked accepted, with its write queued for `account`.
+    Queued { account: String, outbox_id: i64 },
+}
+
+/// The database half of accept: checks the suggestion and the draft,
+/// queues the write and marks the suggestion accepted.
+fn queue_accepted(
+    api: &Api,
+    caller: &Principal,
+    id: Uuid,
+    draft: TaskDraft,
+) -> Result<Accepting, ApiErr> {
+    let row = api.visible_row(caller, id)?;
     match row.suggestion.status {
         SuggestionStatus::Dismissed => {
             return Err(ApiErr::new(
@@ -414,11 +607,15 @@ async fn accept(
                 "the suggestion was dismissed",
             ));
         }
-        SuggestionStatus::Accepted => return Ok(Json(already_accepted(&api, id, &row)?)),
+        SuggestionStatus::Accepted => {
+            return Ok(Accepting::Answered(already_accepted(
+                api, caller, id, &row,
+            )?));
+        }
         SuggestionStatus::Pending => {}
     }
 
-    let draft = prepare_draft(&api.registry(), &row.suggestion.origin, req.draft)?;
+    let draft = prepare_draft(api, &row.suggestion.origin, draft)?;
     let account = draft
         .target
         .as_ref()
@@ -428,43 +625,94 @@ async fn accept(
     let write = Write::Create {
         draft: draft.clone(),
     };
+    // Queued and marked accepted in one transaction: a concurrent dismiss
+    // either wins first (nothing is queued) or finds it accepted.
     let queued = api
         .hub
-        .queue(&account, "task.create", &write, &key)
+        .queue_with(
+            &account,
+            "task.create",
+            &write,
+            &key,
+            &caller.name,
+            |conn, outbox_id| {
+                suggestions::Store::accept_on(conn, id, &draft, outbox_id, &caller.name)
+            },
+        )
         .map_err(|e| ApiErr::new(StatusCode::FORBIDDEN, e.to_string()))?;
-    if !api.suggestions.accept(id, &draft, queued.id())? {
+    let Some(queued) = queued else {
         // Decided by a concurrent request in the meantime.
         let row = api.row(id)?;
         return match row.suggestion.status {
-            SuggestionStatus::Accepted => Ok(Json(already_accepted(&api, id, &row)?)),
+            SuggestionStatus::Accepted => Ok(Accepting::Answered(already_accepted(
+                api, caller, id, &row,
+            )?)),
             _ => Err(ApiErr::new(
                 StatusCode::CONFLICT,
                 "the suggestion was dismissed",
             )),
         };
-    }
-    let result = api.send_now(&account, queued.id()).await?;
-    api.suggestions.set_result(id, &result)?;
-    Ok(Json(result))
+    };
+    api.events.emit(HubEvent::SuggestionUpdated {
+        id,
+        status: SuggestionStatus::Accepted,
+        account: Some(account.clone()),
+    });
+    Ok(Accepting::Queued {
+        account,
+        outbox_id: queued.id(),
+    })
 }
 
 /// Accept is idempotent: a repeat reports where the first one's write stands.
-fn already_accepted(api: &Api, id: Uuid, row: &suggestions::Row) -> anyhow::Result<AcceptResponse> {
+/// The first accept may have sent the task to another account than the
+/// suggestion's, so the caller must also be able to read that one.
+fn already_accepted(
+    api: &Api,
+    caller: &Principal,
+    id: Uuid,
+    row: &suggestions::Row,
+) -> Result<AcceptResponse, ApiErr> {
+    let Some(outbox_id) = row.outbox_id else {
+        return Err(anyhow::anyhow!("accepted suggestion {id} has no outbox entry").into());
+    };
+    let written_to = api
+        .hub
+        .outbox()
+        .get(outbox_id)
+        .map_err(anyhow::Error::from)?
+        .and_then(|e| e.connector.strip_prefix("notion:").map(str::to_owned));
+    if !service::may_see_suggestion(api, caller, written_to.as_deref()) {
+        return Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            format!("no suggestion {id}"),
+        ));
+    }
     if let Some(r) = &row.result
         && r.status != WriteStatus::Queued
     {
         return Ok(r.clone());
     }
-    let Some(outbox_id) = row.outbox_id else {
-        anyhow::bail!("accepted suggestion {id} has no outbox entry");
-    };
     let result = api.outbox_status(outbox_id)?;
     api.suggestions.set_result(id, &result)?;
     Ok(result)
 }
 
-async fn dismiss(State(api): State<Arc<Api>>, Path(id): Path<Uuid>) -> ApiResult<Suggestion> {
-    if !api.suggestions.dismiss(id)? {
+async fn dismiss(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Suggestion> {
+    caller.require(&Scope::SuggestionsReview)?;
+    Ok(Json(
+        db::blocking(move || dismiss_now(&api, &caller, id)).await?,
+    ))
+}
+
+fn dismiss_now(api: &Api, caller: &Principal, id: Uuid) -> Result<Suggestion, ApiErr> {
+    // Checked first, so a caller cannot dismiss what it may not see.
+    api.visible_row(caller, id)?;
+    if !api.suggestions.dismiss(id, &caller.name)? {
         let row = api.row(id)?;
         if row.suggestion.status == SuggestionStatus::Accepted {
             return Err(ApiErr::new(
@@ -472,8 +720,132 @@ async fn dismiss(State(api): State<Arc<Api>>, Path(id): Path<Uuid>) -> ApiResult
                 "the suggestion was accepted",
             ));
         }
+        return Ok(row.suggestion);
     }
-    Ok(Json(api.row(id)?.suggestion))
+    let suggestion = api.row(id)?.suggestion;
+    api.events.emit(HubEvent::SuggestionUpdated {
+        id,
+        status: SuggestionStatus::Dismissed,
+        account: service::suggestion_account(&api.registry(), &suggestion),
+    });
+    Ok(suggestion)
+}
+
+// ---- Tasks, projects, agent suggestions, search: see [`crate::service`] ----
+
+async fn today(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<TodayResponse> {
+    Ok(Json(
+        db::blocking(move || service::today(&api, &caller)).await?,
+    ))
+}
+
+async fn list_tasks(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<TaskListQuery>, QueryRejection>,
+) -> ApiResult<TaskList> {
+    let q = q?.0;
+    Ok(Json(
+        db::blocking(move || service::list_tasks(&api, &caller, q)).await?,
+    ))
+}
+
+async fn get_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(task): Path<String>,
+) -> ApiResult<TaskItem> {
+    Ok(Json(
+        db::blocking(move || service::get_task(&api, &caller, &task)).await?,
+    ))
+}
+
+async fn create_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    req: Result<Json<CreateTaskRequest>, JsonRejection>,
+) -> ApiResult<WriteResult> {
+    Ok(Json(service::create_task(&api, &caller, req?.0).await?))
+}
+
+async fn update_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(task): Path<String>,
+    req: Result<Json<UpdateTaskRequest>, JsonRejection>,
+) -> ApiResult<WriteResult> {
+    Ok(Json(
+        service::update_task(&api, &caller, &task, req?.0).await?,
+    ))
+}
+
+async fn list_projects(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+) -> ApiResult<ProjectsResponse> {
+    Ok(Json(
+        db::blocking(move || service::list_projects(&api, &caller)).await?,
+    ))
+}
+
+async fn create_suggestion(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    req: Result<Json<CreateSuggestionRequest>, JsonRejection>,
+) -> ApiResult<Suggestion> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::create_suggestion(&api, &caller, req)).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    project: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn search(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<SearchQuery>, QueryRejection>,
+) -> ApiResult<SearchResponse> {
+    let Query(q) = q?;
+    Ok(Json(
+        service::search(&api, &caller, &q.q, q.project, q.limit).await?,
+    ))
+}
+
+async fn sync_status(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<Vec<SyncStatus>> {
+    Ok(Json(
+        db::blocking(move || service::sync_status(&api, &caller)).await?,
+    ))
+}
+
+/// `GET /v1/events`: the events of accounts the caller may read, as SSE,
+/// with keep-alive comments. Ends when the hub shuts down.
+async fn events(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiErr> {
+    caller.require(&Scope::Events)?;
+    let stream = futures_util::stream::unfold(
+        (api.events.subscribe(), api, caller),
+        |(mut sub, api, caller)| async move {
+            loop {
+                let event = sub.next().await?;
+                if service::visible(&api, &caller, &event) {
+                    let sse = Event::default()
+                        .event(event.name())
+                        .json_data(&event)
+                        .unwrap_or_default();
+                    return Some((Ok(sse), (sub, api, caller)));
+                }
+            }
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(EVENTS_KEEP_ALIVE)))
 }
 
 #[cfg(test)]
@@ -520,6 +892,7 @@ mod tests {
 
     struct Setup {
         server: MockServer,
+        db: Db,
         api: Arc<Api>,
         target: ContainerRef,
         ai: Option<Arc<MockProvider>>,
@@ -532,6 +905,26 @@ mod tests {
 
         async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
             call(self.app(), method, uri, Some(TOKEN), body).await
+        }
+
+        /// A per-client token with these scopes.
+        fn token(&self, name: &str, scopes: &[&str]) -> String {
+            let scopes: Vec<Scope> = scopes.iter().map(|s| s.parse().unwrap()).collect();
+            self.api.tokens.create(name, &scopes, None).unwrap().token
+        }
+
+        /// A pending suggestion made through the legacy token.
+        async fn suggestion(&self) -> String {
+            let (_, body) = self
+                .call("POST", "/v1/captures", Some(capture_body(Uuid::new_v4())))
+                .await;
+            body["suggestion"]["id"].as_str().unwrap().to_owned()
+        }
+
+        /// The actor in the newest audit record.
+        fn audited_actor(&self) -> Value {
+            let audit = self.db.recent_audit(1).unwrap();
+            audit[0].detail.as_ref().unwrap()["actor"].clone()
         }
 
         async fn pages_created(&self) -> usize {
@@ -632,7 +1025,8 @@ mod tests {
         .unwrap();
         let db = Db::open_in_memory().unwrap();
         crate::migrate(&db).unwrap();
-        let hub = Arc::new(notion::Hub::with_connector(config, connector, db.clone()).unwrap());
+        let hub =
+            Arc::new(notion::Hub::with_connector(config.clone(), connector, db.clone()).unwrap());
 
         let reg = Registry {
             projects: vec![Project {
@@ -677,29 +1071,39 @@ mod tests {
                 name: "Tasks".into(),
                 project: Some("PixEngine".into()),
                 people: vec!["anton".into()],
+                project_id: Some("pixengine".into()),
             }],
+            read_only: vec![],
+            discovered: vec![],
             refreshed_at: Some(Utc::now()),
         };
         hub.connector().set_directory(reg.directory());
 
         let ai = with_ai.then(|| Arc::new(MockProvider::fixed("ollama", guess_answer()).local()));
+        let knowledge = Arc::new(crate::knowledge::Knowledge::open(db.clone(), &config).unwrap());
         let api = Arc::new(Api {
             hub,
-            suggestions: suggestions::Store::new(db),
+            suggestions: suggestions::Store::new(db.clone()),
             registry: Arc::new(RwLock::new(reg)),
             ai: ai.clone().map(|m| {
                 Arc::new(lifehub_ai::Router::new(vec![
                     m as Arc<dyn lifehub_ai::LlmProvider>,
                 ]))
             }),
-            token: TOKEN.into(),
+            knowledge: Some(knowledge),
+            token: Some(TOKEN.into()),
+            tokens: tokens::Store::new(db.clone()),
             me: Some("anton".into()),
             timezone: Tz::UTC,
             guess_timeout: Duration::from_secs(5),
             send_timeout: Duration::from_secs(10),
+            tasks: crate::tasks::Cache::new(db.clone()),
+            events: crate::events::Bus::default(),
+            mcp_allowed_origins: Vec::new(),
         });
         Setup {
             server,
+            db,
             api,
             target,
             ai,
@@ -810,6 +1214,167 @@ mod tests {
             s.api.hub.outbox().counts().unwrap(),
             vec![(Status::Done, 1)]
         );
+        // The legacy token is recorded as the actor.
+        assert_eq!(s.audited_actor(), tokens::LEGACY_PRINCIPAL);
+    }
+
+    #[tokio::test]
+    async fn scopes_decide_which_routes_a_token_may_use() {
+        let s = setup(false).await;
+        let id = s.suggestion().await;
+        let edge = s.token("edge", &["capture"]);
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&edge), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            s.app(),
+            "POST",
+            "/v1/captures",
+            Some(&edge),
+            Some(capture_body(Uuid::new_v4())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for (method, uri) in [
+            ("GET", "/v1/suggestions".to_owned()),
+            ("GET", format!("/v1/suggestions/{id}")),
+            ("POST", format!("/v1/suggestions/{id}/dismiss")),
+        ] {
+            let (status, body) = call(s.app(), method, &uri, Some(&edge), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+            assert_eq!(
+                body["error"],
+                "token \"edge\" lacks the scope suggestions:review"
+            );
+        }
+
+        // The capture has no database: only a token that can read every
+        // account may review it.
+        let review = s.token("review", &["suggestions:review", "tasks:read"]);
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&review), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = call(
+            s.app(),
+            "POST",
+            &format!("/v1/suggestions/{id}/dismiss"),
+            Some(&review),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "dismissed");
+        let id: Uuid = id.parse().unwrap();
+        assert_eq!(
+            s.api.suggestions.decided_by(id).unwrap().as_deref(),
+            Some("review")
+        );
+
+        // Revocation takes effect on the next request; unknown tokens are 401.
+        assert!(s.api.tokens.revoke("edge").unwrap());
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&edge), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let unknown = format!("lh_{}", "A".repeat(43));
+        let (status, _) = call(s.app(), "GET", "/v1/form-options", Some(&unknown), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn accept_needs_write_access_to_the_target_account() {
+        let s = setup(false).await;
+        let id = s.suggestion().await;
+        let uri = format!("/v1/suggestions/{id}/accept");
+        let accept = json!(AcceptRequest {
+            draft: TaskDraft {
+                title: "Profile the shader cache".into(),
+                target: Some(s.target.clone()),
+                ..TaskDraft::default()
+            }
+        });
+        for (name, scopes) in [
+            ("no-write", &["suggestions:review"][..]),
+            ("read-only", &["suggestions:review", "tasks:read:work"]),
+            ("elsewhere", &["suggestions:review", "tasks:write:personal"]),
+            ("no-review", &["tasks:write:work"]),
+        ] {
+            let token = s.token(name, scopes);
+            let (status, body) =
+                call(s.app(), "POST", &uri, Some(&token), Some(accept.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
+        }
+        let (_, body) = call(
+            s.app(),
+            "POST",
+            &uri,
+            Some(&s.token("x", &["suggestions:review"])),
+            Some(accept.clone()),
+        )
+        .await;
+        assert_eq!(
+            body["error"],
+            "token \"x\" lacks the scope tasks:write:work"
+        );
+        assert_eq!(s.pages_created().await, 0);
+        assert!(s.api.hub.outbox().counts().unwrap().is_empty());
+
+        let hermes = s.token(
+            "hermes",
+            &["suggestions:review", "tasks:read", "tasks:write:work"],
+        );
+        let (status, body) = call(s.app(), "POST", &uri, Some(&hermes), Some(accept)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "sent");
+        assert_eq!(s.pages_created().await, 1);
+        assert_eq!(s.audited_actor(), "hermes");
+        let id: Uuid = id.parse().unwrap();
+        assert_eq!(
+            s.api.suggestions.decided_by(id).unwrap().as_deref(),
+            Some("hermes")
+        );
+    }
+
+    #[tokio::test]
+    async fn without_any_token_every_request_is_refused() {
+        let s = setup(false).await;
+        let api = Arc::new(Api {
+            hub: s.api.hub.clone(),
+            suggestions: s.api.suggestions.clone(),
+            registry: s.api.registry.clone(),
+            ai: None,
+            knowledge: None,
+            token: None,
+            tokens: s.api.tokens.clone(),
+            me: None,
+            timezone: Tz::UTC,
+            guess_timeout: Duration::from_secs(5),
+            send_timeout: Duration::from_secs(10),
+            tasks: s.api.tasks.clone(),
+            events: s.api.events.clone(),
+            mcp_allowed_origins: Vec::new(),
+        });
+        for token in [None, Some(TOKEN), Some("")] {
+            let (status, _) =
+                call(routes(api.clone()), "GET", "/v1/form-options", token, None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_writes_are_audited_as_cli() {
+        let s = setup(false).await;
+        let write = Write::Create {
+            draft: TaskDraft {
+                title: "From the terminal".into(),
+                target: Some(s.target.clone()),
+                ..TaskDraft::default()
+            },
+        };
+        s.api
+            .hub
+            .queue("work", "task.create", &write, "cli:test", tokens::CLI_ACTOR)
+            .unwrap();
+        let flush = s.api.hub.flush("work").await;
+        assert!(flush.refused.is_none());
+        assert!(matches!(flush.reports[0].sent, Sent::Done(_)));
+        assert_eq!(s.audited_actor(), "cli");
     }
 
     #[tokio::test]
@@ -945,6 +1510,32 @@ mod tests {
             .call("GET", &format!("/v1/suggestions/{}", Uuid::new_v4()), None)
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn mcp_refuses_every_origin_by_default() {
+        let s = setup(false).await;
+        let req = |origin: Option<&str>| {
+            let mut req = Request::post("/mcp")
+                .header(header::HOST, "hermes-live:7410")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-06-18");
+            if let Some(o) = origin {
+                req = req.header(header::ORIGIN, o);
+            }
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+            req.body(Body::from(body.to_string())).unwrap()
+        };
+        let res = s
+            .app()
+            .oneshot(req(Some("http://localhost:3000")))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let res = s.app().oneshot(req(None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]

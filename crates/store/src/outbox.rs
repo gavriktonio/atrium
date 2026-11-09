@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::audit::{self, AuditRecord};
 use crate::{Db, Migration, Result, StoreError};
@@ -272,8 +272,31 @@ impl Outbox {
 
     /// Adds a write, due now. Idempotent on `idempotency_key`.
     pub fn enqueue(&self, entry: &NewEntry<'_>) -> Result<Enqueued> {
-        let payload = serde_json::to_string(entry.payload)?;
         let conn = self.db.conn()?;
+        self.insert(&conn, entry)
+    }
+
+    /// [`Self::enqueue`] and `then` in one transaction. `then` gets the
+    /// entry's id and records what the write belongs to (e.g. marks a
+    /// suggestion accepted); when it returns `false` or fails, nothing is
+    /// queued, so no write is left behind for something that lost a race.
+    pub fn enqueue_with(
+        &self,
+        entry: &NewEntry<'_>,
+        then: impl FnOnce(&Connection, i64) -> Result<bool>,
+    ) -> Result<Option<Enqueued>> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let queued = self.insert(&tx, entry)?;
+        if !then(&tx, queued.id())? {
+            return Ok(None); // dropping `tx` rolls back
+        }
+        tx.commit()?;
+        Ok(Some(queued))
+    }
+
+    fn insert(&self, conn: &Connection, entry: &NewEntry<'_>) -> Result<Enqueued> {
+        let payload = serde_json::to_string(entry.payload)?;
         let inserted = conn.execute(
             "INSERT INTO outbox (idempotency_key, connector, action, payload, next_attempt_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -446,6 +469,45 @@ mod tests {
     use super::*;
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn enqueue_with_keeps_nothing_when_then_declines_or_fails() {
+        let (outbox, _) = setup();
+        let p = json!({});
+        let entry = |key| NewEntry {
+            idempotency_key: key,
+            connector: "notion:personal",
+            action: "x",
+            payload: &p,
+        };
+        assert!(
+            outbox
+                .enqueue_with(&entry("declined"), |_, _| Ok(false))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            outbox
+                .enqueue_with(&entry("failed"), |_, _| Err(StoreError::Poisoned))
+                .is_err()
+        );
+        assert!(outbox.counts().unwrap().is_empty());
+        let kept = outbox
+            .enqueue_with(&entry("kept"), |conn, id| {
+                // `then` sees the new entry inside the transaction.
+                let n: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM outbox WHERE id = ?1", [id], |r| {
+                        r.get(0)
+                    })?;
+                Ok(n == 1)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            outbox.get(kept.id()).unwrap().unwrap().status,
+            Status::Pending
+        );
+    }
 
     #[test]
     fn cancel_pending_fails_only_that_connectors_pending_entries() {

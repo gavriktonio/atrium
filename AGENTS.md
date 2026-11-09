@@ -16,6 +16,7 @@ apps/edge          menu bar app (track M3, ADR 0009): capture/ (OS backends), cl
 apps/web           dashboard PWA, TypeScript (M6)
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
+integrations/      agent skills and client snippets for the MCP server (M4)
 ```
 
 ## Rules

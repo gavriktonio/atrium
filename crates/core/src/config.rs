@@ -27,8 +27,9 @@ pub struct HubConfig {
     /// Directory with `mappings/` and `projects.yaml`, relative to the config file.
     #[serde(default = "default_config_dir")]
     pub config_dir: PathBuf,
-    /// Env var holding the bearer token for the HTTP API (`/v1/...`).
-    /// Without it the API is off and only `/health` is served.
+    /// Env var holding the legacy bearer token for the HTTP API (`/v1/...`),
+    /// which has every scope. Per-client tokens are created with
+    /// `lifehub-hub token create`.
     pub api_token_env: Option<String>,
     /// The user's own person: an id, name, alias or email from the people
     /// directory. Used for "can you…" captures and notes to self.
@@ -36,6 +37,12 @@ pub struct HubConfig {
     /// IANA time zone for relative dates such as "before Friday",
     /// e.g. `Europe/Amsterdam`. Defaults to UTC.
     pub timezone: Option<String>,
+    /// Browser origins allowed to call the MCP endpoint (`/mcp`), e.g.
+    /// `https://dashboard.example:443`. A request carrying any other
+    /// `Origin` header is refused; native clients send none. Empty (the
+    /// default) refuses every request that carries an `Origin`.
+    #[serde(default)]
+    pub mcp_allowed_origins: Vec<String>,
 }
 
 fn default_config_dir() -> PathBuf {
