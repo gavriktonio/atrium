@@ -1,58 +1,71 @@
 ---
 name: atrium
-description: Use Atrium (the `atrium` CLI, or the Atrium MCP tools) for the user's own tasks, deadlines, projects and project context. Trigger when the user mentions a task or to-do, a deadline, "what's on today", adding or updating something in Notion, a project's status or notes, or asks you to remember to do something later.
+description: Use the `atrium` CLI for the user's own tasks, deadlines, projects and project context (Atrium, their personal hub over Notion). Trigger when the user mentions a task or to-do, a deadline, "what's on today", adding or updating something in Notion, a project's status or notes, or asks you to remember to do something later.
 ---
 
 # Atrium
 
-Atrium is the user's personal hub. Notion is where tasks and projects live;
-Atrium caches them, writes to Notion through an audited outbox, and searches
-project pages. Use it instead of guessing or asking the user to look things
-up.
+Atrium is the user's personal hub. Notion is where tasks and projects live,
+across a `personal` and a `work` account. Atrium caches them, writes to
+Notion through an audited outbox, and searches project pages. Reach it with
+the `atrium` command in the shell; don't guess, and don't ask the user to
+look things up.
 
-## CLI or MCP
+`atrium` prints the hub's JSON on stdout, so filter it with `jq` and chain
+calls in one pipeline rather than running one command per task. It finds
+its token by itself (env var, keychain or file); don't print or echo it.
 
-- **You can run shell commands** → use the `atrium` CLI. It prints the
-  hub's JSON, so you can filter with `jq` and chain calls: one pipeline
-  instead of one tool call per task. Check it works with `atrium today`
-  (it needs `ATRIUM_TOKEN`; if that is unset, use the MCP tools).
-- **No shell**, or a single quick lookup → the MCP tools (server `atrium`)
-  are fine. Each one names its operation in `_meta` (`atrium/operation`).
-- Both go through the same hub, with the same token, scopes and rules.
+## Running it
 
-### Finding what the hub can do
+- It talks to the hub over the network (`http://hermes-live:7410`, on the
+  tailnet). If your shell runs in a sandbox without network access (Codex
+  does by default), run `atrium` outside the sandbox: request escalated
+  permissions for it. The user can allow commands starting with `atrium`
+  for good.
+- Exit codes: 0 ok, 1 bad usage or no token, 2 the hub refused (the reason
+  is on stderr, e.g. a read-only account or a missing scope), 3 the hub is
+  unreachable (sandbox, tailnet down).
+
+## Commands
+
+```sh
+atrium today                                   # due today or overdue, plus today's date and time zone
+atrium tasks list --project <id> --due-before 2026-11-30 --assignee me [--account work --text ... --include-done --limit N]
+atrium tasks get <ref>
+atrium projects                                # projects, database refs (writable or not), people
+atrium tasks create --title "..." (--project <id> | --database <ref>) [--due YYYY-MM-DD --priority high --assignee <person> --body "..." | --body-file - --source-link URL --idempotency-key K]
+atrium tasks update <ref> [--status done --priority low --due YYYY-MM-DD | --clear-due --title "..."]
+atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
+atrium search <words> [--project <id>]         # background from project pages
+```
+
+Everything else the hub can do:
+
 - `atrium ops` lists every operation (id, method, path, scope, effect).
 - `atrium ops <id>` shows one with its parameters and JSON types. Read it
   before calling an operation you have not used.
-- `atrium call <id> key=value ... [--body '<json>']` calls any operation
-  by id. Path parameters are filled from the `key=value` pairs, the rest
-  become the query.
+- `atrium call <id> key=value ... [--body '<json>' | --body-file -]` calls
+  any operation. `key=value` fills path parameters first, the rest go into
+  the query.
 
-### Shortcuts
+Example, many changes in one go:
+
 ```sh
-atrium today                                  # tasks.today: also today's date and time zone
-atrium tasks list --project <id> --due-before 2026-11-30 --assignee me
-atrium tasks get <ref>
-atrium projects                               # database refs, writable, people
-atrium tasks create --title "..." --project <id> [--due YYYY-MM-DD --priority high --body-file -]
-atrium tasks update <ref> --status done       # or --due ..., --clear-due
-atrium suggest --title "..." --body "why"     # a task the user did NOT ask for
-atrium search <words> [--project <id>]        # project background
+atrium tasks list --account personal --due-before "$(date +%F)" \
+  | jq -r '.tasks[] | select(.writable) | .ref' \
+  | xargs -I{} atrium tasks update {} --due 2026-11-13
 ```
 
-Exit codes: 2 means the hub refused (the message is on stderr), 3 that it
-is unreachable.
+## What to do when
 
-## When to use which operation
-
-| The user... | CLI | MCP tool |
-|---|---|---|
-| asks what's on today or this week | `atrium today`, `atrium tasks list --due-before ...` | `today`, `list_tasks` |
-| wants to find a task | `atrium tasks list --text ...` | `list_tasks` |
-| asks you to add a task | `atrium projects` if the target is unclear, then `atrium tasks create` | `list_projects`, `create_task` |
-| asks you to change a task | `atrium tasks update <ref>` | `update_task` |
-| didn't ask, but you noticed a follow-up, a TODO or an action item | `atrium suggest` | `create_suggestion` |
-| wants background on a project | `atrium search` | `search_context` |
+| The user... | Do |
+|---|---|
+| asks what's on today or this week | `atrium today`, or `atrium tasks list --due-before ... --assignee me` |
+| wants to find a task | `atrium tasks list --text ...` (add `--project`/`--account`) |
+| asks you to add a task | `atrium projects` if the target is unclear, then `atrium tasks create` |
+| asks you to change or finish a task | `atrium tasks update <ref>` |
+| didn't ask, but you noticed a follow-up, a TODO or an action item | `atrium suggest` |
+| wants background on a project | `atrium search` |
 
 - The user asking for a task is the confirmation. Don't ask again unless the
   project or database is genuinely ambiguous.
@@ -61,21 +74,22 @@ is unreachable.
 
 ## Rules
 
-- Tasks are deadlines, not schedules: set `due` only when there is a real
+- Tasks are deadlines, not schedules: set `--due` only when there is a real
   date. Dates are `YYYY-MM-DD`; resolve relative dates ("Friday") against the
-  date and time zone `today` returns.
+  `date` and `timezone` that `atrium today` returns.
 - Pass task refs (`<connector>:<account>:<database>:<id>`) and database refs
   back unchanged.
-- Some accounts are read-only in the hub's config: `atrium projects` /
-  `list_projects` mark their databases `writable: false`, and tasks carry
-  `writable`. Writes there are refused: say so and offer a suggestion or a
-  task in a writable database instead.
-- A write can come back `queued`: the hub will retry it. Tell the user it is
-  queued, not that it failed. When retrying a call yourself, reuse its
-  `idempotency_key` (`--idempotency-key`) so nothing is written twice.
-- Put a link back to where the task came from (`source_link`) when there is
-  one: a PR, an issue, a document URL.
+- Some databases are read-only: `atrium projects` marks them
+  `writable: false`, and tasks carry `writable`. Writes there are refused
+  (exit 2): say so and offer a suggestion or a writable database instead.
+- A write can answer `"status": "queued"`: the hub will retry it. Tell the
+  user it is queued, not that it failed. When you retry a write yourself,
+  pass the same `--idempotency-key` so nothing is written twice.
+- Pass `--source-link` when the task came from somewhere: a PR, an issue,
+  a document URL.
 - Keep titles short and imperative ("Profile the shader cache on the Quest
-  build"). Put detail in `body`.
+  build"). Put detail in `--body`.
 - Don't paste task lists or search results wholesale; summarise what matters
   for the user's question.
+- If `atrium` is not installed but an `atrium` MCP server is connected, its
+  tools do the same (`today`, `list_tasks`, `create_task`, ...).

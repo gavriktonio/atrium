@@ -28,8 +28,8 @@ On the VPS, as the `atrium` user (see [deploy.md](deploy.md#running-hub-commands
 for the full `runuser` incantation):
 
 ```sh
-atrium-hub token create claude-mac \
-  --scope tasks:read --scope tasks:write:personal \
+atrium-hub token create agents-mac \
+  --scope tasks:read --scope tasks:write:personal --scope tasks:write:work \
   --scope suggestions:write --scope search
 ```
 
@@ -40,8 +40,7 @@ Suggested tokens:
 
 | Client | Name | Scopes |
 |---|---|---|
-| Claude Code / T3 on the Mac | `claude-mac` | `tasks:read tasks:write:personal suggestions:write search` |
-| Codex on the Mac | `codex-mac` | same |
+| Claude Code, Codex and T3 on the Mac | `agents-mac` | `tasks:read tasks:write:personal tasks:write:work suggestions:write search` |
 | Claude Code / Codex on the PC | `agents-pc` | same |
 | Hermes | `hermes` | same (ADR 0004: Hermes is owner-only, so a normal token) |
 | Edge app | (the `hub.api_token_env` token) | `*` |
@@ -52,7 +51,7 @@ in the edge app or the dashboard.
 
 ```sh
 atrium-hub token list
-atrium-hub token revoke codex-mac
+atrium-hub token revoke agents-pc
 ```
 
 ## 3. Install the CLI (agents with a shell)
@@ -61,14 +60,25 @@ that chains or loops over results the CLI works better than MCP: the agent
 writes one pipeline instead of making one tool call per step.
 
 ```sh
-cargo install --path apps/cli
-export ATRIUM_TOKEN=...   # the same token as for MCP
+cargo install --locked --path apps/cli
+security add-generic-password -U -a "$USER" -s atrium-mcp -w   # macOS: paste the token
 atrium today
 atrium ops                # everything the hub can do
 ```
 
-Details and examples are in [Client and CLI](components/cli.md). Register
-MCP as well (below): the skill tells agents which one to use when.
+The CLI reads the token from `ATRIUM_TOKEN`, else the macOS keychain item
+`atrium-mcp`, else `~/.config/atrium/token`. The fallbacks matter for
+Codex, whose shells drop env vars named like secrets. For MCP's
+`${ATRIUM_TOKEN}` header, also export it in `~/.zshrc`:
+`export ATRIUM_TOKEN="$(security find-generic-password -s atrium-mcp -w 2>/dev/null)"`.
+
+Codex runs commands in a sandbox without network access, so it asks to run
+`atrium` outside it. Allow commands starting with `atrium` once and it
+stops asking.
+
+Details and examples are in [Client and CLI](components/cli.md). With the
+skill installed (step 5), agents use the CLI, so MCP (step 4) is optional:
+add it for clients without a shell.
 
 ## 4. Register the MCP server
 
@@ -115,14 +125,15 @@ restart Hermes. Check the exact keys against the Hermes version you run:
 some versions want the header value written out rather than taken from an
 env var.
 
-## 5. Install the T3 skill
+## 5. Install the skill
 The skill tells agents when to reach for Atrium (a task, a deadline, "what's
-on today", project context), and when to use the CLI rather than the MCP
-tools. Link it into each agent's skills folder:
+on today", project context) and how to use the `atrium` CLI for it. Link
+it into Claude Code's and Codex's skills folders (T3 threads use the same
+folders):
 
 ```sh
-ln -s "$PWD/integrations/skills/atrium" ~/.claude/skills/atrium
-ln -s "$PWD/integrations/skills/atrium" ~/.codex/skills/atrium
+ln -sfn "$PWD/integrations/skills/atrium" ~/.claude/skills/atrium
+ln -sfn "$PWD/integrations/skills/atrium" ~/.codex/skills/atrium
 ```
 
 ## MCP tools

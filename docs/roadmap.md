@@ -100,7 +100,8 @@ its operation catalog is the contract ([ADR 0012](adr/0012-connection-layer-and-
 - [x] `atrium-client` (`crates/client`): one typed client, used by the edge app
 - [x] `atrium` CLI (`apps/cli`): shortcuts, `ops` and `call <id>` for any operation, `events`; built for Linux in releases
 - [x] Skill: agents with a shell use the CLI, MCP otherwise
-- [ ] Install the CLI on the Mac and PC (`cargo install --path apps/cli`) next to the MCP registration
+- [x] CLI and skill on the Mac for Claude Code and Codex (token `agents-mac`, in the keychain)
+- [ ] CLI and skill on the PC
 - [ ] Hermes: the CLI on the VPS if it has a terminal tool, MCP otherwise
 - [ ] New domains as catalog resources: `meetings.*` (M5), `time_entries.*` (M7), `messages.*` (M8)
 - [ ] Revisit an MCP cut down to `search` + `call` at about 30 operations, and a server-side code sandbox only if an agent without a shell needs to chain calls (ADR 0012)

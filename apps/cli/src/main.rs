@@ -12,9 +12,12 @@
 //! - `call <id> key=value ...` calls any operation by id, so new hub
 //!   operations need no CLI release.
 //!
-//! The hub is `$ATRIUM_URL` (default `http://hermes-live:7410`) and the
-//! token comes from the env var named by `--token-env` (default
-//! `ATRIUM_TOKEN`). Exit codes: 0 ok, 1 usage or local error, 2 the hub
+//! The hub is `$ATRIUM_URL` (default `http://hermes-live:7410`). The token
+//! comes from the first of: the env var named by `--token-env` (default
+//! `ATRIUM_TOKEN`); on macOS, the keychain item `--keychain-service`
+//! (default `atrium-mcp`); the file `--token-file` (default
+//! `~/.config/atrium/token`). The fallbacks are for agents whose shells
+//! drop env vars named like secrets (Codex does). Exit codes: 0 ok, 1 usage or local error, 2 the hub
 //! refused the request (4xx), 3 the hub is unreachable.
 
 use std::io::{IsTerminal, Read};
@@ -49,6 +52,14 @@ struct Cli {
     /// Name of the env var holding the API token.
     #[arg(long, default_value = "ATRIUM_TOKEN")]
     token_env: String,
+    /// macOS keychain item (generic password) to read the token from when
+    /// the env var is unset.
+    #[arg(long, env = "ATRIUM_KEYCHAIN_SERVICE", default_value = "atrium-mcp")]
+    keychain_service: String,
+    /// File to read the token from when neither the env var nor the
+    /// keychain has it. Default `~/.config/atrium/token`.
+    #[arg(long, env = "ATRIUM_TOKEN_FILE")]
+    token_file: Option<PathBuf>,
     /// Seconds to wait for one request (writes wait up to 20 s for Notion).
     #[arg(long, default_value_t = 60)]
     timeout: u64,
@@ -364,13 +375,54 @@ impl Out {
     }
 }
 
+/// A non-empty token, trimmed.
+fn nonempty(s: String) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+/// The token from the macOS keychain, if the item exists.
+fn keychain_token(service: &str) -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", service, "-w"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then_some(())?;
+    nonempty(String::from_utf8(out.stdout).ok()?)
+}
+
+fn token(cli: &Cli) -> anyhow::Result<String> {
+    if let Some(t) = std::env::var(&cli.token_env).ok().and_then(nonempty) {
+        return Ok(t);
+    }
+    if let Some(t) = keychain_token(&cli.keychain_service) {
+        return Ok(t);
+    }
+    let file = cli.token_file.clone().or_else(|| {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/atrium/token"))
+    });
+    if let Some(t) = file
+        .as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(nonempty)
+    {
+        return Ok(t);
+    }
+    bail!(
+        "no API token: set {}, or store it in the keychain as {:?} (macOS), or in {} \
+         (create one on the hub with `atrium-hub token create`)",
+        cli.token_env,
+        cli.keychain_service,
+        file.map_or("a --token-file".into(), |f| f.display().to_string()),
+    )
+}
+
 async fn run(cli: Cli) -> anyhow::Result<()> {
-    let token = std::env::var(&cli.token_env).with_context(|| {
-        format!(
-            "no API token: set {} (create one on the hub with `atrium-hub token create`)",
-            cli.token_env
-        )
-    })?;
+    let token = token(&cli)?;
     let hub = HubClient::with_agent(
         &cli.url,
         token.trim(),

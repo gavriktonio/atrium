@@ -319,10 +319,11 @@ Each client gets its own token with scopes ([ADR 0010](adr/0010-api-access-and-m
 setup per client in [clients.md](clients.md)). As `atrium` (see above):
 
 ```sh
-atrium-hub --config /etc/atrium/hub.yaml token create claude-mac \
-  --scope tasks:read --scope tasks:write:personal --scope suggestions:write --scope search
+atrium-hub --config /etc/atrium/hub.yaml token create agents-mac \
+  --scope tasks:read --scope tasks:write:personal --scope tasks:write:work \
+  --scope suggestions:write --scope search
 atrium-hub --config /etc/atrium/hub.yaml token list
-atrium-hub --config /etc/atrium/hub.yaml token revoke claude-mac
+atrium-hub --config /etc/atrium/hub.yaml token revoke agents-mac
 ```
 
 The token is printed once. The hub keeps only its SHA-256 hash; revoking

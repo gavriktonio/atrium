@@ -39,14 +39,24 @@ document, so they cover operations the client does not wrap yet.
 ## Install and configure
 
 ```sh
-cargo install --path apps/cli          # Mac / PC: puts `atrium` on PATH
+cargo install --locked --path apps/cli  # Mac / PC: puts `atrium` on PATH
 export ATRIUM_URL=http://hermes-live:7410  # the default
-export ATRIUM_TOKEN=...                # a per-client token (clients.md)
 atrium today
 ```
 
-On the VPS, use the `atrium-x86_64-linux-musl` binary from the release.
-`--token-env NAME` reads the token from another variable. Output is pretty
+The token (a per-client one, see [Connecting clients](../clients.md)) is
+taken from the first of:
+
+1. the env var `ATRIUM_TOKEN` (`--token-env NAME` for another one);
+2. on macOS, the keychain item `atrium-mcp` (`--keychain-service`);
+3. the file `~/.config/atrium/token` (`--token-file`, `ATRIUM_TOKEN_FILE`).
+
+The fallbacks exist for agents whose shells drop env vars named like
+secrets (Codex). Inside Codex's default sandbox neither the keychain nor
+the network is reachable, so Codex runs `atrium` outside it after you
+approve it once.
+
+On the VPS, use the `atrium-x86_64-linux-musl` binary from the release. Output is pretty
 JSON on a terminal and one line of JSON otherwise (or with `--compact`).
 
 ## Commands
