@@ -108,7 +108,9 @@ Same as above with the PC's own token. On Windows, set `ATRIUM_TOKEN` as
 a user environment variable.
 
 ### Hermes
-Atrium never edits Hermes's files (AGENTS.md), so add this yourself. Hermes
+Optional: Hermes already uses the CLI and the skill
+([step 5](#hermes-cli-and-skill)). Atrium never edits Hermes's files
+(AGENTS.md), so add this yourself. Hermes
 runs on the same VPS, so it reaches the hub on the tailnet address. In
 Hermes's config, under `mcp_servers`:
 
@@ -135,6 +137,39 @@ folders):
 ln -sfn "$PWD/integrations/skills/atrium" ~/.claude/skills/atrium
 ln -sfn "$PWD/integrations/skills/atrium" ~/.codex/skills/atrium
 ```
+
+### Hermes (CLI and skill)
+Hermes's `second-brain` profile (the owner's; leave the other profiles
+alone) runs its terminal in persistent Docker
+sandboxes. They can reach the hub by tailnet IP but cannot resolve
+`hermes-live`. Changing `docker_volumes` would recreate those containers
+and lose the bot's browser logins, so the binary travels with the skill,
+whose folder Hermes already mounts into every sandbox. Do this by hand
+(Atrium never edits Hermes's files on its own):
+
+1. Build the CLI: `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p atrium-cli`
+   (or take `atrium-x86_64-linux-musl` from a release).
+2. Copy `SKILL.md` to
+   `/opt/hermes/instances/second-brain/root-home/.hermes/profiles/second-brain/skills/productivity/atrium/`
+   and the binary to `scripts/atrium` next to it, owned by `hermes`. Copy,
+   don't symlink: a symlink under `skills/` changes how Hermes mounts it.
+   Also install the binary as `/usr/local/bin/atrium` on the host.
+3. Pin the skill so the curator never archives it:
+   `hermes -p second-brain curator pin atrium` (as `hermes`, with the
+   instance's `HOME` and `HERMES_HOME`).
+4. Put the `hermes` token in the instance `.env` and the profile `.env` as
+   `ATRIUM_TOKEN`. In the profile's `config.yaml`, under `terminal:`, add
+   `ATRIUM_TOKEN` to `env_passthrough` and `docker_forward_env`, and
+   `ATRIUM_URL: http://100.67.16.14:7410` to `docker_env`. None of these
+   change the container fingerprint.
+5. In each running sandbox, put the CLI on PATH:
+   `docker exec <container> ln -sfn /root/.hermes/skills/productivity/atrium/scripts/atrium /usr/local/bin/atrium`.
+   A sandbox created later lacks the link; the skill then tells Hermes to
+   run `scripts/atrium` from the skill's folder.
+6. Restart the gateway: `systemctl --user -M hermes@ restart hermes-instance@second-brain`.
+
+To update the CLI or the skill, repeat steps 1, 2 and 5 (the link already
+points at the new binary).
 
 ## MCP tools
 

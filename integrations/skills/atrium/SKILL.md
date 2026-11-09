@@ -22,6 +22,8 @@ its token by itself (env var, keychain or file); don't print or echo it.
   does by default), run `atrium` outside the sandbox: request escalated
   permissions for it. The user can allow commands starting with `atrium`
   for good.
+- If `atrium` is not on PATH, run the copy next to this skill:
+  `scripts/atrium` in the skill's folder (Hermes installs it there).
 - Exit codes: 0 ok, 1 bad usage or no token, 2 the hub refused (the reason
   is on stderr, e.g. a read-only account or a missing scope), 3 the hub is
   unreachable (sandbox, tailnet down).
