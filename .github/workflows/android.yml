@@ -1,8 +1,12 @@
 name: Android app
-# Builds the Atrium app for Android (ADR 0013) as a debug APK, kept as a
-# workflow artifact to sideload. Runs when the app or what it depends on
-# changes. GitHub's Ubuntu runners have the Android SDK; the NDK and the
-# Rust targets are added here.
+# Builds the Atrium app for Android (ADR 0013) as a release APK for phones
+# (arm64), signed with the release key and kept as a workflow artifact to
+# sideload. Runs when the app or what it depends on changes. GitHub's Ubuntu
+# runners have the Android SDK; the NDK and the Rust targets are added here.
+#
+# The key comes from two secrets: ANDROID_KEYSTORE_BASE64 (the .jks, base64)
+# and ANDROID_KEYSTORE_PASSWORD (store and key, alias "atrium"). Every build
+# must use the same key, or it will not install over the previous one.
 on:
   push:
     branches: [main]
@@ -43,7 +47,7 @@ jobs:
           echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
@@ -56,10 +60,30 @@ jobs:
         run: test -d gen/android || cargo tauri android init --ci
       - name: Build
         working-directory: apps/edge/app
-        run: cargo tauri android build --ci --debug --apk --target aarch64 --target x86_64
+        run: cargo tauri android build --ci --apk --target aarch64
+      - name: Sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD are not set"
+            exit 1
+          fi
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          unsigned=$(find apps/edge/app/gen/android/app/build/outputs/apk -name '*-release-unsigned.apk' | head -1)
+          [ -n "$unsigned" ] || { echo "::error::no unsigned release APK"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          mkdir -p out
+          "$tools/zipalign" -f -p 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias atrium \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out "out/atrium-android-${GITHUB_SHA::7}.apk" "$RUNNER_TEMP/aligned.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
+          "$tools/apksigner" verify --print-certs out/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: atrium-android-debug
-          path: apps/edge/app/gen/android/app/build/outputs/apk/**/*.apk
+          name: atrium-android
+          path: out/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30

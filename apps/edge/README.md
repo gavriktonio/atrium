@@ -74,6 +74,11 @@ cargo tauri android init          # once: writes gen/android
 cargo tauri android dev           # on a running emulator or a phone
 cargo tauri android build --debug --apk --target aarch64   # a debug APK to sideload
 ```
+CI (`android.yml`) builds a signed release APK for phones on every change
+on `main` and keeps it as the run's `atrium-android` artifact for 30 days.
+It signs with the release key from the repository secrets
+`ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`; keep the
+keystore, because an APK signed with another key will not install over it.
 Pair the phone with a QR code from `token create --qr`. On the emulator,
 run the fake hub on the host and pair with
 `adb shell am start -a android.intent.action.VIEW -d 'atrium://pair?hub=http%3A%2F%2F10.0.2.2%3A7411&token=dev'`
