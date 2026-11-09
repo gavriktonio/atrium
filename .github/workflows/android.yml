@@ -33,6 +33,10 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
+        with:
+          # The default ("tools platform-tools") fails: Google no longer
+          # publishes "tools". The runner's SDK already has the rest.
+          packages: ""
       - name: NDK
         run: |
           sdkmanager --install "ndk;27.2.12479018"
