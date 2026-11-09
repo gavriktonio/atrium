@@ -260,8 +260,40 @@ sudo sh -c 'set -a; . /etc/lifehub/hub.env; set +a; exec runuser -u lifehub -- \
   /opt/lifehub/current/lifehub-hub --config /etc/lifehub/hub.yaml notion tasks personal'
 ```
 
-`/etc/lifehub/hub.yaml` marks `personal` as `writable: true` and `work`
-(TDN-TRL) as `writable: false`; writes to read-only accounts are refused.
+`/etc/lifehub/hub.yaml` marks both `personal` and `work` (TDN-TRL) as
+`writable: true`; writes to read-only accounts are refused. The mapped work
+databases are XR-IT Development Planning and VOPUS Development Planning
+(`/etc/lifehub/mappings/work-*.yaml`). XR-IT `TODOs` is unmapped
+(`work-xrit-todos.yaml.disabled`; only `.yaml`/`.yml` files load).
+
+## Capture API (`/v1`)
+
+The edge app talks to `/v1` (ADR 0009). It is off until `hub.api_token_env`
+is set. `deploy/enable-capture-api.sh` does all of the following from the
+Mac (deploy, token in the Mac keychain and `hub.env`, the `hub:` keys,
+restart, registry); by hand:
+
+1. Add `LIFEHUB_API_TOKEN=<openssl rand -hex 32>` to the encrypted `hub.env`
+   and push it (`deploy/push-secrets.sh`).
+2. In `/etc/lifehub/hub.yaml`, under `hub:`, set `api_token_env:
+   LIFEHUB_API_TOKEN`, `me:` (your name as Notion shows it) and `timezone:`.
+3. Check what the form will offer, as `lifehub` (see above):
+   `lifehub-hub --config /etc/lifehub/hub.yaml registry`. Only mapped task
+   databases in `writable: true` accounts are offered. People come from each
+   integration's user list, which needs the "read user information"
+   capability.
+4. Store the same token on the Mac (see `apps/edge/README.md`).
+
+While it runs, the hub refreshes the registry every 30 minutes and sends
+queued outbox writes every minute.
+
+For AI guesses the hub needs an `ai:` section pointing at Qwen on the Mac.
+The Mac's Ollama listens on localhost only; publish it on the tailnet with
+`tailscale serve --bg --tcp 11434 tcp://localhost:11434`, and use the Mac's
+tailnet IP (`http://100.64.102.74:11434`) as `ollama_url`, because Ollama
+answers 403 to a Host header like `antons-macbook-pro`. The tailnet policy
+has a grant from `tag:hermes-server` to the Mac on `tcp:11434` only. While
+the Mac sleeps, captures arrive without guesses.
 
 ## Troubleshooting
 

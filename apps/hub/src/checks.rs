@@ -3,6 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 
+use chrono_tz::Tz;
 use lifehub_core::config::Config;
 
 /// Tailscale assigns IPv4 addresses from the CGNAT range 100.64.0.0/10.
@@ -39,6 +40,16 @@ pub fn validate_bind(addr: SocketAddr) -> Result<(), String> {
     }
 }
 
+/// `hub.timezone`, or UTC when unset.
+pub fn timezone(config: &Config) -> Result<Tz, String> {
+    match config.hub.timezone.as_deref() {
+        None => Ok(Tz::UTC),
+        Some(name) => name
+            .parse()
+            .map_err(|_| format!("hub.timezone {name:?} is not an IANA time zone")),
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub errors: Vec<String>,
@@ -50,6 +61,9 @@ pub struct Report {
 pub fn check(config: &Config, config_path: &Path) -> Report {
     let mut report = Report::default();
     if let Err(e) = validate_bind(config.hub.bind) {
+        report.errors.push(e);
+    }
+    if let Err(e) = timezone(config) {
         report.errors.push(e);
     }
     for name in config.secret_env_vars() {
@@ -124,5 +138,16 @@ mod tests {
         assert_eq!(report.errors.len(), 2, "{report:?}");
         assert!(report.errors[1].contains("LIFEHUB_TEST_SURELY_UNSET_TOKEN"));
         assert_eq!(report.warnings.len(), 1, "{report:?}");
+    }
+
+    #[test]
+    fn timezone_defaults_to_utc_and_rejects_unknown_names() {
+        let mut config =
+            Config::from_yaml("hub: { bind: '127.0.0.1:7410', data_dir: /d }").unwrap();
+        assert_eq!(timezone(&config), Ok(Tz::UTC));
+        config.hub.timezone = Some("Europe/Amsterdam".into());
+        assert_eq!(timezone(&config), Ok(Tz::Europe__Amsterdam));
+        config.hub.timezone = Some("Mars/Olympus".into());
+        assert!(timezone(&config).is_err());
     }
 }

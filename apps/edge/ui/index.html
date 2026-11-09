@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>New task · lifehub</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="app">
+      <p id="empty" class="muted" hidden>Nothing captured. Select text in any app and press the hotkey.</p>
+
+      <form id="form" hidden novalidate>
+        <header>
+          <h1>New task</h1>
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+        </header>
+
+        <label class="field">
+          <span class="label">Title <small class="hint" data-hint="title"></small></span>
+          <input id="title" name="title" autocomplete="off" required />
+        </label>
+
+        <div class="grid">
+          <label class="field">
+            <span class="label">Project <small class="hint" data-hint="project"></small></span>
+            <select id="project"></select>
+            <span class="alts" data-alts="project"></span>
+          </label>
+          <label class="field">
+            <span class="label">Task database <small class="hint" data-hint="target"></small></span>
+            <select id="target"></select>
+            <span class="alts" data-alts="target"></span>
+          </label>
+          <label class="field">
+            <span class="label">Assignee <small class="hint" data-hint="assignees"></small></span>
+            <select id="assignee"></select>
+            <span class="alts" data-alts="assignees"></span>
+          </label>
+          <label class="field">
+            <span class="label">Priority <small class="hint" data-hint="priority"></small></span>
+            <select id="priority">
+              <option value="">None</option>
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <span class="alts" data-alts="priority"></span>
+          </label>
+          <label class="field">
+            <span class="label">Due <small class="hint" data-hint="due"></small></span>
+            <input id="due" type="date" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="label">Notes <small class="hint" id="notes-hint"></small></span>
+          <textarea id="notes" rows="5" placeholder="Context for whoever picks this up"></textarea>
+          <small class="muted note">The captured text and where it came from are added below the notes.</small>
+        </label>
+
+        <details id="source">
+          <summary><span id="source-label">Captured text</span></summary>
+          <div class="source-body">
+            <p id="before" class="ctx"></p>
+            <p id="selection" class="sel"></p>
+            <p id="after" class="ctx"></p>
+            <p id="url" class="url"></p>
+          </div>
+        </details>
+
+        <p id="error" class="error" role="alert" hidden></p>
+
+        <footer>
+          <button type="button" id="debug" class="btn link" title="Copy what the model gets for this capture, and its answer">Debug context</button>
+          <button type="button" id="dismiss" class="btn">Dismiss</button>
+          <button type="button" id="later" class="btn">Save for later</button>
+          <button type="submit" id="submit" class="btn primary">Submit <kbd>⌘↩</kbd></button>
+        </footer>
+      </form>
+    </main>
+    <script src="clipboard.js"></script>
+    <script src="form.js"></script>
+  </body>
+</html>

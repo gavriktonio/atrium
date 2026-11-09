@@ -14,7 +14,14 @@ pub const GUESS_TASK_PROPERTIES_V1: Template = Template {
     user: include_str!("../prompts/guess_task_properties/v1/user.md"),
 };
 
-pub const ALL: &[Template] = &[GUESS_TASK_PROPERTIES_V1];
+/// v2: assignees come only from the chosen project's assignable people.
+pub const GUESS_TASK_PROPERTIES_V2: Template = Template {
+    id: "guess_task_properties/v2",
+    system: include_str!("../prompts/guess_task_properties/v2/system.md"),
+    user: include_str!("../prompts/guess_task_properties/v2/user.md"),
+};
+
+pub const ALL: &[Template] = &[GUESS_TASK_PROPERTIES_V1, GUESS_TASK_PROPERTIES_V2];
 
 pub fn get(id: &str) -> Option<&'static Template> {
     ALL.iter().find(|t| t.id == id)
@@ -66,5 +73,6 @@ mod tests {
             assert!(!t.system.is_empty() && !t.user.is_empty());
         }
         assert!(get("guess_task_properties/v1").is_some());
+        assert!(get("guess_task_properties/v2").is_some());
     }
 }

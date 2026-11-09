@@ -1,4 +1,5 @@
 # Invented registry for the eval set. No real people, projects or ids.
+# A project's `people` are who can be assigned a task in it.
 me: sam
 timezone: Europe/Berlin
 people:
@@ -35,7 +36,7 @@ projects:
     name: PixEngine
     aliases: [pix, engine]
     keywords: [renderer, shaders, vulkan, steam deck, shadow, gpu, profiling]
-    people: [mara, jonas]
+    people: [sam, mara, jonas]
     task_containers:
       - {connector: notion, account: work, container_id: pix-tasks}
       - {connector: notion, account: work, container_id: pix-bugs}
@@ -43,27 +44,27 @@ projects:
     name: Harbor app
     aliases: [harbor, marina app]
     keywords: [booking, berth, marina, invoice, android, push notifications, release]
-    people: [priya, tom]
+    people: [sam, priya, tom]
     task_containers:
       - {connector: notion, account: work, container_id: harbor-tasks}
   - id: home
     name: Home & admin
     aliases: [home, admin, personal]
     keywords: [flat, landlord, heating, taxes, insurance, dentist, car, bills]
-    people: [lena]
+    people: [sam, lena]
     task_containers:
       - {connector: notion, account: personal, container_id: home-tasks}
   - id: lifehub
     name: lifehub
     aliases: [hub, life hub]
     keywords: [notion sync, capture, tauri, knowledge base, sqlite, embeddings, mcp]
-    people: []
+    people: [sam]
     task_containers:
       - {connector: notion, account: personal, container_id: lifehub-tasks}
   - id: band
     name: Night Shift (band)
     aliases: [night shift, band]
     keywords: [gig, rehearsal, setlist, rehearsal room, merch]
-    people: [kai]
+    people: [sam, kai]
     task_containers:
       - {connector: notion, account: personal, container_id: band-tasks}

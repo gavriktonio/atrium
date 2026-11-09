@@ -1,9 +1,11 @@
 //! Shared contracts for lifehub: the canonical model, connector traits,
-//! mapping file format, capture payloads, suggestions and config.
+//! mapping file format, capture payloads, suggestions, the HTTP API's
+//! request and response types, and config.
 //!
 //! Every other crate depends on this one; this crate depends on no
 //! connector. Changes here affect every track, so keep them additive.
 
+pub mod api;
 pub mod capture;
 pub mod config;
 pub mod connector;

@@ -917,6 +917,30 @@ impl TaskMapper {
         Ok(())
     }
 
+    /// The assignee property's name, when it is a people property.
+    pub fn assignee_people_property(&self) -> Option<&str> {
+        self.assignee
+            .as_ref()
+            .filter(|b| matches!(b.schema.kind, PropertyKind::People))
+            .map(Bound::name)
+    }
+
+    /// Whether a draft can assign `person` here: the assignee is mapped and
+    /// writable, and for a people property the person has a Notion user in
+    /// this account.
+    pub fn can_assign(&self, person: &str, dir: &Directory) -> bool {
+        let Ok(b) = self.required(&self.assignee, "assignee") else {
+            return false;
+        };
+        match &b.schema.kind {
+            PropertyKind::People => dir.user_for_person(self.account(), person).is_some(),
+            _ => self
+                .person_option(b, person, dir)
+                .and_then(|n| b.encode_option(&n))
+                .is_ok(),
+        }
+    }
+
     fn person_option(&self, b: &Bound, person: &str, dir: &Directory) -> Result<String> {
         b.source_values_for(person)
             .into_iter()
@@ -1485,6 +1509,26 @@ passthrough: ["State"]
             ..TaskDraft::default()
         };
         assert!(m.draft_properties(&draft, &dir).is_err());
+    }
+
+    #[test]
+    fn can_assign_needs_a_user_in_the_account() {
+        let mut dir = directory();
+        let mut guest = dir.people[0].clone();
+        guest.id = "guest".into();
+        guest.identities[0].account = "personal".into();
+        dir.people.push(guest);
+        let m = mapper();
+        assert!(m.can_assign("alex", &dir));
+        assert!(!m.can_assign("guest", &dir));
+        assert!(!m.can_assign("nobody", &dir));
+        assert_eq!(m.assignee_people_property(), Some("Owner"));
+
+        let mut unmapped = mapping();
+        unmapped.fields.assignee = None;
+        let m = TaskMapper::new(container(), &unmapped, fixture_schema()).unwrap();
+        assert!(!m.can_assign("alex", &dir));
+        assert_eq!(m.assignee_people_property(), None);
     }
 
     #[test]

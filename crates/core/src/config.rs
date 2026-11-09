@@ -27,6 +27,15 @@ pub struct HubConfig {
     /// Directory with `mappings/` and `projects.yaml`, relative to the config file.
     #[serde(default = "default_config_dir")]
     pub config_dir: PathBuf,
+    /// Env var holding the bearer token for the HTTP API (`/v1/...`).
+    /// Without it the API is off and only `/health` is served.
+    pub api_token_env: Option<String>,
+    /// The user's own person: an id, name, alias or email from the people
+    /// directory. Used for "can you…" captures and notes to self.
+    pub me: Option<String>,
+    /// IANA time zone for relative dates such as "before Friday",
+    /// e.g. `Europe/Amsterdam`. Defaults to UTC.
+    pub timezone: Option<String>,
 }
 
 fn default_config_dir() -> PathBuf {
@@ -51,7 +60,7 @@ pub struct NotionAccount {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiConfig {
-    /// e.g. `http://antons-macbook-pro:11434`.
+    /// e.g. `http://100.64.102.74:11434` (an IP: Ollama refuses other Host names).
     pub ollama_url: Option<String>,
     pub ollama_model: Option<String>,
     pub openai_model: Option<String>,
@@ -115,7 +124,8 @@ impl Config {
     /// Names of every secret env var the config refers to (`*_env` fields).
     /// When you add an `_env` field, add it here too.
     pub fn secret_env_vars(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self.notion.iter().map(|n| n.token_env.as_str()).collect();
+        let mut names: Vec<&str> = self.hub.api_token_env.as_deref().into_iter().collect();
+        names.extend(self.notion.iter().map(|n| n.token_env.as_str()));
         names.extend(self.ai.as_ref().and_then(|ai| ai.openai_key_env.as_deref()));
         if let Some(kb) = &self.kb {
             names.extend(kb.embedders.iter().filter_map(|e| e.key_env.as_deref()));
@@ -142,6 +152,7 @@ mod tests {
         assert_eq!(
             c.secret_env_vars(),
             [
+                "LIFEHUB_API_TOKEN",
                 "LIFEHUB_NOTION_PERSONAL_TOKEN",
                 "LIFEHUB_NOTION_WORK_TOKEN",
                 "LIFEHUB_OPENAI_API_KEY"
