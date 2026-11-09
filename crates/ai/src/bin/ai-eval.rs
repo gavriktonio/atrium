@@ -1,6 +1,6 @@
 //! Scores `guess_task_properties` per provider on the eval set.
 //!
-//! cargo run -p lifehub-ai --bin ai-eval -- --providers ollama,codex
+//! cargo run -p atrium-ai --bin ai-eval -- --providers ollama,codex
 //!
 //! `openai` needs the key in the env var named by `--openai-key-env`.
 
@@ -8,14 +8,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use clap::Parser;
-use lifehub_ai::LlmProvider;
-use lifehub_ai::eval::{self, EvalSet, FIELDS};
-use lifehub_ai::providers::{
+use atrium_ai::LlmProvider;
+use atrium_ai::eval::{self, EvalSet, FIELDS};
+use atrium_ai::providers::{
     CodexCliProvider, DEFAULT_OLLAMA_MODEL, DEFAULT_OLLAMA_URL, DEFAULT_OPENAI_MODEL,
     OllamaProvider, OpenAiProvider,
 };
-use lifehub_ai::router::Router;
+use atrium_ai::router::Router;
+use clap::Parser;
 
 #[derive(Parser)]
 #[command(about = "Score guess_task_properties per provider")]
@@ -33,13 +33,13 @@ struct Args {
     ollama_url: String,
     #[arg(long, default_value = DEFAULT_OLLAMA_MODEL)]
     ollama_model: String,
-    #[arg(long, default_value = "codex", env = "LIFEHUB_CODEX_BIN")]
+    #[arg(long, default_value = "codex", env = "ATRIUM_CODEX_BIN")]
     codex_bin: String,
     #[arg(long, default_value = DEFAULT_OPENAI_MODEL)]
     codex_model: String,
     #[arg(long, default_value = DEFAULT_OPENAI_MODEL)]
     openai_model: String,
-    #[arg(long, default_value = "LIFEHUB_OPENAI_API_KEY")]
+    #[arg(long, default_value = "ATRIUM_OPENAI_API_KEY")]
     openai_key_env: String,
     /// Print every wrong field.
     #[arg(long, short)]

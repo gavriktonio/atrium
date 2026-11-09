@@ -1,13 +1,13 @@
 //! Ingestion helpers. Any source can push documents through
 //! [`KnowledgeBase::upsert`] / [`KnowledgeBase::delete`]; this module adds a
-//! Markdown-folder source (lifehub's own notes, repo docs).
+//! Markdown-folder source (Atrium's own notes, repo docs).
 
 use std::path::{Path, PathBuf};
 
+use atrium_core::context::{Document, KnowledgeBase};
+use atrium_core::model::ProjectId;
+use atrium_core::{Error, Result};
 use chrono::{DateTime, Utc};
-use lifehub_core::context::{Document, KnowledgeBase};
-use lifehub_core::model::ProjectId;
-use lifehub_core::{Error, Result};
 use serde_json::Map;
 
 use crate::Kb;

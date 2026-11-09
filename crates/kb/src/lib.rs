@@ -1,4 +1,4 @@
-//! Knowledge base: implements [`lifehub_core::context::KnowledgeBase`] with
+//! Knowledge base: implements [`atrium_core::context::KnowledgeBase`] with
 //! SQLite FTS5 + sqlite-vec hybrid search over chunked documents.
 //!
 //! - Any source pushes documents through the [`KnowledgeBase`] trait
@@ -18,10 +18,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use lifehub_ai::Embedder;
-use lifehub_core::context::{Document, KnowledgeBase, SearchHit, SearchQuery};
-use lifehub_core::{Error, Result};
-use lifehub_store::{Db, Migration};
+use atrium_ai::Embedder;
+use atrium_core::context::{Document, KnowledgeBase, SearchHit, SearchQuery};
+use atrium_core::{Error, Result};
+use atrium_store::{Db, Migration};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use sha2::{Digest, Sha256};
 

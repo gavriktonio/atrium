@@ -16,12 +16,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use atrium_core::config::Config;
+use atrium_store::{Db, Migration};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use clap::Subcommand;
-use lifehub_core::config::Config;
-use lifehub_store::{Db, Migration};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -463,7 +463,7 @@ impl Store {
     }
 }
 
-/// `lifehub-hub token ...`
+/// `atrium-hub token ...`
 #[derive(Subcommand)]
 pub enum TokenCommand {
     /// Create a token for one client and print it (once).

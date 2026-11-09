@@ -5,8 +5,8 @@ hub:
   data_dir: ./data
   config_dir: .
   # Bearer token for the /v1 API (edge app). Without it only /health is served.
-  api_token_env: LIFEHUB_API_TOKEN
-  # Your own person (id, name or email from `lifehub-hub registry`).
+  api_token_env: ATRIUM_API_TOKEN
+  # Your own person (id, name or email from `atrium-hub registry`).
   me: Anton Gavrilov
   timezone: Europe/Amsterdam
   # Browser origins allowed to call /mcp. Native MCP clients send no Origin;
@@ -15,11 +15,11 @@ hub:
 
 notion:
   - id: personal
-    token_env: LIFEHUB_NOTION_PERSONAL_TOKEN
+    token_env: ATRIUM_NOTION_PERSONAL_TOKEN
     project_roots: []
-    writable: true          # lifehub may create and update tasks here
+    writable: true          # atrium may create and update tasks here
   - id: work
-    token_env: LIFEHUB_NOTION_WORK_TOKEN
+    token_env: ATRIUM_NOTION_WORK_TOKEN
     project_roots: []
     # writable defaults to false: read-only
 
@@ -34,7 +34,7 @@ ai:
   cloud: codex
   codex_model: gpt-6-luna
   openai_model: gpt-6-luna
-  openai_key_env: LIFEHUB_OPENAI_API_KEY
+  openai_key_env: ATRIUM_OPENAI_API_KEY
 
 kb:
   # One embedding space; every endpoint below must serve the same model.
@@ -59,4 +59,4 @@ kb:
     #   kind: openai
     #   url: https://api.deepinfra.com/v1/openai
     #   model: Qwen/Qwen3-Embedding-0.6B
-    #   key_env: LIFEHUB_DEEPINFRA_KEY
+    #   key_env: ATRIUM_DEEPINFRA_KEY

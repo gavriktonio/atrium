@@ -4,13 +4,13 @@
 //! terminal version, with two extra switches. See docs/capture-probe.md.
 //!
 //! ```text
-//! cargo run -p lifehub-capture --bin probe -- [--delay SECS] [--clipboard] [--attributes] [--tree]
+//! cargo run -p atrium-capture --bin probe -- [--delay SECS] [--clipboard] [--attributes] [--tree]
 //! ```
 
 #[cfg(target_os = "macos")]
 fn main() {
-    use lifehub_capture::macos::probe::run;
-    use lifehub_capture::macos::{MacPlatform, is_trusted};
+    use atrium_capture::macos::probe::run;
+    use atrium_capture::macos::{MacPlatform, is_trusted};
 
     let (delay, options) = parse();
     if !is_trusted(true) {
@@ -36,7 +36,7 @@ fn main() {
 }
 
 #[cfg(target_os = "macos")]
-use lifehub_capture::macos::probe::ProbeOptions;
+use atrium_capture::macos::probe::ProbeOptions;
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Default)]

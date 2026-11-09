@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use lifehub_core::api::HubEvent;
+use atrium_core::api::HubEvent;
 use tokio::sync::{broadcast, watch};
 
 /// Events buffered per subscriber before it counts as lagging.

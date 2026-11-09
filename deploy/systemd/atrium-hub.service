@@ -1,27 +1,27 @@
-# lifehub hub. Installed to /etc/systemd/system by deploy/provision.sh.
-# Check the sandbox with: systemd-analyze security lifehub-hub
+# Atrium hub. Installed to /etc/systemd/system by deploy/provision.sh.
+# Check the sandbox with: systemd-analyze security atrium-hub
 [Unit]
-Description=lifehub hub
-Documentation=https://github.com/gavriktonio/lifehub/blob/main/docs/deploy.md
+Description=atrium hub
+Documentation=https://github.com/gavriktonio/atrium/blob/main/docs/deploy.md
 # The hub binds to the tailnet IP, which exists only once tailscaled is up.
 # If it is not up yet, the bind fails and Restart= retries.
 Wants=network-online.target
 After=network-online.target tailscaled.service
 StartLimitIntervalSec=0
 # Skip quietly until the first release is deployed.
-ConditionPathExists=/opt/lifehub/current/lifehub-hub
+ConditionPathExists=/opt/atrium/current/atrium-hub
 
 [Service]
 Type=exec
-User=lifehub
-Group=lifehub
-WorkingDirectory=/var/lib/lifehub
-Environment=LIFEHUB_CONFIG=/etc/lifehub/hub.yaml
-Environment=LIFEHUB_LOG_FORMAT=json
+User=atrium
+Group=atrium
+WorkingDirectory=/var/lib/atrium
+Environment=ATRIUM_CONFIG=/etc/atrium/hub.yaml
+Environment=ATRIUM_LOG_FORMAT=json
 Environment=RUST_LOG=info
 # Secrets (root:root 0600). Read by systemd as root before dropping privileges.
-EnvironmentFile=-/etc/lifehub/hub.env
-ExecStart=/opt/lifehub/current/lifehub-hub
+EnvironmentFile=-/etc/atrium/hub.env
+ExecStart=/opt/atrium/current/atrium-hub
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
@@ -42,7 +42,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-ReadWritePaths=/var/lib/lifehub
+ReadWritePaths=/var/lib/atrium
 ProtectProc=invisible
 ProcSubset=pid
 ProtectKernelTunables=yes

@@ -1,12 +1,12 @@
-# lifehub-notion
+# atrium-notion
 
-Notion connector for lifehub (track M1), built on API version `2025-09-03`,
+Notion connector for Atrium (track M1), built on API version `2025-09-03`,
 where databases contain data sources and queries go to
 `/v1/data_sources/{id}/query`.
 
 | Module | What it does |
 |---|---|
-| `client` | Thin typed REST client, one per integration token. It paces requests at about 3 per second, waits out `Retry-After` on 429/529, retries 5xx on repeatable requests (not page creation), follows pagination, and maps errors to `lifehub_core::Error`. |
+| `client` | Thin typed REST client, one per integration token. It paces requests at about 3 per second, waits out `Retry-After` on 429/529, retries 5xx on repeatable requests (not page creation), follows pagination, and maps errors to `atrium_core::Error`. |
 | `api` | Typed pages, data sources, databases, blocks, property values and property schemas. Property types it doesn't know become `Other` instead of failing. |
 | `schema` | Data source introspection: properties, types and select/status options with their groups. |
 | `engine` | `TaskMapper` applies a `config/mappings/*.yaml` mapping in both directions. See its module docs for the rules. |
@@ -20,7 +20,7 @@ The connector takes `NotionOptions` (YAML) in addition to the accounts in
 the hub config:
 
 ```yaml
-idempotency_property: lifehub_id   # rich-text property; default: one named lifehub_id / "lifehub key"
+idempotency_property: atrium_id   # rich-text property; default: one named atrium_id / "atrium key"
 sync_overlap_secs: 60               # re-read window when polling by last_edited_time
 dedupe_window_days: 7               # same-title marker scan window when the store has no record
 classify:
@@ -42,7 +42,9 @@ The outbox retries `create_task` with the same key.
   (page id) after.
 - The key is also written to Notion: in a rich-text key property if the
   data source has one (exact filter), otherwise as an exact
-  `lifehub-key: <key>` marker paragraph at the end of the body.
+  `atrium-key: <key>` marker paragraph at the end of the body. Pages from
+  before the rename (ADR 0010) are still found by `lifehub_id` properties
+  and `lifehub-key:` markers.
 - A create that times out, fails with a 5xx after sending, or returns an
   unusable 2xx body is never repeated. If Notion names the saved page
   (`additional_data.committed_resource_id`, or the `id` in the unusable
@@ -59,7 +61,7 @@ with `with_idempotency_store`; the hub will provide one. The default
 `MemoryIdempotencyStore` forgets everything on restart. Without a record,
 an earlier page is only found by its key property, or by its marker if it
 still has the draft's title and was created within `dedupe_window_days`.
-A hidden `lifehub_id` property removes the title and window dependence.
+A hidden `atrium_id` property removes the title and window dependence.
 
 ## Sync and reconciliation
 
@@ -74,13 +76,13 @@ A hidden `lifehub_id` property removes the title and window dependence.
 ## Dev CLI
 
 `notion-dev` is read-only. The token comes from `--token-file`, then the
-account's `token_env` in `--config`, then `LIFEHUB_NOTION_<ACCOUNT>_TOKEN`.
+account's `token_env` in `--config`, then `ATRIUM_NOTION_<ACCOUNT>_TOKEN`.
 
 ```sh
-cargo run -p lifehub-notion --bin notion-dev -- introspect personal [--root <page>] [--json]
-cargo run -p lifehub-notion --bin notion-dev -- draft-mapping <data_source_id> --account personal
-cargo run -p lifehub-notion --bin notion-dev -- tasks personal --due-before 2026-11-30 [--include-done]
-cargo run -p lifehub-notion --bin notion-dev -- changes personal <data_source_id> [--since <cursor>]
+cargo run -p atrium-notion --bin notion-dev -- introspect personal [--root <page>] [--json]
+cargo run -p atrium-notion --bin notion-dev -- draft-mapping <data_source_id> --account personal
+cargo run -p atrium-notion --bin notion-dev -- tasks personal --due-before 2026-11-30 [--include-done]
+cargo run -p atrium-notion --bin notion-dev -- changes personal <data_source_id> [--since <cursor>]
 ```
 
 `tasks` and `changes` read their mappings from `--mappings`, or from

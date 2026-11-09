@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lifehub_core::Result;
+use atrium_core::Result;
 use serde_json::{Value, json};
 
 use super::fit;

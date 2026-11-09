@@ -1,4 +1,4 @@
-//! `lifehub-hub notion ...`: the hub's Notion wiring. Builds the connector
+//! `atrium-hub notion ...`: the hub's Notion wiring. Builds the connector
 //! from the config with a durable idempotency store, and sends every write
 //! through the outbox so it is retried safely and recorded in the audit log.
 //!
@@ -11,18 +11,18 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
+use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
+use atrium_core::config::{Config, NotionAccount};
+use atrium_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
+use atrium_core::model::{Priority, SourceRef, Task, TaskDraft, TaskStatus};
+use atrium_notion::idempotency::{IdempotencyStore, KeyState};
+use atrium_notion::schema::Schema;
+use atrium_notion::{NotionConnector, NotionOptions};
+use atrium_store::audit::AuditRecord;
+use atrium_store::outbox::{Claim, Enqueued, Entry, NewEntry, Outbox, Retry, Status};
+use atrium_store::{Db, Migration};
 use chrono::NaiveDate;
 use clap::Subcommand;
-use lifehub_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
-use lifehub_core::config::{Config, NotionAccount};
-use lifehub_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
-use lifehub_core::model::{Priority, SourceRef, Task, TaskDraft, TaskStatus};
-use lifehub_notion::idempotency::{IdempotencyStore, KeyState};
-use lifehub_notion::schema::Schema;
-use lifehub_notion::{NotionConnector, NotionOptions};
-use lifehub_store::audit::AuditRecord;
-use lifehub_store::outbox::{Claim, Enqueued, Entry, NewEntry, Outbox, Retry, Status};
-use lifehub_store::{Db, Migration};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -126,13 +126,13 @@ impl SqliteIdempotencyStore {
     }
 }
 
-fn store_err(e: impl std::fmt::Display) -> lifehub_core::Error {
-    lifehub_core::Error::Unavailable(format!("idempotency store: {e}"))
+fn store_err(e: impl std::fmt::Display) -> atrium_core::Error {
+    atrium_core::Error::Unavailable(format!("idempotency store: {e}"))
 }
 
 #[async_trait]
 impl IdempotencyStore for SqliteIdempotencyStore {
-    async fn get(&self, scoped_key: &str) -> lifehub_core::Result<Option<KeyState>> {
+    async fn get(&self, scoped_key: &str) -> atrium_core::Result<Option<KeyState>> {
         let db = self.db.clone();
         let key = scoped_key.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -152,7 +152,7 @@ impl IdempotencyStore for SqliteIdempotencyStore {
         .map_err(store_err)?
     }
 
-    async fn put(&self, scoped_key: &str, state: KeyState) -> lifehub_core::Result<()> {
+    async fn put(&self, scoped_key: &str, state: KeyState) -> atrium_core::Result<()> {
         let db = self.db.clone();
         let key = scoped_key.to_owned();
         let text = serde_json::to_string(&state).map_err(store_err)?;
@@ -172,7 +172,7 @@ impl IdempotencyStore for SqliteIdempotencyStore {
         .map_err(store_err)?
     }
 
-    async fn remove(&self, scoped_key: &str) -> lifehub_core::Result<()> {
+    async fn remove(&self, scoped_key: &str) -> atrium_core::Result<()> {
         let db = self.db.clone();
         let key = scoped_key.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -288,7 +288,7 @@ impl Hub {
     /// Builds the one connector instance for all accounts (the idempotency
     /// store requires a single instance per store).
     pub fn open(config: Config, config_path: &Path, db: Db) -> anyhow::Result<Self> {
-        db.migrate(lifehub_store::outbox::MIGRATIONS)?;
+        db.migrate(atrium_store::outbox::MIGRATIONS)?;
         db.migrate(MIGRATIONS)?;
         let mut connector = NotionConnector::from_config(&config.notion, NotionOptions::default())?
             .with_idempotency_store(Arc::new(SqliteIdempotencyStore::new(db.clone())));
@@ -315,7 +315,7 @@ impl Hub {
         connector: NotionConnector,
         db: Db,
     ) -> anyhow::Result<Self> {
-        db.migrate(lifehub_store::outbox::MIGRATIONS)?;
+        db.migrate(atrium_store::outbox::MIGRATIONS)?;
         db.migrate(MIGRATIONS)?;
         let connector =
             connector.with_idempotency_store(Arc::new(SqliteIdempotencyStore::new(db.clone())));
@@ -415,7 +415,7 @@ impl Hub {
                     .await?;
                 print!(
                     "{}",
-                    lifehub_notion::draft::draft_mapping(&account, &Schema::from_data_source(&ds))
+                    atrium_notion::draft::draft_mapping(&account, &Schema::from_data_source(&ds))
                 );
                 Ok(())
             }
@@ -572,7 +572,7 @@ impl Hub {
         write: &Write,
         key: &str,
         actor: &str,
-        then: impl FnOnce(&rusqlite::Connection, i64) -> lifehub_store::Result<bool>,
+        then: impl FnOnce(&rusqlite::Connection, i64) -> atrium_store::Result<bool>,
     ) -> anyhow::Result<Option<Enqueued>> {
         self.require_writable(account)?;
         let connector = format!("notion:{account}");
@@ -763,7 +763,7 @@ impl Hub {
         let result = tokio::time::timeout(DISPATCH_DEADLINE, dispatch)
             .await
             .unwrap_or_else(|_| {
-                Err(lifehub_core::Error::NeedsReconciliation(format!(
+                Err(atrium_core::Error::NeedsReconciliation(format!(
                     "write did not finish within {}s",
                     DISPATCH_DEADLINE.as_secs()
                 )))
@@ -807,8 +807,8 @@ impl Hub {
 }
 
 /// How the outbox should treat a connector error.
-fn retry_for(e: &lifehub_core::Error) -> Retry {
-    use lifehub_core::Error as E;
+fn retry_for(e: &atrium_core::Error) -> Retry {
+    use atrium_core::Error as E;
     match e {
         E::RateLimited(secs) => Retry::After(Duration::from_secs(*secs)),
         // The create may have landed; the connector looks for it on the next
@@ -854,7 +854,7 @@ mod tests {
 
     #[test]
     fn retry_policy_by_error() {
-        use lifehub_core::Error as E;
+        use atrium_core::Error as E;
         assert_eq!(
             retry_for(&E::RateLimited(7)),
             Retry::After(Duration::from_secs(7))

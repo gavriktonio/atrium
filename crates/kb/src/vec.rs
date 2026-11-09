@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, c_char, c_int};
 
-use lifehub_core::{Error, Result};
+use atrium_core::{Error, Result};
 use rusqlite::{Connection, ffi};
 
 type InitFn = unsafe extern "C" fn(
@@ -12,7 +12,7 @@ type InitFn = unsafe extern "C" fn(
 ) -> c_int;
 
 /// Registers `vec0` and the `vec_*` functions on this connection (no-op if
-/// already there). Works on the hub's shared [`lifehub_store::Db`]
+/// already there). Works on the hub's shared [`atrium_store::Db`]
 /// connection, so nothing global has to happen before it is opened.
 pub(crate) fn load(conn: &Connection) -> Result<()> {
     if version(conn).is_some() {

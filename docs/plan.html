@@ -1,4 +1,4 @@
-<title>lifehub Plan</title>
+<title>Atrium Plan</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -183,11 +183,11 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
   <header>
     <div class="stack">
       <span class="eyebrow">Project plan · draft 3</span>
-      <h1>lifehub</h1>
+      <h1>Atrium</h1>
       <p class="lede">A personal life-management hub. Tasks, meetings, notes, email and project context from several systems in one place, with local AI and many ways to control it, not only a chat window.</p>
       <div class="meta">
         <span>Updated 2026-11-08</span>
-        <span>Repo: <a href="https://github.com/gavriktonio/lifehub">gavriktonio/lifehub</a> (private)</span>
+        <span>Repo: <a href="https://github.com/gavriktonio/atrium">gavriktonio/atrium</a> (private)</span>
         <span>Hub runs on hermes-live · develop on the Mac</span>
       </div>
     </div>
@@ -214,7 +214,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
       <h2>Five principles</h2>
     </div>
     <div class="principles">
-      <div><h3>Systems of record stay put</h3><p>Notion holds the tasks, projects and meetings. lifehub caches, links and acts on them, but never becomes the master copy.</p></div>
+      <div><h3>Systems of record stay put</h3><p>Notion holds the tasks, projects and meetings. Atrium caches, links and acts on them, but never becomes the master copy.</p></div>
       <div><h3>Everything is a plugin</h3><p>Every external tool is a connector with typed capabilities. Every surface is a client of one API. New tools plug in without touching the core.</p></div>
       <div><h3>AI suggests, you confirm</h3><p>AI output becomes a suggestion card. Its guesses show up as editable dropdowns, and nothing is written until you press Submit.</p></div>
       <div><h3>Local AI first</h3><p>Qwen on the Mac by default. OpenAI takes over when the Mac is offline or a job is too hard. That fallback is allowed for all data.</p></div>
@@ -242,7 +242,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
       </div>
       <div class="link"><span class="arrow">⇄</span><span>sync<br>polling first</span></div>
       <div class="zone hub">
-        <header><h3>lifehub hub</h3><span class="where">VPS · hermes-live · user lifehub · tailnet only</span></header>
+        <header><h3>Atrium hub</h3><span class="where">VPS · hermes-live · user atrium · tailnet only</span></header>
         <div class="nodes">
           <div class="node core">Connectors + mapping engine <small>per-database YAML</small></div>
           <div class="node core">Sync engine + SQLite store <small>links, outbox, audit</small></div>
@@ -303,7 +303,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
     <div class="section-head">
       <span class="eyebrow">First user-facing slice · M3</span>
       <h2>Add as task, from anywhere</h2>
-      <p class="lede">Select text in OpenWhispr, Notion, a browser or any other app and press the hotkey. lifehub reads the selection and the text around it, guesses the details, and opens one form.</p>
+      <p class="lede">Select text in OpenWhispr, Notion, a browser or any other app and press the hotkey. Atrium reads the selection and the text around it, guesses the details, and opens one form.</p>
     </div>
     <div class="capture">
       <div class="stack">
@@ -318,7 +318,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
           <span class="eyebrow">Ways in</span>
           <div class="entry-points">
             <span class="chip info">Hotkey on selection</span>
-            <span class="chip plain">lifehub:// link</span>
+            <span class="chip plain">atrium:// link</span>
             <span class="chip plain">Right-click menu</span>
             <span class="chip plain">Raycast / Shortcuts / Stream Deck</span>
             <span class="chip plain">Clipboard</span>
@@ -382,7 +382,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
         <div class="top"><span class="num">ADR 0002</span><span class="chip ok">Accepted</span></div>
         <h3>Hosting and isolation</h3>
         <ul>
-          <li>The hub runs on hermes-live under its own <code>lifehub</code> user, so it can't read Hermes's secrets and Hermes can't read its.</li>
+          <li>The hub runs on hermes-live under its own <code>atrium</code> user, so it can't read Hermes's secrets and Hermes can't read its.</li>
           <li>Reachable over Tailscale only. One narrow public path later for Notion webhooks.</li>
           <li>The hub must stay light: 2 vCPU and 3.6 GiB RAM, shared with Hermes.</li>
         </ul>
@@ -400,8 +400,8 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
         <div class="top"><span class="num">ADR 0004</span><span class="chip ok">Accepted</span></div>
         <h3>Hermes and outside surfaces</h3>
         <ul>
-          <li>Hermes becomes an MCP client of lifehub, like any other agent.</li>
-          <li>The Notion task relay and the Toggl → Notion sync move into lifehub.</li>
+          <li>Hermes becomes an MCP client of Atrium, like any other agent.</li>
+          <li>The Notion task relay and the Toggl → Notion sync move into Atrium.</li>
           <li>Work Discord and anything other people can reach comes later, with its own ADR.</li>
         </ul>
       </article>
@@ -411,7 +411,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
         <ul>
           <li>Our own menu bar app is the main capture tool, because Raycast only gets the selection, not the text around it.</li>
           <li>Accessibility API, with a clipboard fallback and an optional browser extension.</li>
-          <li>A <code>lifehub://</code> link lets Raycast, Shortcuts and others trigger it.</li>
+          <li>A <code>atrium://</code> link lets Raycast, Shortcuts and others trigger it.</li>
         </ul>
       </article>
       <article class="adr">
@@ -438,14 +438,14 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
         <div class="id">M0</div>
         <div class="body">
           <div class="title"><h3>Foundations</h3><span class="chip info">In progress · track A</span></div>
-          <ul><li>Workspace skeleton, lint, tests, GitHub CI</li><li>Config with schema validation; encrypted secrets</li><li>Hub service: health check, SQLite, migrations, logs</li><li>VPS: <code>lifehub</code> user, systemd, tailnet bind, nightly backups</li></ul>
+          <ul><li>Workspace skeleton, lint, tests, GitHub CI</li><li>Config with schema validation; encrypted secrets</li><li>Hub service: health check, SQLite, migrations, logs</li><li>VPS: <code>atrium</code> user, systemd, tailnet bind, nightly backups</li></ul>
         </div>
       </div>
       <div class="ms">
         <div class="id">M1</div>
         <div class="body">
           <div class="title"><h3>Notion connectivity</h3><span class="chip plain">Planned</span></div>
-          <ul><li>Thin client for Notion API 2025-09-03, multi-workspace</li><li>Project discovery from project pages</li><li>Mapping engine + AI-drafted mapping wizard</li><li>Incremental sync, outbox and audit log</li><li>CLI: <code>lifehub tasks today</code></li></ul>
+          <ul><li>Thin client for Notion API 2025-09-03, multi-workspace</li><li>Project discovery from project pages</li><li>Mapping engine + AI-drafted mapping wizard</li><li>Incremental sync, outbox and audit log</li><li>CLI: <code>atrium tasks today</code></li></ul>
         </div>
       </div>
       <div class="ms">
@@ -460,7 +460,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
         <div class="id">M3</div>
         <div class="body">
           <div class="title"><h3>Capture anywhere</h3><span class="chip info">Focus</span></div>
-          <ul><li>Test: selection + surrounding text in OpenWhispr, Notion, browsers, Mail</li><li>Menu bar app with global hotkey</li><li>Suggestion form → Submit to Notion</li><li><code>lifehub://capture</code> link and right-click menu item</li><li>Queue captures while offline</li></ul>
+          <ul><li>Test: selection + surrounding text in OpenWhispr, Notion, browsers, Mail</li><li>Menu bar app with global hotkey</li><li>Suggestion form → Submit to Notion</li><li><code>atrium://capture</code> link and right-click menu item</li><li>Queue captures while offline</li></ul>
         </div>
       </div>
       <div class="phase">Widening out</div>
@@ -489,7 +489,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
         <div class="id">M7</div>
         <div class="body">
           <div class="title"><h3>Move off Hermes</h3><span class="chip plain">Planned</span></div>
-          <ul><li>Notion task relay → lifehub</li><li>Toggl → Notion sync → lifehub</li><li>Retire the Hermes versions once verified</li></ul>
+          <ul><li>Notion task relay → Atrium</li><li>Toggl → Notion sync → Atrium</li><li>Retire the Hermes versions once verified</li></ul>
         </div>
       </div>
       <div class="ms">
@@ -571,7 +571,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
       <li><strong>How consistent are the project sub-databases?</strong> <span>Checked automatically in M1 by reading their schemas.</span></li>
       <li><strong>Where do work meetings without a project go?</strong> <span>The work meetings database, or per-project calendars only.</span></li>
       <li><strong>What can come off the VPS</strong> to free memory and disk? <span>For example, the three dashboards.</span></li>
-      <li><strong>Notion webhook path:</strong> <span>reuse Hermes's existing Caddy route, or give lifehub its own.</span></li>
+      <li><strong>Notion webhook path:</strong> <span>reuse Hermes's existing Caddy route, or give Atrium its own.</span></li>
     </ol>
   </section>
 
@@ -590,14 +590,14 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
           <tr><td><a href="https://github.com/AdventureX-RGE/CaleNotion">CaleNotion</a></td><td>Self-hosted Notion → calendar</td><td>One direction only, no AI.</td></tr>
           <tr><td><a href="https://open-assistant.org/">Open Assistant</a></td><td>Self-hosted assistant with calendar, notes, tasks, Ollama</td><td>BSL license, not built for this kind of extension.</td></tr>
           <tr><td>n8n, Activepieces, Windmill</td><td>Workflow automation</td><td>Good for one-off automations, a poor fit for the core. Can hook in later.</td></tr>
-          <tr><td>Hermes (yours)</td><td>Chat agent, Discord and Telegram, Google tools, Notion relay</td><td>A great chat surface. Becomes a client of lifehub.</td></tr>
+          <tr><td>Hermes (yours)</td><td>Chat agent, Discord and Telegram, Google tools, Notion relay</td><td>A great chat surface. Becomes a client of Atrium.</td></tr>
         </tbody>
       </table>
     </div>
   </section>
 
   <footer>
-    <p>Source of truth for this plan: <code>docs/</code> in <a href="https://github.com/gavriktonio/lifehub">gavriktonio/lifehub</a>. The capture form above is an interactive example with made-up content; it doesn't send anything.</p>
+    <p>Source of truth for this plan: <code>docs/</code> in <a href="https://github.com/gavriktonio/atrium">gavriktonio/atrium</a>. The capture form above is an interactive example with made-up content; it doesn't send anything.</p>
   </footer>
 </div>
 
@@ -608,10 +608,10 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     var db = document.getElementById('f-db').value;
-    toast.textContent = 'Example only: in lifehub this would create the task in ' + db + '.';
+    toast.textContent = 'Example only: in Atrium this would create the task in ' + db + '.';
   });
   document.getElementById('f-cancel').addEventListener('click', function () {
-    toast.textContent = 'Example only: in lifehub this would dismiss the suggestion.';
+    toast.textContent = 'Example only: in Atrium this would dismiss the suggestion.';
   });
 })();
 </script>

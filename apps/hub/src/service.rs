@@ -16,15 +16,15 @@
 
 use std::fmt;
 
-use chrono::Utc;
-use lifehub_core::api::{
+use atrium_core::api::{
     CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, HubEvent, PersonOption, ProjectInfo,
     ProjectsResponse, SearchHit, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
     UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
 };
-use lifehub_core::model::{ContainerRef, PersonId, SourceRef, Task, TaskDraft};
-use lifehub_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
-use lifehub_store::outbox::Enqueued;
+use atrium_core::model::{ContainerRef, PersonId, SourceRef, Task, TaskDraft};
+use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
+use atrium_store::outbox::Enqueued;
+use chrono::Utc;
 use uuid::Uuid;
 
 use crate::api::Api;

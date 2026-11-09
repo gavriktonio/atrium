@@ -8,12 +8,12 @@
 //! only assignees the project can take ([`Project::people`]), fills the
 //! default target and resolves the due date ([`crate::dates`]).
 
+use atrium_core::capture::CapturePayload;
+use atrium_core::context::{KnowledgeBase, SearchHit, SearchQuery};
+use atrium_core::model::{ContainerRef, Person, PersonId, Priority, Project, TaskDraft};
+use atrium_core::suggestion::FieldGuess;
+use atrium_core::{Error, Result};
 use chrono_tz::Tz;
-use lifehub_core::capture::CapturePayload;
-use lifehub_core::context::{KnowledgeBase, SearchHit, SearchQuery};
-use lifehub_core::model::{ContainerRef, Person, PersonId, Priority, Project, TaskDraft};
-use lifehub_core::suggestion::FieldGuess;
-use lifehub_core::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -620,7 +620,7 @@ pub fn capture_body(c: &CapturePayload) -> String {
 mod tests {
     use super::*;
     use crate::providers::MockProvider;
-    use lifehub_core::capture::CaptureMethod;
+    use atrium_core::capture::CaptureMethod;
     use std::sync::Arc;
 
     fn container(id: &str) -> ContainerRef {
@@ -812,7 +812,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl KnowledgeBase for FakeKb {
-        async fn upsert(&self, _: lifehub_core::context::Document) -> Result<()> {
+        async fn upsert(&self, _: atrium_core::context::Document) -> Result<()> {
             Ok(())
         }
         async fn delete(&self, _: &str) -> Result<()> {

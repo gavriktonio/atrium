@@ -19,13 +19,13 @@ publish = false
 version = "0.1.0"
 
 [workspace.dependencies]
-lifehub-core = { path = "crates/core" }
-lifehub-store = { path = "crates/store" }
-lifehub-ai = { path = "crates/ai" }
-lifehub-kb = { path = "crates/kb" }
-lifehub-notion = { path = "connectors/notion" }
-lifehub-capture = { path = "apps/edge/capture" }
-lifehub-edge-client = { path = "apps/edge/client" }
+atrium-core = { path = "crates/core" }
+atrium-store = { path = "crates/store" }
+atrium-ai = { path = "crates/ai" }
+atrium-kb = { path = "crates/kb" }
+atrium-notion = { path = "connectors/notion" }
+atrium-capture = { path = "apps/edge/capture" }
+atrium-edge-client = { path = "apps/edge/client" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

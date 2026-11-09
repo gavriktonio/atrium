@@ -54,13 +54,13 @@ projects:
     people: [sam, lena]
     task_containers:
       - {connector: notion, account: personal, container_id: home-tasks}
-  - id: lifehub
-    name: lifehub
+  - id: atrium
+    name: atrium
     aliases: [hub, life hub]
     keywords: [notion sync, capture, tauri, knowledge base, sqlite, embeddings, mcp]
     people: [sam]
     task_containers:
-      - {connector: notion, account: personal, container_id: lifehub-tasks}
+      - {connector: notion, account: personal, container_id: atrium-tasks}
   - id: band
     name: Night Shift (band)
     aliases: [night shift, band]

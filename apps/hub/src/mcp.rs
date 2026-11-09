@@ -22,12 +22,12 @@
 
 use std::sync::Arc;
 
-use axum::http::request::Parts;
-use chrono::NaiveDate;
-use lifehub_core::api::{
+use atrium_core::api::{
     CreateSuggestionRequest, CreateTaskRequest, TaskListQuery, UpdateTaskRequest,
 };
-use lifehub_core::model::{PersonId, Priority, ProjectId, TaskStatus};
+use atrium_core::model::{PersonId, Priority, ProjectId, TaskStatus};
+use axum::http::request::Parts;
+use chrono::NaiveDate;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -49,8 +49,8 @@ use crate::tokens::Principal;
 /// Largest accepted MCP request body.
 const MAX_BODY: usize = 256 * 1024;
 
-const INSTRUCTIONS: &str = "lifehub is the user's personal hub: their tasks and projects live \
-in Notion, and lifehub caches them, writes to Notion through an audited outbox, and searches \
+const INSTRUCTIONS: &str = "Atrium is the user's personal hub: their tasks and projects live \
+in Notion, and Atrium caches them, writes to Notion through an audited outbox, and searches \
 project pages. Call `today` for the user's tasks due today or overdue; it also gives today's \
 date and the user's time zone, so resolve relative dates (\"Friday\") against it. Dates are \
 YYYY-MM-DD. Use `create_task` only for tasks the user asked for, and `create_suggestion` for \
@@ -299,7 +299,7 @@ fn tools() -> Vec<Tool> {
         tool::<CreateSuggestionArgs>(
             "create_suggestion",
             "Propose a task the user did NOT ask for: a follow-up you noticed, a TODO in the \
-             code, an action item in a document. It waits in the lifehub app until the user \
+             code, an action item in a document. It waits in the Atrium app until the user \
              accepts or dismisses it; nothing is written to Notion. Fields as in create_task, \
              with database and project optional. Reuse idempotency_key to avoid proposing the \
              same thing twice.",
@@ -451,7 +451,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(INSTRUCTIONS);
-        config.server_info = Implementation::new("lifehub", env!("CARGO_PKG_VERSION"));
+        config.server_info = Implementation::new("atrium", env!("CARGO_PKG_VERSION"));
         config
     }
 

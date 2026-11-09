@@ -1,5 +1,5 @@
 [package]
-name = "lifehub-core"
+name = "atrium-core"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

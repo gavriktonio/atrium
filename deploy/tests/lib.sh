@@ -22,14 +22,14 @@ not() { ! "$@"; }
 # owner_mode <path> -> "user:group mode", without following symlinks.
 owner_mode() { stat -c '%U:%G %a' -- "$1"; }
 
-# Fresh scratch dir (traversable by the lifehub user) with a mocks/ dir first
-# on PATH. Sets T, MOCKS, LIFEHUB_ROOT and MOCK_LOG.
+# Fresh scratch dir (traversable by the atrium user) with a mocks/ dir first
+# on PATH. Sets T, MOCKS, ATRIUM_ROOT and MOCK_LOG.
 new_sandbox() {
-    T=$(mktemp -d /tmp/lifehub-deploy-test.XXXXXX)
+    T=$(mktemp -d /tmp/atrium-deploy-test.XXXXXX)
     chmod 0755 "$T"
     MOCKS=$T/mocks
     mkdir -p "$MOCKS" "$T/root"
-    export LIFEHUB_ROOT=$T/root
+    export ATRIUM_ROOT=$T/root
     export MOCK_LOG=$T/mock.log
     : >"$MOCK_LOG"
     export PATH="$MOCKS:$ORIG_PATH"

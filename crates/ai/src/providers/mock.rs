@@ -2,7 +2,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use lifehub_core::{Error, Result};
+use atrium_core::{Error, Result};
 use serde_json::Value;
 
 use crate::{JsonRequest, LlmProvider};

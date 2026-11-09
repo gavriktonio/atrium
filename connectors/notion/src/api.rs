@@ -1,6 +1,6 @@
 //! Typed Notion API objects for version 2025-09-03.
 //!
-//! Only the fields lifehub uses are typed. Property values and schemas are
+//! Only the fields Atrium uses are typed. Property values and schemas are
 //! parsed by hand from JSON so that unknown or new property types never fail
 //! a whole page; they become [`PropertyValue::Other`] / [`PropertyKind::Other`].
 
@@ -188,7 +188,7 @@ pub enum PropertyValue {
         prefix: Option<String>,
         number: Option<i64>,
     },
-    /// A property type lifehub does not model (button, verification, place, ...).
+    /// A property type Atrium does not model (button, verification, place, ...).
     Other {
         kind: String,
         raw: Value,
@@ -279,7 +279,7 @@ impl PropertyValue {
 
     /// `true` when [`PropertyValue::simplify`] drops information: links,
     /// mentions or equations in text, file URLs, a date's time zone, or a
-    /// type lifehub does not model.
+    /// type Atrium does not model.
     pub fn is_lossy(&self) -> bool {
         match self {
             PropertyValue::Title(t) | PropertyValue::RichText(t) => t

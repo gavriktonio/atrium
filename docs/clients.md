@@ -20,11 +20,11 @@ curl -fsS http://hermes-live:7410/health
 ```
 
 ## 2. Create a token per client
-On the VPS, as the `lifehub` user (see [deploy.md](deploy.md#running-hub-commands-on-the-vps)
+On the VPS, as the `atrium` user (see [deploy.md](deploy.md#running-hub-commands-on-the-vps)
 for the full `runuser` incantation):
 
 ```sh
-lifehub-hub token create claude-mac \
+atrium-hub token create claude-mac \
   --scope tasks:read --scope tasks:write:personal \
   --scope suggestions:write --scope search
 ```
@@ -47,68 +47,68 @@ Agents never get `suggestions:review`: accepting a suggestion is for you,
 in the edge app or the dashboard.
 
 ```sh
-lifehub-hub token list
-lifehub-hub token revoke codex-mac
+atrium-hub token list
+atrium-hub token revoke codex-mac
 ```
 
 ## 3. Register the MCP server
 
 ### Claude Code (and T3 threads running Claude)
 ```sh
-export LIFEHUB_TOKEN=...   # e.g. from the keychain in ~/.zshrc:
-# export LIFEHUB_TOKEN="$(security find-generic-password -s lifehub-mcp -w)"
-claude mcp add --scope user --transport http lifehub http://hermes-live:7410/mcp \
-  --header 'Authorization: Bearer ${LIFEHUB_TOKEN}'
+export ATRIUM_TOKEN=...   # e.g. from the keychain in ~/.zshrc:
+# export ATRIUM_TOKEN="$(security find-generic-password -s atrium-mcp -w)"
+claude mcp add --scope user --transport http atrium http://hermes-live:7410/mcp \
+  --header 'Authorization: Bearer ${ATRIUM_TOKEN}'
 claude mcp list
 ```
 
-The single quotes keep `${LIFEHUB_TOKEN}` literal, so Claude Code expands
+The single quotes keep `${ATRIUM_TOKEN}` literal, so Claude Code expands
 it at start-up and the token is not written into `~/.claude.json`.
 
 ### Codex (and T3 threads running Codex)
 In `~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.lifehub]
+[mcp_servers.atrium]
 url = "http://hermes-live:7410/mcp"
-bearer_token_env_var = "LIFEHUB_TOKEN"
+bearer_token_env_var = "ATRIUM_TOKEN"
 ```
 
 ### The PC
-Same as above with the PC's own token. On Windows, set `LIFEHUB_TOKEN` as
+Same as above with the PC's own token. On Windows, set `ATRIUM_TOKEN` as
 a user environment variable.
 
 ### Hermes
-lifehub never edits Hermes's files (AGENTS.md), so add this yourself. Hermes
+Atrium never edits Hermes's files (AGENTS.md), so add this yourself. Hermes
 runs on the same VPS, so it reaches the hub on the tailnet address. In
 Hermes's config, under `mcp_servers`:
 
 ```yaml
 mcp_servers:
-  lifehub:
+  atrium:
     url: "http://100.67.16.14:7410/mcp"
     headers:
-      Authorization: "Bearer ${LIFEHUB_TOKEN}"
+      Authorization: "Bearer ${ATRIUM_TOKEN}"
 ```
 
-Put the `hermes` token in Hermes's own secrets as `LIFEHUB_TOKEN`, then
+Put the `hermes` token in Hermes's own secrets as `ATRIUM_TOKEN`, then
 restart Hermes. Check the exact keys against the Hermes version you run:
 some versions want the header value written out rather than taken from an
 env var.
 
 ## 4. Install the T3 skill
-The skill tells agents when to reach for lifehub (a task, a deadline, "what's
+The skill tells agents when to reach for Atrium (a task, a deadline, "what's
 on today", project context). Link it into each agent's skills folder:
 
 ```sh
-ln -s "$PWD/integrations/skills/lifehub" ~/.claude/skills/lifehub
-ln -s "$PWD/integrations/skills/lifehub" ~/.codex/skills/lifehub
+ln -s "$PWD/integrations/skills/atrium" ~/.claude/skills/atrium
+ln -s "$PWD/integrations/skills/atrium" ~/.codex/skills/atrium
 ```
 
 ## MCP tools
 
 The server is stateless (no MCP sessions) and answers with JSON. Its
-instructions tell agents what lifehub is, that `today` gives today's date
+instructions tell agents what Atrium is, that `today` gives today's date
 and time zone, and that some accounts are read-only.
 
 | Tool | Scope | Arguments | What it does |
@@ -161,8 +161,8 @@ Errors are `{"error": "..."}` with 400 (bad input), 401 (bad token), 403
 the hub cannot write to) or 503 (knowledge base unavailable).
 
 ```sh
-curl -fsS -H "Authorization: Bearer $LIFEHUB_TOKEN" http://hermes-live:7410/v1/today
-curl -fsS -H "Authorization: Bearer $LIFEHUB_TOKEN" -H 'Content-Type: application/json' \
+curl -fsS -H "Authorization: Bearer $ATRIUM_TOKEN" http://hermes-live:7410/v1/today
+curl -fsS -H "Authorization: Bearer $ATRIUM_TOKEN" -H 'Content-Type: application/json' \
   -d '{"title":"Renew the passport","project":"home","due":"2026-12-01"}' \
   http://hermes-live:7410/v1/tasks
 ```

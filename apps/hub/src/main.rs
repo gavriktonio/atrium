@@ -1,4 +1,4 @@
-//! lifehub hub: the always-on service on the VPS.
+//! Atrium hub: the always-on service on the VPS.
 
 mod api;
 mod backup;
@@ -21,22 +21,22 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
+use atrium_core::config::Config;
+use atrium_store::{Db, outbox};
 use axum::{Json, Router, routing::get};
 use clap::{Parser, Subcommand, ValueEnum};
-use lifehub_core::config::Config;
-use lifehub_store::{Db, outbox};
 use registry::Registry;
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(version, about = "lifehub hub service")]
+#[command(version, about = "Atrium hub service")]
 struct Args {
     /// Path to the hub config file.
-    #[arg(long, env = "LIFEHUB_CONFIG", default_value = "config/local.yaml")]
+    #[arg(long, env = "ATRIUM_CONFIG", default_value = "config/local.yaml")]
     config: PathBuf,
     /// Log format: `text` for terminals, `json` for journald.
-    #[arg(long, env = "LIFEHUB_LOG_FORMAT", default_value = "text")]
+    #[arg(long, env = "ATRIUM_LOG_FORMAT", default_value = "text")]
     log_format: LogFormat,
     /// Validate the config and required secrets, then exit (0 = ok).
     #[arg(long)]
@@ -116,7 +116,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(suggestions::MIGRATIONS)?;
     db.migrate(tokens::MIGRATIONS)?;
     db.migrate(tasks::MIGRATIONS)?;
-    db.migrate(lifehub_kb::MIGRATIONS)?;
+    db.migrate(atrium_kb::MIGRATIONS)?;
     db.migrate(knowledge::MIGRATIONS)?;
     Ok(())
 }
@@ -160,7 +160,7 @@ type Started = (Arc<api::Api>, Vec<tokio::task::JoinHandle<()>>);
 fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Started> {
     let token = match &config.hub.api_token_env {
         Some(token_env) => {
-            let token = lifehub_core::config::secret(token_env)?;
+            let token = atrium_core::config::secret(token_env)?;
             if token.trim().len() < 16 {
                 anyhow::bail!("the API token in {token_env} is shorter than 16 characters");
             }
@@ -191,7 +191,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
     let ai = config
         .ai
         .as_ref()
-        .map(|c| Arc::new(lifehub_ai::Router::from_config(c)));
+        .map(|c| Arc::new(atrium_ai::Router::from_config(c)));
     let knowledge = match knowledge::Knowledge::open(db.clone(), config) {
         Ok(k) => Some(Arc::new(k)),
         Err(e) => {
@@ -245,7 +245,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
 }
 
 fn db_path(config: &Config) -> PathBuf {
-    config.hub.data_dir.join("lifehub.sqlite")
+    config.hub.data_dir.join("atrium.sqlite")
 }
 
 fn init_logging(format: LogFormat) {
@@ -327,7 +327,7 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
     tracing::info!(
         addr = %config.hub.bind,
         version = env!("CARGO_PKG_VERSION"),
-        "lifehub hub listening"
+        "Atrium hub listening"
     );
     let events = api.events.clone();
     axum::serve(listener, router(Some(api)))
@@ -343,7 +343,7 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
         job.abort();
     }
     drop(db);
-    tracing::info!("lifehub hub stopped");
+    tracing::info!("Atrium hub stopped");
     Ok(())
 }
 
@@ -383,7 +383,7 @@ async fn main() -> anyhow::Result<ExitCode> {
     init_logging(args.log_format);
 
     if let Some(Command::Verify { file }) = &args.command {
-        let report = lifehub_store::verify(file)?;
+        let report = atrium_store::verify(file)?;
         println!(
             "ok: {} ({} migrations: {})",
             file.display(),
@@ -483,12 +483,12 @@ mod tests {
         use clap::CommandFactory;
         Args::command().debug_assert();
         let args = Args::try_parse_from([
-            "lifehub-hub",
+            "atrium-hub",
             "--config",
-            "/etc/lifehub/hub.yaml",
+            "/etc/atrium/hub.yaml",
             "backup",
             "--dir",
-            "/var/lib/lifehub/backups",
+            "/var/lib/atrium/backups",
         ])
         .unwrap();
         assert!(matches!(

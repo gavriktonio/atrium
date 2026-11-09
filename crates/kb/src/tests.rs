@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
+use atrium_ai::embed::MockEmbedder;
+use atrium_core::context::{Document, KnowledgeBase, SearchQuery};
+use atrium_store::Db;
 use chrono::Utc;
-use lifehub_ai::embed::MockEmbedder;
-use lifehub_core::context::{Document, KnowledgeBase, SearchQuery};
-use lifehub_store::Db;
 use serde_json::Map;
 
 use crate::Kb;
@@ -250,14 +250,14 @@ impl GatedEmbedder {
 }
 
 #[async_trait::async_trait]
-impl lifehub_ai::Embedder for GatedEmbedder {
+impl atrium_ai::Embedder for GatedEmbedder {
     fn space(&self) -> &str {
         self.inner.space()
     }
     fn dimensions(&self) -> usize {
         self.inner.dimensions()
     }
-    async fn embed(&self, texts: &[String]) -> lifehub_core::Result<Vec<Vec<f32>>> {
+    async fn embed(&self, texts: &[String]) -> atrium_core::Result<Vec<Vec<f32>>> {
         if texts.iter().any(|t| t.contains(&self.word)) {
             self.entered.notify_one();
             self.gate.acquire().await.unwrap().forget();
@@ -442,7 +442,7 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
         .chain(["notion".to_string()])
         .collect();
     let again = kb.search(&repeated).await.unwrap();
-    let ids = |h: &[lifehub_core::context::SearchHit]| {
+    let ids = |h: &[atrium_core::context::SearchHit]| {
         h.iter().map(|h| h.document_id.clone()).collect::<Vec<_>>()
     };
     assert_eq!(ids(&again), ids(&hits));

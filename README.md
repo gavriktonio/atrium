@@ -1,4 +1,4 @@
-# lifehub
+# Atrium
 
 A personal life-management hub. It brings tasks, meetings, notes, email and
 project context from many systems into one place, with local AI helping out
@@ -9,7 +9,7 @@ and several control surfaces (dashboard, hotkeys, MCP for agents, chat).
 ## Principles
 
 1. **Systems of record stay where they are.** Tasks live in Notion and
-   meetings in Google Calendar / Notion. lifehub syncs, indexes and acts on
+   meetings in Google Calendar / Notion. Atrium syncs, indexes and acts on
    them; it does not replace them.
 2. **Everything is a plugin.** Every external system is a connector that
    implements typed capabilities. Every UI is a client of one API.

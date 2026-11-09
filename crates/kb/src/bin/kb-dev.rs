@@ -1,22 +1,22 @@
 //! Developer CLI for the knowledge base.
 //!
-//! cargo run -p lifehub-kb --bin kb-dev -- ingest-dir docs/
-//! cargo run -p lifehub-kb --bin kb-dev -- search "embedding fallback"
+//! cargo run -p atrium-kb --bin kb-dev -- ingest-dir docs/
+//! cargo run -p atrium-kb --bin kb-dev -- search "embedding fallback"
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context;
+use atrium_ai::Embedder;
+use atrium_ai::embed::{self, MockEmbedder, OllamaEmbedder};
+use atrium_core::context::{KnowledgeBase, SearchQuery};
+use atrium_kb::Kb;
+use atrium_store::Db;
 use clap::{Parser, Subcommand};
-use lifehub_ai::Embedder;
-use lifehub_ai::embed::{self, MockEmbedder, OllamaEmbedder};
-use lifehub_core::context::{KnowledgeBase, SearchQuery};
-use lifehub_kb::Kb;
-use lifehub_store::Db;
 
 #[derive(Parser)]
-#[command(about = "lifehub knowledge base dev tool")]
+#[command(about = "Atrium knowledge base dev tool")]
 struct Args {
     /// SQLite file (created if missing).
     #[arg(long, default_value = "data/kb-dev.sqlite")]
@@ -61,7 +61,7 @@ enum Cmd {
 
 fn embedder(args: &Args) -> anyhow::Result<Option<Arc<dyn Embedder>>> {
     if let Some(path) = &args.config {
-        let cfg = lifehub_core::config::Config::load(path)?;
+        let cfg = atrium_core::config::Config::load(path)?;
         return Ok(Some(embed::from_config(cfg.kb.as_ref(), cfg.ai.as_ref())?));
     }
     Ok(match args.embedder.as_str() {
@@ -98,7 +98,7 @@ async fn main() -> anyhow::Result<()> {
         } => {
             let start = Instant::now();
             let r =
-                lifehub_kb::ingest::ingest_markdown_dir(&kb, dir, source, project.as_ref()).await?;
+                atrium_kb::ingest::ingest_markdown_dir(&kb, dir, source, project.as_ref()).await?;
             let s = kb.stats().await?;
             println!(
                 "upserted {}, deleted {} in {:.1}s; {} documents, {} chunks, {} embedded ({})",

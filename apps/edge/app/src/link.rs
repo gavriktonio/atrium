@@ -1,12 +1,12 @@
-//! `lifehub://` links, for Raycast, Shortcuts, Alfred, Stream Deck and the
+//! `atrium://` links, for Raycast, Shortcuts, Alfred, Stream Deck and the
 //! browser:
 //!
-//! - `lifehub://capture`: capture the current selection, as the hotkey does.
-//! - `lifehub://capture?text=…[&before=…&after=…&title=…&url=…&app=…]`:
+//! - `atrium://capture`: capture the current selection, as the hotkey does.
+//! - `atrium://capture?text=…[&before=…&after=…&title=…&url=…&app=…]`:
 //!   capture the given text.
-//! - `lifehub://review`: open the next pending suggestion.
+//! - `atrium://review`: open the next pending suggestion.
 
-use lifehub_capture::{Frontmost, Selection};
+use atrium_capture::{Frontmost, Selection};
 use url::Url;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,10 +20,10 @@ pub enum Link {
 
 pub fn parse(link: &str) -> Result<Link, String> {
     let url = Url::parse(link).map_err(|e| format!("{link}: {e}"))?;
-    if url.scheme() != "lifehub" {
-        return Err(format!("{link}: not a lifehub:// link"));
+    if url.scheme() != "atrium" {
+        return Err(format!("{link}: not a atrium:// link"));
     }
-    // `lifehub://capture` puts the action in the host; accept a path too.
+    // `atrium://capture` puts the action in the host; accept a path too.
     let action = url
         .host_str()
         .filter(|h| !h.is_empty())
@@ -52,7 +52,7 @@ pub fn parse(link: &str) -> Result<Link, String> {
             )),
         },
         "review" => Ok(Link::Review),
-        other => Err(format!("unknown lifehub:// action {other:?}")),
+        other => Err(format!("unknown atrium:// action {other:?}")),
     }
 }
 
@@ -62,14 +62,11 @@ mod tests {
 
     #[test]
     fn parses_capture_and_review_links() {
-        assert_eq!(parse("lifehub://capture").unwrap(), Link::CaptureSelection);
-        assert_eq!(
-            parse("lifehub:///capture/").unwrap(),
-            Link::CaptureSelection
-        );
-        assert_eq!(parse("lifehub://review").unwrap(), Link::Review);
+        assert_eq!(parse("atrium://capture").unwrap(), Link::CaptureSelection);
+        assert_eq!(parse("atrium:///capture/").unwrap(), Link::CaptureSelection);
+        assert_eq!(parse("atrium://review").unwrap(), Link::Review);
         let Link::CaptureText(front, sel) = parse(
-            "lifehub://capture?text=Fix%20the%20build&url=https%3A%2F%2Fx.test%2F1&app=Raycast&before=",
+            "atrium://capture?text=Fix%20the%20build&url=https%3A%2F%2Fx.test%2F1&app=Raycast&before=",
         )
         .unwrap() else {
             panic!("expected text");
@@ -83,7 +80,7 @@ mod tests {
     #[test]
     fn rejects_other_links() {
         assert!(parse("https://capture").is_err());
-        assert!(parse("lifehub://delete-everything").is_err());
+        assert!(parse("atrium://delete-everything").is_err());
         assert!(parse("not a url").is_err());
     }
 }

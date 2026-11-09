@@ -1,9 +1,9 @@
-//! lifehub edge app: a menu bar app with a capture hotkey, the suggestion
+//! Atrium edge app: a menu bar app with a capture hotkey, the suggestion
 //! form and an offline queue (ADR 0005, ADR 0009).
 //!
-//! OS-specific capture lives in `lifehub-capture`; the hub client, queue and
-//! settings in `lifehub-edge-client`. This crate is the Tauri shell: tray,
-//! hotkey, `lifehub://` links, the form window and notifications.
+//! OS-specific capture lives in `atrium-capture`; the hub client, queue and
+//! settings in `atrium-edge-client`. This crate is the Tauri shell: tray,
+//! hotkey, `atrium://` links, the form window and notifications.
 
 // No console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -17,10 +17,10 @@ mod token;
 use std::sync::Arc;
 use std::time::Duration;
 
+use atrium_capture::Platform;
+use atrium_core::capture::CaptureMethod;
+use atrium_edge_client::{HubClient, Settings};
 use flow::{Edge, Paths};
-use lifehub_capture::Platform;
-use lifehub_core::capture::CaptureMethod;
-use lifehub_edge_client::{HubClient, Settings};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
@@ -36,7 +36,7 @@ const HUB_TIMEOUT: Duration = Duration::from_secs(100);
 fn platform() -> Arc<dyn Platform> {
     #[cfg(target_os = "macos")]
     {
-        Arc::new(lifehub_capture::macos::MacPlatform::new())
+        Arc::new(atrium_capture::macos::MacPlatform::new())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -50,13 +50,13 @@ struct Unsupported;
 
 #[cfg(not(target_os = "macos"))]
 impl Platform for Unsupported {
-    fn frontmost(&self) -> lifehub_capture::Frontmost {
-        lifehub_capture::Frontmost::default()
+    fn frontmost(&self) -> atrium_capture::Frontmost {
+        atrium_capture::Frontmost::default()
     }
-    fn read_selection(&self) -> lifehub_capture::Result<Option<lifehub_capture::Selection>> {
+    fn read_selection(&self) -> atrium_capture::Result<Option<atrium_capture::Selection>> {
         Ok(None)
     }
-    fn copy_selection(&self) -> lifehub_capture::Result<Option<String>> {
+    fn copy_selection(&self) -> atrium_capture::Result<Option<String>> {
         Ok(None)
     }
 }
@@ -76,7 +76,7 @@ fn handle_link(app: &AppHandle, url: &str) {
         Ok(link::Link::CaptureText(front, sel)) => {
             let edge = edge(app);
             let payload =
-                lifehub_capture::payload(front, sel, CaptureMethod::UrlScheme, &edge.limits);
+                atrium_capture::payload(front, sel, CaptureMethod::UrlScheme, &edge.limits);
             tauri::async_runtime::spawn(flow::open_capture(app.clone(), edge, payload));
         }
         Ok(link::Link::Review) => {
@@ -122,7 +122,7 @@ fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit lifehub", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Atrium", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
     #[cfg(target_os = "macos")]
     let menu = {
@@ -171,7 +171,7 @@ fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
     TrayIconBuilder::with_id("main")
         .icon(icon)
         .icon_as_template(true)
-        .tooltip("lifehub")
+        .tooltip("atrium")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "capture" => capture_now(app),
@@ -198,7 +198,7 @@ fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
             "settings" => open_file(&edge(app).paths.settings),
             #[cfg(target_os = "macos")]
             "accessibility" => {
-                if lifehub_capture::macos::is_trusted(true) {
+                if atrium_capture::macos::is_trusted(true) {
                     flow::notify(app, "Accessibility access is on.");
                 }
             }
@@ -209,12 +209,31 @@ fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Moves the settings and queue from before the rename to Atrium (bundle id
+/// `dev.lifehub.edge`) into `dir`, unless `dir` already exists.
+fn adopt_legacy_dir(dir: &std::path::Path) {
+    let Some(legacy) = dir.parent().map(|p| p.join("dev.lifehub.edge")) else {
+        return;
+    };
+    if dir.exists() || !legacy.is_dir() {
+        return;
+    }
+    match std::fs::rename(&legacy, dir) {
+        Ok(()) => tracing::info!("moved {} to {}", legacy.display(), dir.display()),
+        Err(e) => tracing::warn!(error = %e, "cannot move {}", legacy.display()),
+    }
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
     let config_dir = app.path().app_config_dir()?;
     let data_dir = app.path().app_data_dir()?;
+    adopt_legacy_dir(&config_dir);
+    if data_dir != config_dir {
+        adopt_legacy_dir(&data_dir);
+    }
     let paths = Paths {
         settings: config_dir.join("edge.yaml"),
         queue: data_dir.join("queue"),
@@ -228,7 +247,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     // For development against a local hub, without editing edge.yaml.
-    let hub_url = std::env::var("LIFEHUB_EDGE_HUB_URL")
+    let hub_url = std::env::var("ATRIUM_EDGE_HUB_URL")
         .ok()
         .filter(|u| !u.is_empty())
         .or_else(|| settings.hub_url.clone());
@@ -236,7 +255,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         (Some(url), Some(token)) => Some(HubClient::new(url, &token, HUB_TIMEOUT)),
         (Some(_), None) => {
             tracing::warn!(
-                "no hub token (keychain {}/{} or LIFEHUB_EDGE_TOKEN); captures will be queued",
+                "no hub token (keychain {}/{} or ATRIUM_EDGE_TOKEN); captures will be queued",
                 token::SERVICE,
                 token::ACCOUNT
             );
@@ -271,9 +290,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(target_os = "macos")]
-    if !lifehub_capture::macos::is_trusted(false) {
+    if !atrium_capture::macos::is_trusted(false) {
         // Shows macOS's prompt; captures fall back to the clipboard until allowed.
-        lifehub_capture::macos::is_trusted(true);
+        atrium_capture::macos::is_trusted(true);
     }
 
     let links = handle.clone();
@@ -300,7 +319,7 @@ fn main() {
         .init();
 
     tauri::Builder::default()
-        // First, so a second launch (e.g. a lifehub:// link on Windows)
+        // First, so a second launch (e.g. a atrium:// link on Windows)
         // hands its arguments to the running app and exits.
         .plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {}))
         .plugin(tauri_plugin_deep_link::init())
@@ -332,7 +351,7 @@ fn main() {
         ])
         .setup(setup)
         .build(tauri::generate_context!())
-        .expect("cannot start the lifehub edge app")
+        .expect("cannot start the Atrium edge app")
         // Stay in the menu bar when the form window is closed.
         .run(|_app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event

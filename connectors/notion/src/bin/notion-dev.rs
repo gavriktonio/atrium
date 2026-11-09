@@ -2,26 +2,26 @@
 //! every subcommand only reads from Notion.
 //!
 //! Tokens come from `--token-file`, else the `token_env` variable of the
-//! account in `--config`, else `LIFEHUB_NOTION_<ACCOUNT>_TOKEN`.
+//! account in `--config`, else `ATRIUM_NOTION_<ACCOUNT>_TOKEN`.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use atrium_core::config::Config;
+use atrium_core::connector::{TaskQuery, TaskSource};
+use atrium_core::model::Task;
+use atrium_notion::discovery::{DiscoveredContainer, Discovery};
+use atrium_notion::draft::draft_mapping;
+use atrium_notion::schema::{Schema, normalize_id};
+use atrium_notion::{NotionClient, NotionConnector, NotionOptions};
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
-use lifehub_core::config::Config;
-use lifehub_core::connector::{TaskQuery, TaskSource};
-use lifehub_core::model::Task;
-use lifehub_notion::discovery::{DiscoveredContainer, Discovery};
-use lifehub_notion::draft::draft_mapping;
-use lifehub_notion::schema::{Schema, normalize_id};
-use lifehub_notion::{NotionClient, NotionConnector, NotionOptions};
 use serde_json::json;
 
 #[derive(Parser)]
 #[command(
     name = "notion-dev",
-    about = "Inspect Notion workspaces for lifehub (read-only)"
+    about = "Inspect Notion workspaces for Atrium (read-only)"
 )]
 struct Cli {
     /// Hub config with `notion:` accounts. Defaults to config/local.yaml if present.
@@ -115,7 +115,7 @@ impl Ctx {
             .as_ref()
             .and_then(|c| c.notion.iter().find(|a| a.id == account))
             .map(|a| a.token_env.clone())
-            .unwrap_or_else(|| format!("LIFEHUB_NOTION_{}_TOKEN", account.to_uppercase()));
+            .unwrap_or_else(|| format!("ATRIUM_NOTION_{}_TOKEN", account.to_uppercase()));
         std::env::var(&env).with_context(|| format!("no token: pass --token-file or set {env}"))
     }
 
@@ -232,7 +232,7 @@ fn print_discovery(d: &Discovery, account: &str, as_json: bool) -> Result<()> {
     }
     println!("\nCanonical projects:");
     for p in &canonical {
-        let ids = |cs: &[lifehub_core::model::ContainerRef]| {
+        let ids = |cs: &[atrium_core::model::ContainerRef]| {
             cs.iter()
                 .map(|c| c.container_id.as_str())
                 .collect::<Vec<_>>()
@@ -275,7 +275,7 @@ async fn main() -> Result<()> {
             let ds = client
                 .retrieve_data_source(&normalize_id(data_source_id))
                 .await
-                .map_err(lifehub_core::Error::from)?;
+                .map_err(atrium_core::Error::from)?;
             print!("{}", draft_mapping(account, &Schema::from_data_source(&ds)));
         }
         Cmd::Tasks {

@@ -12,7 +12,7 @@ pub enum CaptureMethod {
     Accessibility,
     /// Simulated copy; selection only, no surrounding text.
     Clipboard,
-    /// `lifehub://capture?...` from Raycast, Shortcuts, etc.
+    /// `atrium://capture?...` from Raycast, Shortcuts, etc.
     UrlScheme,
     /// macOS Services / right-click menu.
     Service,

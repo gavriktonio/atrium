@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lifehub_core::config::AiConfig;
-use lifehub_core::{Error, Result};
+use atrium_core::config::AiConfig;
+use atrium_core::{Error, Result};
 use serde_json::Value;
 
 use crate::providers::{
@@ -60,8 +60,8 @@ impl Router {
                 let env = cfg
                     .openai_key_env
                     .as_deref()
-                    .unwrap_or("LIFEHUB_OPENAI_API_KEY");
-                match lifehub_core::config::secret(env) {
+                    .unwrap_or("ATRIUM_OPENAI_API_KEY");
+                match atrium_core::config::secret(env) {
                     Ok(key) => providers.push(Arc::new(OpenAiProvider::new(
                         cfg.openai_model.as_deref().unwrap_or(DEFAULT_OPENAI_MODEL),
                         key,

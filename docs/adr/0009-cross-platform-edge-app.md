@@ -13,12 +13,12 @@ also needs the hub to guess fields and write to Notion, but the hub had only
 ### The edge app is split by what depends on the OS
 ```
 apps/edge/
-  capture/  lifehub-capture: the Platform trait, fallback order, trimming,
+  capture/  atrium-capture: the Platform trait, fallback order, trimming,
             the clipboard fallback, and one backend per OS (macos/ now,
             windows/ later). `probe` shows what a backend can read.
-  client/   lifehub-edge-client: hub API client, offline queue, settings,
+  client/   atrium-edge-client: hub API client, offline queue, settings,
             cached form options. No UI, no OS code.
-  app/      lifehub-edge: the Tauri 2 shell (tray, hotkey, links, window).
+  app/      atrium-edge: the Tauri 2 shell (tray, hotkey, links, window).
   ui/       the form (HTML, CSS, JavaScript with @ts-check), same on every OS.
 ```
 - A backend only answers "what is selected, what is around it, which app
@@ -30,15 +30,15 @@ apps/edge/
 - Windows will use UI Automation (`TextPattern`: selection and the range
   around it), with Ctrl+C as the fallback. Its first step is the same probe
   run per app as on the Mac.
-- Tauri already covers the tray, global hotkey, `lifehub://` links (deep-link
+- Tauri already covers the tray, global hotkey, `atrium://` links (deep-link
   plugin, which registers the scheme on Windows too) and notifications.
   The hub token lives in the OS keychain (`keyring`: macOS Keychain,
   Windows Credential Manager).
 - CI builds the Tauri app on macOS only (`edge.yml`); the Linux job
-  excludes `lifehub-edge` but still builds and tests `capture` and `client`.
+  excludes `atrium-edge` but still builds and tests `capture` and `client`.
 
 ### The capture API comes before M4
-A minimal `/v1` API lands with M3 (contracts in `lifehub_core::api`):
+A minimal `/v1` API lands with M3 (contracts in `atrium_core::api`):
 `form-options`, `captures` (→ a suggestion with guesses), `suggestions`
 list/get, `accept` and `dismiss`. One bearer token (`hub.api_token_env`)
 guards it; M4 replaces it with scoped tokens and adds the rest.
@@ -54,7 +54,7 @@ guards it; M4 replaces it with scoped tokens and adds the rest.
 
 ### Deferred
 - The macOS Services / right-click entry: Tauri has no API for it and it
-  needs AppKit code. The hotkey and `lifehub://capture` cover Raycast,
+  needs AppKit code. The hotkey and `atrium://capture` cover Raycast,
   Shortcuts, Alfred and Stream Deck in the meantime.
 - Windows capture backend.
 

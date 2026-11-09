@@ -1,0 +1,5 @@
+[env]
+# sqlite-vec 0.1.9 typedefs uint8_t from u_int8_t etc. on every non-Windows
+# target, but musl does not define the BSD names. Applies to the musl hub
+# build only (CI release and cargo zigbuild).
+CFLAGS_x86_64_unknown_linux_musl = "-Du_int8_t=uint8_t -Du_int16_t=uint16_t -Du_int64_t=uint64_t"

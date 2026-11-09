@@ -1,12 +1,12 @@
 //! Keeping SQLite off the async runtime. The hub shares one SQLite
-//! connection behind a mutex ([`lifehub_store::Db`]). A long knowledge-base
+//! connection behind a mutex ([`atrium_store::Db`]). A long knowledge-base
 //! transaction, or a busy wait on the file, holds it for a while, and a
 //! runtime worker blocked on that lock stalls every task scheduled on it:
 //! other requests, SSE keep-alives, the background jobs.
 //!
 //! So async code never locks it directly. It moves the work to tokio's
 //! blocking pool with [`blocking`] (as `notion::SqliteIdempotencyStore` and
-//! `lifehub_kb` do), or, in a synchronous callback that cannot await (a
+//! `atrium_kb` do), or, in a synchronous callback that cannot await (a
 //! sync batch handed over by the connector), runs it with [`in_place`].
 
 use tokio::runtime::{Handle, RuntimeFlavor};

@@ -29,7 +29,7 @@ pub struct HubConfig {
     pub config_dir: PathBuf,
     /// Env var holding the legacy bearer token for the HTTP API (`/v1/...`),
     /// which has every scope. Per-client tokens are created with
-    /// `lifehub-hub token create`.
+    /// `atrium-hub token create`.
     pub api_token_env: Option<String>,
     /// The user's own person: an id, name, alias or email from the people
     /// directory. Used for "can you…" captures and notes to self.
@@ -58,7 +58,7 @@ pub struct NotionAccount {
     /// Pages whose children are project pages. Empty = search all shared pages.
     #[serde(default)]
     pub project_roots: Vec<String>,
-    /// Whether lifehub may write to this workspace. Off by default: an
+    /// Whether Atrium may write to this workspace. Off by default: an
     /// account is read-only unless the config says `writable: true`.
     #[serde(default)]
     pub writable: bool,
@@ -159,10 +159,10 @@ mod tests {
         assert_eq!(
             c.secret_env_vars(),
             [
-                "LIFEHUB_API_TOKEN",
-                "LIFEHUB_NOTION_PERSONAL_TOKEN",
-                "LIFEHUB_NOTION_WORK_TOKEN",
-                "LIFEHUB_OPENAI_API_KEY"
+                "ATRIUM_API_TOKEN",
+                "ATRIUM_NOTION_PERSONAL_TOKEN",
+                "ATRIUM_NOTION_WORK_TOKEN",
+                "ATRIUM_OPENAI_API_KEY"
             ]
         );
     }
@@ -178,7 +178,7 @@ mod tests {
     fn embedder_keys_are_secrets() {
         let mut c = Config::from_yaml(include_str!("../../../config/example.yaml")).unwrap();
         let kb = c.kb.as_mut().unwrap();
-        kb.embedders[0].key_env = Some("LIFEHUB_EMBED_KEY".into());
-        assert!(c.secret_env_vars().contains(&"LIFEHUB_EMBED_KEY"));
+        kb.embedders[0].key_env = Some("ATRIUM_EMBED_KEY".into());
+        assert!(c.secret_env_vars().contains(&"ATRIUM_EMBED_KEY"));
     }
 }

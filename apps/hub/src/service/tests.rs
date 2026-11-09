@@ -6,20 +6,20 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
+use atrium_core::config::Config;
+use atrium_core::model::{ContainerRef, Identity, Person, Project, SourceRef, Task, TaskStatus};
+use atrium_notion::client::ClientOptions;
+use atrium_notion::content::{RenderLimits, Rendered};
+use atrium_notion::{NotionClient, NotionConnector, NotionOptions};
+use atrium_store::Db;
+use atrium_store::outbox::Status;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use chrono::{NaiveDate, Utc};
 use chrono_tz::Tz;
 use http_body_util::BodyExt;
-use lifehub_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
-use lifehub_core::config::Config;
-use lifehub_core::model::{ContainerRef, Identity, Person, Project, SourceRef, Task, TaskStatus};
-use lifehub_notion::client::ClientOptions;
-use lifehub_notion::content::{RenderLimits, Rendered};
-use lifehub_notion::{NotionClient, NotionConnector, NotionOptions};
-use lifehub_store::Db;
-use lifehub_store::outbox::Status;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use wiremock::matchers::{body_partial_json, method, path};
@@ -313,7 +313,7 @@ async fn setup() -> Setup {
     connector.add_account("personal", client(), vec![]);
     connector.add_account_with("work", client(), vec![], false);
     let yaml = include_str!("../../../../connectors/notion/tests/fixtures/mapping_tasks.yaml");
-    let mapping = |y: String| lifehub_core::mapping::Mapping::from_yaml(&y).unwrap();
+    let mapping = |y: String| atrium_core::mapping::Mapping::from_yaml(&y).unwrap();
     connector
         .add_mapping(mapping(yaml.replace("notion:work/", "notion:personal/")))
         .unwrap();
@@ -753,7 +753,7 @@ async fn update_task_can_clear_the_due_date() {
     let cached = s
         .api
         .tasks
-        .get(&lifehub_core::api::parse_task_ref(&s.old_ref()).unwrap())
+        .get(&atrium_core::api::parse_task_ref(&s.old_ref()).unwrap())
         .unwrap()
         .unwrap();
     assert_eq!(cached.due, None);
@@ -1049,7 +1049,7 @@ async fn suggestions_are_only_reviewable_by_tokens_that_may_read_their_account()
     for account in [None, Some("work"), Some("personal")] {
         s.api.events.emit(HubEvent::SuggestionUpdated {
             id: uuid::Uuid::new_v4(),
-            status: lifehub_core::suggestion::SuggestionStatus::Dismissed,
+            status: atrium_core::suggestion::SuggestionStatus::Dismissed,
             account: account.map(Into::into),
         });
     }
@@ -1109,7 +1109,7 @@ async fn mcp_tools_run_as_the_calling_token() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{init}");
-    assert_eq!(init["serverInfo"]["name"], "lifehub");
+    assert_eq!(init["serverInfo"]["name"], "atrium");
     assert!(init["instructions"].as_str().unwrap().contains("read-only"));
 
     let (_, list) = s.mcp(&agent, 2, "tools/list", json!({})).await;

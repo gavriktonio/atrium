@@ -52,5 +52,5 @@ Status: Accepted (2026-11-08). Amends [0003](0003-ai-policy.md).
   until removed, so switching back is cheap.
 
 ## Consequences
-- No API key is needed to run lifehub's AI today.
+- No API key is needed to run Atrium's AI today.
 - The VPS can embed without the Mac once tier 3 or 4 is set up.

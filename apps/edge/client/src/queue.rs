@@ -7,11 +7,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use atrium_core::api::{AcceptResponse, WriteStatus};
+use atrium_core::capture::CapturePayload;
+use atrium_core::model::TaskDraft;
+use atrium_core::suggestion::Suggestion;
 use chrono::{DateTime, Utc};
-use lifehub_core::api::{AcceptResponse, WriteStatus};
-use lifehub_core::capture::CapturePayload;
-use lifehub_core::model::TaskDraft;
-use lifehub_core::suggestion::Suggestion;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -245,8 +245,8 @@ pub async fn flush(client: &HubClient, queue: &Queue) -> Flushed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lifehub_core::capture::CaptureMethod;
-    use lifehub_core::suggestion::{Action, Origin, SuggestionStatus};
+    use atrium_core::capture::CaptureMethod;
+    use atrium_core::suggestion::{Action, Origin, SuggestionStatus};
     use serde_json::json;
     use std::time::Duration;
     use wiremock::matchers::{method, path, path_regex};

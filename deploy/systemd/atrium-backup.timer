@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly lifehub SQLite backup
+Description=Nightly atrium SQLite backup
 
 [Timer]
 OnCalendar=*-*-* 03:30:00

@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 /// Configured account of a connector, e.g. `personal` or `work` for Notion.
 pub type AccountId = String;
 
-/// lifehub's own stable id for a project or person (slug, e.g. `pixengine`).
+/// Atrium's own stable id for a project or person (slug, e.g. `pixengine`).
 pub type ProjectId = String;
 pub type PersonId = String;
 

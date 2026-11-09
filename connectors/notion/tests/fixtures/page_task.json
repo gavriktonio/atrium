@@ -33,7 +33,7 @@
     "Sprint": { "id": "sp%3A1", "type": "select", "select": { "id": "s1", "name": "Sprint 7", "color": "purple" } },
     "Estimate": { "id": "es%3A1", "type": "number", "number": 3 },
     "Ticket": { "id": "tk%3A1", "type": "unique_id", "unique_id": { "prefix": "TSK", "number": 42 } },
-    "lifehub_id": { "id": "lh%3A1", "type": "rich_text", "rich_text": [] },
+    "atrium_id": { "id": "lh%3A1", "type": "rich_text", "rich_text": [] },
     "Created": { "id": "cr%3A1", "type": "created_time", "created_time": "2026-11-01T08:00:00.000Z" },
     "Late": { "id": "lt%3A1", "type": "formula", "formula": { "type": "boolean", "boolean": false } }
   }

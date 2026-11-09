@@ -9,8 +9,8 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use lifehub_core::api::LlmInput;
-use lifehub_core::capture::CapturePayload;
+use atrium_core::api::LlmInput;
+use atrium_core::capture::CapturePayload;
 use tauri::{AppHandle, Manager};
 
 use crate::flow::Edge;
@@ -51,7 +51,7 @@ fn unavailable(t: &mut String, why: &str, capture: &CapturePayload) {
 pub async fn debug_context(app: AppHandle) -> Result<String, String> {
     let edge = app.state::<Arc<Edge>>().inner().clone();
     let form = edge.form().ok_or("there is no capture")?;
-    let mut t = String::from("# lifehub capture\n\n");
+    let mut t = String::from("# Atrium capture\n\n");
     match llm_input(&edge, &form.capture).await {
         Ok(input) => {
             let _ = writeln!(
@@ -83,7 +83,7 @@ pub async fn debug_context(app: AppHandle) -> Result<String, String> {
 pub async fn copy_probes(app: AppHandle) -> Result<String, String> {
     let edge = app.state::<Arc<Edge>>().inner().clone();
     let reports = app.state::<Reports>().list();
-    let mut t = format!("# lifehub capture probe\n\n{TABLE_HEAD}\n");
+    let mut t = format!("# Atrium capture probe\n\n{TABLE_HEAD}\n");
     for r in reports.iter().filter(|r| !r.row.is_empty()) {
         let _ = writeln!(t, "{}", r.row);
     }

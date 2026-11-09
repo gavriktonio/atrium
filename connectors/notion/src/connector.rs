@@ -1,4 +1,4 @@
-//! [`NotionConnector`]: the lifehub connector traits on top of the client,
+//! [`NotionConnector`]: the Atrium connector traits on top of the client,
 //! the mapping engine and discovery.
 //!
 //! Writes are only ever issued by the hub's outbox, which also writes the
@@ -15,9 +15,9 @@
 //! - The key is also written to Notion, so it can be found when the store
 //!   has no record (e.g. an in-memory store after a restart). If the data
 //!   source has a rich-text key property ([`NotionOptions::idempotency_property`],
-//!   or one named `lifehub_id` / `lifehub key`), the key goes there and is
+//!   or one named `atrium_id` / `atrium key`), the key goes there and is
 //!   found with an exact filter. Otherwise it becomes the last paragraph of
-//!   the page body (`lifehub-key: <key>`), matched exactly. The scan covers
+//!   the page body (`atrium-key: <key>`), matched exactly. The scan covers
 //!   every page created since a pending create started (any title), or
 //!   same-title pages from the last [`NotionOptions::dedupe_window_days`]
 //!   when there is no record. All result pages are followed.
@@ -45,15 +45,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use lifehub_core::config::{NotionAccount, secret};
-use lifehub_core::connector::{
+use atrium_core::config::{NotionAccount, secret};
+use atrium_core::connector::{
     Capability, Connector, Cursor, Manifest, ProjectDiscovery, TaskChanges, TaskPatch, TaskQuery,
     TaskSink, TaskSource,
 };
-use lifehub_core::mapping::Mapping;
-use lifehub_core::model::{ContainerRef, Project, SourceRef, Task, TaskDraft, TaskStatus};
-use lifehub_core::{Error, Result};
+use atrium_core::mapping::Mapping;
+use atrium_core::model::{ContainerRef, Project, SourceRef, Task, TaskDraft, TaskStatus};
+use atrium_core::{Error, Result};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -65,16 +65,25 @@ use crate::idempotency::{IdempotencyStore, KeyState, MemoryIdempotencyStore, Res
 use crate::schema::{Schema, normalize_id};
 
 /// Property names (lower-case) used for the idempotency key when
-/// [`NotionOptions::idempotency_property`] is not set.
-pub const DEFAULT_KEY_PROPERTIES: &[&str] =
-    &["lifehub_id", "lifehub id", "lifehub key", "lifehub_key"];
+/// [`NotionOptions::idempotency_property`] is not set. The `lifehub` names
+/// are from before the rename to Atrium and still match existing databases.
+pub const DEFAULT_KEY_PROPERTIES: &[&str] = &[
+    "atrium_id",
+    "atrium id",
+    "atrium key",
+    "atrium_key",
+    "lifehub_id",
+    "lifehub id",
+    "lifehub key",
+    "lifehub_key",
+];
 
 /// Connector settings beyond the accounts in the hub config.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotionOptions {
     pub classify: ClassifyOptions,
-    /// Rich-text property that stores lifehub's idempotency key.
+    /// Rich-text property that stores Atrium's idempotency key.
     pub idempotency_property: Option<String>,
     /// Overlap when polling by `last_edited_time`, to cover index lag.
     pub sync_overlap_secs: i64,
@@ -144,6 +153,11 @@ fn key_of(c: &ContainerRef) -> Key {
 }
 
 fn marker(key: &str) -> String {
+    format!("atrium-key: {key}")
+}
+
+/// The marker written before the rename to Atrium; still matched.
+fn legacy_marker(key: &str) -> String {
     format!("lifehub-key: {key}")
 }
 
@@ -158,7 +172,9 @@ fn scoped_key(target: &ContainerRef, key: &str) -> String {
 
 /// The marker paragraph carries the key and nothing else.
 fn is_marker_block(block: &crate::api::Block, key: &str) -> bool {
-    block.kind == "paragraph" && block.text().trim() == marker(key)
+    let text = block.text();
+    let text = text.trim();
+    block.kind == "paragraph" && (text == marker(key) || text == legacy_marker(key))
 }
 
 fn timestamp(t: DateTime<Utc>) -> String {
@@ -958,10 +974,7 @@ mod tests {
         let mut v: Value =
             serde_json::from_str(include_str!("../tests/fixtures/data_source_tasks.json")).unwrap();
         if !with_key {
-            v["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("lifehub_id");
+            v["properties"].as_object_mut().unwrap().remove("atrium_id");
         }
         v
     }
@@ -1027,7 +1040,7 @@ mod tests {
         TaskDraft {
             title: "Write quarterly report".into(),
             target: Some(c.container("work", DS)),
-            priority: Some(lifehub_core::model::Priority::High),
+            priority: Some(atrium_core::model::Priority::High),
             body: Some("Captured text.\n\nSecond paragraph.".into()),
             source_link: Some("https://example.com/thread/1".into()),
             ..TaskDraft::default()
@@ -1092,7 +1105,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path(&query))
             .and(body_partial_json(
-                json!({ "filter": { "property": "lifehub_id", "rich_text": { "equals": "k-1" } } }),
+                json!({ "filter": { "property": "atrium_id", "rich_text": { "equals": "k-1" } } }),
             ))
             .respond_with(list(json!([])))
             .up_to_n_times(1)
@@ -1105,7 +1118,7 @@ mod tests {
                 "properties": {
                     "Name": { "title": [{ "text": { "content": "Write quarterly report" } }] },
                     "Prio": { "select": { "name": "P1" } },
-                    "lifehub_id": { "rich_text": [{ "text": { "content": "k-1" } }] }
+                    "atrium_id": { "rich_text": [{ "text": { "content": "k-1" } }] }
                 }
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(page_json(
@@ -1184,7 +1197,7 @@ mod tests {
             ))
             .respond_with(list(
                 json!([{ "object": "block", "id": "b1", "type": "paragraph", "has_children": false,
-                "paragraph": { "rich_text": [{ "plain_text": "lifehub-key: other" }] } }]),
+                "paragraph": { "rich_text": [{ "plain_text": "atrium-key: other" }] } }]),
             ))
             .mount(&server)
             .await;
@@ -1192,7 +1205,7 @@ mod tests {
             .and(path(format!("/v1/blocks/{existing}/children")))
             .respond_with(list(
                 json!([{ "object": "block", "id": "b2", "type": "paragraph", "has_children": false,
-                "paragraph": { "rich_text": [{ "plain_text": "lifehub-key: k-2" }] } }]),
+                "paragraph": { "rich_text": [{ "plain_text": "atrium-key: k-2" }] } }]),
             ))
             .mount(&server)
             .await;
@@ -1230,11 +1243,11 @@ mod tests {
             .unwrap()
             .body_json()
             .unwrap();
-        assert!(body["properties"].get("lifehub_id").is_none());
+        assert!(body["properties"].get("atrium_id").is_none());
         let last = body["children"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(
             last["paragraph"]["rich_text"][0]["text"]["content"],
-            "lifehub-key: k-3"
+            "atrium-key: k-3"
         );
     }
 
@@ -1380,6 +1393,14 @@ mod tests {
     fn marker_block(id: &str, text: &str) -> Value {
         json!({ "object": "block", "id": id, "type": "paragraph", "has_children": false,
             "paragraph": { "rich_text": [{ "type": "text", "plain_text": text }] } })
+    }
+
+    #[test]
+    fn marker_from_before_the_rename_still_matches() {
+        let block = |text| serde_json::from_value(marker_block("b", text)).unwrap();
+        assert!(is_marker_block(&block("atrium-key: k-1"), "k-1"));
+        assert!(is_marker_block(&block("lifehub-key: k-1"), "k-1"));
+        assert!(!is_marker_block(&block("lifehub-key: k-10"), "k-1"));
     }
 
     const NEW_PAGE: &str = "c0000000-0000-4000-8000-0000000000a1";
@@ -1742,7 +1763,7 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path(format!("/v1/blocks/{renamed}/children")))
-            .respond_with(list(json!([marker_block("b", "lifehub-key: k-10d")])))
+            .respond_with(list(json!([marker_block("b", "atrium-key: k-10d")])))
             .mount(&server)
             .await;
         let t = c.create_task(&draft(&c), "k-10d").await.unwrap();
@@ -1808,9 +1829,9 @@ mod tests {
             .mount(&server)
             .await;
         for (id, text) in [
-            (p1, "lifehub-key: k-20"),
-            (p2, "Captured: please see lifehub-key: k-2 in the thread"),
-            (p3, "lifehub-key: k-2"),
+            (p1, "atrium-key: k-20"),
+            (p2, "Captured: please see atrium-key: k-2 in the thread"),
+            (p3, "atrium-key: k-2"),
         ] {
             Mock::given(method("GET"))
                 .and(path(format!("/v1/blocks/{id}/children")))
@@ -1844,7 +1865,7 @@ mod tests {
             ])))
             .mount(&server)
             .await;
-        for (id, text) in [(p1, "lifehub-key: k-10"), (p2, "note: lifehub-key: k-1")] {
+        for (id, text) in [(p1, "atrium-key: k-10"), (p2, "note: atrium-key: k-1")] {
             Mock::given(method("GET"))
                 .and(path(format!("/v1/blocks/{id}/children")))
                 .respond_with(list(json!([marker_block("b", text)])))
@@ -1902,7 +1923,7 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path(format!("/v1/blocks/{renamed}/children")))
-            .respond_with(list(json!([marker_block("b", "lifehub-key: k-r")])))
+            .respond_with(list(json!([marker_block("b", "atrium-key: k-r")])))
             .mount(&server)
             .await;
         let mut d = draft(&c);
@@ -2036,12 +2057,12 @@ mod tests {
             .await;
 
         let mut dir = Directory::default();
-        dir.people.push(lifehub_core::model::Person {
+        dir.people.push(atrium_core::model::Person {
             id: "alex".into(),
             name: "Alex".into(),
             aliases: vec![],
             emails: vec![],
-            identities: vec![lifehub_core::model::Identity {
+            identities: vec![atrium_core::model::Identity {
                 connector: "notion".into(),
                 account: "work".into(),
                 external_id: ALEX.into(),

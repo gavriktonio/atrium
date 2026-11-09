@@ -9,12 +9,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lifehub_capture::{Limits, Platform};
-use lifehub_core::api::{FormOptions, WriteStatus};
-use lifehub_core::capture::CapturePayload;
-use lifehub_core::model::TaskDraft;
-use lifehub_core::suggestion::{Action, Origin, Suggestion};
-use lifehub_edge_client::{HubClient, Queue, QueuedCapture, Settings};
+use atrium_capture::{Limits, Platform};
+use atrium_core::api::{FormOptions, WriteStatus};
+use atrium_core::capture::CapturePayload;
+use atrium_core::model::TaskDraft;
+use atrium_core::suggestion::{Action, Origin, Suggestion};
+use atrium_edge_client::{HubClient, Queue, QueuedCapture, Settings};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt;
@@ -111,7 +111,7 @@ impl Edge {
     }
 
     fn cached_options(&self) -> Option<FormOptions> {
-        lifehub_edge_client::load_options(&self.paths.options)
+        atrium_edge_client::load_options(&self.paths.options)
     }
 
     pub fn form(&self) -> Option<Form> {
@@ -145,7 +145,7 @@ pub fn notify(app: &AppHandle, body: &str) {
     if let Err(e) = app
         .notification()
         .builder()
-        .title("lifehub")
+        .title("atrium")
         .body(body)
         .show()
     {
@@ -161,7 +161,7 @@ pub fn show_form(app: &AppHandle) {
         return;
     }
     let built = WebviewWindowBuilder::new(app, FORM_WINDOW, WebviewUrl::App("index.html".into()))
-        .title("New task · lifehub")
+        .title("New task · Atrium")
         .inner_size(560.0, 700.0)
         .min_inner_size(420.0, 480.0)
         .always_on_top(true)
@@ -196,7 +196,7 @@ pub async fn capture_selection(app: AppHandle, edge: Arc<Edge>) {
     let platform = edge.platform.clone();
     let limits = edge.limits;
     let payload = match tauri::async_runtime::spawn_blocking(move || {
-        lifehub_capture::capture(platform.as_ref(), &limits)
+        atrium_capture::capture(platform.as_ref(), &limits)
     })
     .await
     {
@@ -242,7 +242,7 @@ pub async fn open_capture(app: AppHandle, edge: Arc<Edge>, capture: CapturePaylo
         let Ok(o) = client.form_options().await else {
             return;
         };
-        if let Err(e) = lifehub_edge_client::save_options(&edge.paths.options, &o) {
+        if let Err(e) = atrium_edge_client::save_options(&edge.paths.options, &o) {
             tracing::warn!(error = %e, "cannot cache the form options");
         }
         edge.update(&app, id, |f| f.options = Some(o));
@@ -327,7 +327,7 @@ pub async fn flush_queue(app: &AppHandle, edge: &Edge, quiet: bool) {
         }
         return;
     }
-    let out = lifehub_edge_client::flush(client, &edge.queue).await;
+    let out = atrium_edge_client::flush(client, &edge.queue).await;
     let mut parts = Vec::new();
     if !out.sent.is_empty() {
         parts.push(format!("{} queued task(s) sent", out.sent.len()));

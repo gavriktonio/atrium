@@ -10,8 +10,8 @@ capture:
   captured_at: 2026-11-08T22:15:00Z   # Sun
 expected:
   title_keywords: [metadata]
-  project: lifehub
-  target: notion:personal/lifehub-tasks
+  project: atrium
+  target: notion:personal/atrium-tasks
   assignees: [sam]
   priority: [low, medium, null]
   due: null
