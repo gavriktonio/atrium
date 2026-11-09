@@ -6,26 +6,16 @@ and several control surfaces (dashboard, hotkeys, MCP for agents, chat).
 
 > Working name. Rename freely.
 
-## Principles
-
-1. **Systems of record stay where they are.** Tasks live in Notion and
-   meetings in Google Calendar / Notion. Atrium syncs, indexes and acts on
-   them; it does not replace them.
-2. **Everything is a plugin.** Every external system is a connector that
-   implements typed capabilities. Every UI is a client of one API.
-3. **AI proposes, the human confirms.** AI output becomes a *suggestion* with
-   visible guesses you can edit. It is written to the systems of record only
-   after you confirm, unless an explicit rule says otherwise.
-4. **Local first for AI.** The local Qwen model on the Mac is the default.
-   Cloud models are a per-job fallback, governed by a privacy policy.
-5. **Always on.** The hub runs on the VPS (`hermes-live` on the tailnet), so
-   it keeps working when the personal machines are offline.
-
 ## Docs
 
-- [Plan overview (web page)](https://claude.ai/artifact/9KW3iJJYVVejgHBV9Pe4L2), source in `docs/plan.html`
-- [Architecture](docs/architecture.md)
-- [Roadmap and work breakdown](docs/roadmap.md)
-- [Open questions](docs/open-questions.md)
-- [Prior art and research](docs/research.md)
-- [Architecture decision records](docs/adr/)
+The docs are a wiki in [`docs/`](docs/README.md): plain Markdown you can read
+here on GitHub, also built as an HTML book with mdBook
+(`mdbook serve docs --open`).
+
+- [Wiki home](docs/README.md): principles, a map of the system, where to start
+- [Architecture](docs/architecture.md) and the component pages
+  ([hub](docs/components/hub.md), [Notion](docs/components/notion.md),
+  [AI and knowledge base](docs/components/ai-kb.md), [edge app](docs/components/edge.md))
+- [Roadmap](docs/roadmap.md) and the [plan overview page](https://claude.ai/artifact/9KW3iJJYVVejgHBV9Pe4L2) (source `docs/plan.html`)
+- [Deploy runbook](docs/deploy.md), [connecting clients](docs/clients.md)
+- [Decision records](docs/adr/README.md)

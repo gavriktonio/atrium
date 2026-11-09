@@ -29,7 +29,7 @@ are in use at the same time.
 ### 2. Project pages with their own task database
 
 - Two projects are top-level pages. Each has a sub-page named
-  "<project> Task list" that holds a `Tasks` database. The database is not
+  "`<project> Task list`" that holds a `Tasks` database. The database is not
   directly on the project page.
 - The two task databases come from the same template and have an identical
   schema: title, `status` with 5 options, priority as a `select`
@@ -110,3 +110,8 @@ Diaries", "Archive"), and inside toggles and columns.
   property to each task database would make retries cheaper.
 - The people directory needs each person's Notion user id per workspace.
   The work task databases have real assignees.
+
+## Related
+
+- [Notion connector](components/notion.md): discovery, mappings and sync
+- [ADR 0001](adr/0001-systems-of-record.md): Notion as the source of truth

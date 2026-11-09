@@ -1,7 +1,36 @@
 # Roadmap and work breakdown
 
 The first vertical slice is **"add as task" from anywhere on the Mac**
-(ADR 0005). Each milestone ends in something usable.
+([ADR 0005](adr/0005-mac-capture.md)). Each milestone ends in something
+usable. The checkboxes below are the source of truth for status; the
+[plan overview](plan.html) shows the same plan as one page.
+
+```mermaid
+flowchart LR
+  m0["M0 Foundations"]:::done
+  m1["M1 Notion"]:::most
+  m2["M2 AI + KB"]:::most
+  m3["M3 Capture"]:::most
+  m4["M4 API, MCP"]:::most
+  m5["M5 Meetings"]:::todo
+  m6["M6 Dashboard"]:::todo
+  m7["M7 Migrate from Hermes"]:::todo
+  m8["M8 Email"]:::todo
+  m9["M9 More knowledge"]:::todo
+  m0 --> m1 & m2 & m3
+  m1 & m2 --> m3
+  m1 --> m4
+  m3 --> m5
+  m4 --> m6 & m7
+  m4 --> m8
+  m2 --> m9
+  classDef done fill:#def3e7,stroke:#1d7a4c,color:#16202c
+  classDef most fill:#e4ebfb,stroke:#2650c0,color:#16202c
+  classDef todo fill:#f4f6f9,stroke:#8a96a6,color:#16202c,stroke-dasharray: 5 5
+```
+
+Green: done. Blue: mostly done, items open below. Dashed: not started.
+Arrows show what each milestone builds on.
 
 ## Parallel tracks
 
@@ -10,10 +39,10 @@ tracks, each in its own worktree and PR:
 
 | Track | Owns | Depends on | Needs from the user |
 |---|---|---|---|
-| A: M0 hub + deploy | `apps/hub`, `crates/store`, `deploy/` | none | sudo on the VPS for the `atrium` user |
-| B: M1 Notion | `connectors/notion` | none (core only) | Notion integration tokens (personal, work) |
-| C: M2 AI + KB | `crates/ai`, `crates/kb` | none (core only) | OpenAI API key; Ollama reachable on the tailnet |
-| D: M3 capture | `apps/edge` (+ the `/v1` capture API in `apps/hub`) | none (core only) | Accessibility permission for the app |
+| A: M0 hub + deploy ([hub](components/hub.md)) | `apps/hub`, `crates/store`, `deploy/` | none | sudo on the VPS for the `atrium` user |
+| B: M1 Notion ([connector](components/notion.md)) | `connectors/notion` | none (core only) | Notion integration tokens (personal, work) |
+| C: M2 AI + KB ([page](components/ai-kb.md)) | `crates/ai`, `crates/kb` | none (core only) | OpenAI API key; Ollama reachable on the tailnet |
+| D: M3 capture ([edge app](components/edge.md)) | `apps/edge` (+ the `/v1` capture API in `apps/hub`) | none (core only) | Accessibility permission for the app |
 
 Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 (B + D) flow through the hub API (A).

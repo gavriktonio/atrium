@@ -183,3 +183,9 @@ events of accounts it may read (events without an account go to every
 
 Idle streams get a keep-alive comment every 15 s. A token revoked while a
 stream is open keeps that stream until it reconnects.
+
+## Related
+
+- [Hub](components/hub.md): the service layer behind these routes and tools
+- [Deploy runbook](deploy.md): creating tokens on the VPS
+- [Glossary](glossary.md): refs, scopes, principals

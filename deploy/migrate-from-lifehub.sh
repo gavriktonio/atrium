@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time migration of a hub provisioned under the old name `lifehub` to
-# atrium (ADR 0010). Run as root on the VPS from a copy of deploy/:
+# atrium (ADR 0011). Run as root on the VPS from a copy of deploy/:
 #
 #   scp -r deploy hermes-live:/tmp/atrium-deploy
 #   ssh -t hermes-live 'sudo bash /tmp/atrium-deploy/migrate-from-lifehub.sh; rm -rf /tmp/atrium-deploy'

@@ -2,7 +2,10 @@
 
 Atrium is a personal life-management hub written in Rust (ADR 0006).
 Before you change anything, read [docs/architecture.md](docs/architecture.md),
-[docs/roadmap.md](docs/roadmap.md) and the ADRs in [docs/adr/](docs/adr/).
+[docs/roadmap.md](docs/roadmap.md), the component page for your track in
+[docs/components/](docs/README.md#map) and the ADRs it links
+([index](docs/adr/README.md)). [docs/README.md](docs/README.md) is the wiki's
+home page and [docs/glossary.md](docs/glossary.md) defines the shared terms.
 
 ## Layout
 ```
@@ -17,6 +20,7 @@ apps/web           dashboard PWA, TypeScript (M6)
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
 integrations/      agent skills and client snippets for the MCP server (M4)
+docs/              the wiki (mdBook): architecture, components, guides, ADRs
 ```
 
 ## Rules
@@ -27,4 +31,16 @@ integrations/      agent skills and client snippets for the MCP server (M4)
 - Any write to an external system (Notion, Google, email) goes through the outbox and the audit log.
 - Treat the OpenWhispr SQLite DB as read-only.
 - The hub deploys to the VPS `hermes-live` (tailnet) as the dedicated `atrium` user. Never touch Hermes's files, services or config.
-- Record significant decisions as ADRs in `docs/adr/`.
+- Record significant decisions as ADRs in `docs/adr/` ([how](docs/adr/README.md#writing-one)).
+
+## Docs
+- `docs/` is a wiki: plain Markdown, also built as an HTML book with mdBook
+  (`docs/book.toml`). Follow the page conventions in
+  [docs/README.md](docs/README.md#about-this-wiki).
+- When a change alters behaviour, a flow or an operating step, update the
+  page that describes it in the same PR. New pages go into
+  `docs/SUMMARY.md` (the sidebar).
+- Links are relative paths; diagrams are ` ```mermaid ` blocks.
+- Check before you push: `mdbook build docs` and
+  `lychee --offline --include-fragments --no-progress docs README.md AGENTS.md`.
+  CI runs the same (`docs.yml`).

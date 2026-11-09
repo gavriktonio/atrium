@@ -1,0 +1,29 @@
+name: Docs
+# Builds the wiki (docs/, mdBook) and checks every relative link and anchor
+# in it, README.md and AGENTS.md. The built book is kept as an artifact; it is
+# not published, since the docs describe the private deployment.
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "README.md", "AGENTS.md", ".github/workflows/docs.yml"]
+  pull_request:
+    paths: ["docs/**", "README.md", "AGENTS.md", ".github/workflows/docs.yml"]
+
+jobs:
+  wiki:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+      - run: mdbook build docs
+      - uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --include-fragments --no-progress docs README.md AGENTS.md
+          fail: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atrium-wiki
+          path: target/book
+          retention-days: 14

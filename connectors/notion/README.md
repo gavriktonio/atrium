@@ -43,7 +43,7 @@ The outbox retries `create_task` with the same key.
 - The key is also written to Notion: in a rich-text key property if the
   data source has one (exact filter), otherwise as an exact
   `atrium-key: <key>` marker paragraph at the end of the body. Pages from
-  before the rename (ADR 0010) are still found by `lifehub_id` properties
+  before the rename (ADR 0011) are still found by `lifehub_id` properties
   and `lifehub-key:` markers.
 - A create that times out, fails with a 5xx after sending, or returns an
   unusable 2xx body is never repeated. If Notion names the saved page

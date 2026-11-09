@@ -43,7 +43,7 @@ a file elsewhere, including Hermes's.
 
 ### Migrating from lifehub (once)
 
-A VPS provisioned before the rename (ADR 0010) has a `lifehub` user and
+A VPS provisioned before the rename (ADR 0011) has a `lifehub` user and
 `/etc/lifehub`, `/var/lib/lifehub`, `/opt/lifehub`. Move it to the layout
 above, then deploy an atrium release:
 
@@ -352,3 +352,8 @@ always mounted; without any token they answer 401.
 - **`Operation not permitted` from a syscall**: the `SystemCallFilter`
   blocked it. Find it with `journalctl -k | grep -i audit` and widen the filter
   in `deploy/systemd/atrium-hub.service`.
+
+## Related
+
+- [Hub](components/hub.md): what runs inside the service
+- [Connecting clients](clients.md): tokens and MCP registration per client

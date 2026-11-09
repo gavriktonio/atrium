@@ -1,0 +1,130 @@
+# Glossary
+
+Terms that recur across the code and the wiki, with where to read more.
+
+## Account
+
+One configured workspace of a connector, e.g. the Notion accounts
+`personal` and `work`. Scopes and `writable: false` apply per account.
+See [Hub](components/hub.md).
+
+## Audit log
+
+One row for every write Atrium made to an external system, with the
+principal that asked for it. Written in the same transaction that
+completes an outbox entry (`atrium_store::audit`, [ADR 0007](adr/0007-build-and-deploy.md)).
+
+## Canonical model
+
+The connector-independent types in `crates/core/src/model.rs`: `Task`,
+`TaskDraft`, `Project`, `Person` and `Event` today (`Suggestion` is in
+`suggestion.rs`); `Note`, `Message` and `Link` are planned. Each keeps its
+`source`, the raw payload and `extra` fields.
+See [Architecture](architecture.md#canonical-model).
+
+## Capability
+
+What a connector can do (`tasks.read`, `tasks.write`, `events.read`, ...),
+declared in its manifest and implemented as traits in
+`crates/core/src/connector.rs`.
+
+## Capture
+
+Selected text plus the text around it, the app, the window and the URL,
+sent by the edge app to `POST /v1/captures`. It becomes a suggestion.
+See [Edge app](components/edge.md).
+
+## Data source
+
+Notion API 2025-09-03 term: a database contains one or more data
+sources, and queries go to a data source. Each mapped data source has a
+mapping file. See [Notion connector](components/notion.md).
+
+## Discovery
+
+Finding projects and their task and calendar databases by climbing from
+each data source to the top-most page above it. See
+[Notion structure](notion-structure.md).
+
+## Edge app
+
+The menu bar app on the Mac (later Windows): hotkey capture, the
+suggestion form, the offline queue. See [Edge app](components/edge.md).
+
+## Embedding space
+
+One embedding model at one size, named `<model>@<dimensions>`
+(`qwen3-embedding-0.6b@1024`). Vectors are only compared within a space;
+several endpoints can serve it. See
+[ADR 0008](adr/0008-subscription-fallback-and-portable-embeddings.md).
+
+## Hermes
+
+The chat agent that also runs on the VPS. Atrium never touches its files;
+Hermes is a client of Atrium over MCP
+([ADR 0004](adr/0004-hermes-and-external-surfaces.md)).
+
+## Idempotency key
+
+A key attached to every write so a retry never writes twice, e.g.
+`suggestion:<id>:create_task`. In Notion it is stored in an `atrium_id`
+property or an `atrium-key:` marker paragraph.
+
+## Mapping
+
+A YAML file (`config/mappings/*.yaml`) that maps one data source's
+properties and values to the canonical model, in both directions. See
+[Architecture](architecture.md#property-mapping).
+
+## Outbox
+
+The single write path to external systems: writes are enqueued with an
+idempotency key, retried by a worker with a lease and completed with an
+audit row (`atrium_store::outbox`). See [Hub](components/hub.md#write-path).
+
+## Principal
+
+Who is calling the hub: the name of the token used. Every external write
+records it in the audit log.
+
+## Privacy class
+
+Set per AI job: `local-only` or `cloud-ok`. Every job defaults to
+`cloud-ok` today ([ADR 0003](adr/0003-ai-policy.md)).
+
+## Ref
+
+A stable reference: a task is `<connector>:<account>:<database>:<id>`, a
+database `<connector>:<account>:<database>`. Clients pass them back
+unchanged. See [Connecting clients](clients.md#mcp-tools).
+
+## Registry
+
+The hub's project registry and people directory, built from Notion and
+kept in SQLite so the capture form works from the last known lists.
+
+## Scope
+
+What a token may do: `tasks:read[:<account>]`, `tasks:write[:<account>]`,
+`suggestions:write`, `suggestions:review`, `capture`, `search`, `events`,
+`*`. Write does not imply read ([ADR 0010](adr/0010-api-access-and-mcp.md)).
+
+## Suggestion
+
+An AI-proposed action waiting for you, with the AI's guess kept next to
+the draft you submit. Accepting one writes through the outbox.
+
+## Tailnet
+
+The Tailscale network that is the hub's outer wall. The hub binds only to
+loopback or Tailscale addresses ([deploy](deploy.md#tailnet-access)).
+
+## Task cache
+
+Every task of every mapped data source, copied into SQLite every 60 s so
+reads never wait for Notion. Notion stays the source of truth.
+
+## Track
+
+A parallel line of work with its own directories, e.g. track B owns
+`connectors/notion` for M1. See [Roadmap](roadmap.md#parallel-tracks).

@@ -1,0 +1,42 @@
+# Decision records
+
+Each architecture decision record (ADR) captures one significant decision:
+the context, what was decided and what follows from it. The pages
+elsewhere in the wiki describe how things are now and link to the ADRs
+that explain why.
+
+| ADR | Decision | Status | Touches |
+|---|---|---|---|
+| [0001](0001-systems-of-record.md) | Notion is the source of truth for tasks, projects and meetings; Google Calendar is a projection | Accepted | [Notion](../components/notion.md) |
+| [0002](0002-hosting-and-isolation.md) | The hub runs on the VPS as its own `atrium` user, tailnet only | Accepted | [Hub](../components/hub.md), [Deploy](../deploy.md) |
+| [0003](0003-ai-policy.md) | Local Qwen first, cloud fallback for every job | Accepted, amended by 0008 | [AI](../components/ai-kb.md) |
+| [0004](0004-hermes-and-external-surfaces.md) | Hermes becomes an MCP client; its relay and Toggl sync move into Atrium | Accepted | [Clients](../clients.md) |
+| [0005](0005-mac-capture.md) | Capture through Atrium's own menu bar app, not Raycast | Accepted, extended by 0009 | [Edge app](../components/edge.md) |
+| [0006](0006-language-and-stack.md) | Rust for the hub and edge app, TypeScript for the web UI | Accepted | all |
+| [0007](0007-build-and-deploy.md) | CI-built static binary, release symlinks, sandboxed systemd, outbox + audit log in the store | Proposed | [Hub](../components/hub.md), [Deploy](../deploy.md) |
+| [0008](0008-subscription-fallback-and-portable-embeddings.md) | ChatGPT subscription via the Codex CLI as fallback; Qwen3-Embedding on any machine | Accepted, amends 0003 | [AI](../components/ai-kb.md) |
+| [0009](0009-cross-platform-edge-app.md) | Edge app split by OS dependency; the `/v1` capture API | Accepted, extends 0005 | [Edge app](../components/edge.md), [Hub](../components/hub.md) |
+| [0010](0010-api-access-and-mcp.md) | One service layer for REST and MCP, per-client scoped tokens, agents may write, task cache | Accepted | [Hub](../components/hub.md), [Clients](../clients.md) |
+| [0011](0011-rename-to-atrium.md) | lifehub is renamed Atrium | Accepted | all |
+
+```mermaid
+flowchart LR
+  a3["0003 AI policy"] -- "amended by" --> a8["0008 subscription fallback,<br/>portable embeddings"]
+  a5["0005 Mac capture"] -- "extended by" --> a9["0009 cross-platform edge app"]
+  a4["0004 Hermes"] --> a10["0010 API access and MCP"]
+  a9 --> a10
+  a2["0002 hosting"] --> a7["0007 build and deploy"]
+```
+
+Questions that are not decided yet are in [Open questions](../open-questions.md).
+
+## Writing one
+
+- Add `NNNN-short-title.md` with the next free number, and list it in this
+  table and in [SUMMARY.md](../SUMMARY.md).
+- Start with `# NNNN: Title` and a `Status:` line (Proposed, Accepted,
+  Superseded by NNNN) with the date.
+- Sections: Context, Decision, Consequences. Keep it short.
+- An accepted ADR is not rewritten. A later decision gets a new ADR that
+  amends or supersedes it, and the old one's status line links to it.
+- Update the pages the decision touches, so they describe the new state.

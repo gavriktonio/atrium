@@ -1,36 +1,79 @@
-# Architecture (draft)
+# Architecture
 
-Status: decisions recorded in [adr/](adr/).
+How Atrium fits together: where each part runs, the concepts shared by
+every module, and the security model. The decisions behind it are in the
+[decision records](adr/README.md); terms are in the [glossary](glossary.md).
 
 ## Topology
 
+```mermaid
+flowchart LR
+  subgraph sor["Systems of record"]
+    np["Notion personal"]
+    nw["Notion work"]
+    gc["Google Calendar"]:::planned
+    gm["Gmail"]:::planned
+  end
+  subgraph vps["VPS hermes-live (tailnet only)"]
+    subgraph hub["Atrium hub"]
+      conn["connectors"] --> sync["sync engine"] --> store[("store (SQLite)")]
+      store --> bus["event bus / rules"]
+      ai["AI router"]
+      kb["knowledge index<br/>FTS5 + vectors"]
+      svc["service layer"]
+      outbox["outbox + audit log"]
+      rest["REST + SSE /v1"]
+      mcp["MCP /mcp"]
+      web["web dashboard (PWA)"]:::planned
+    end
+    hermes["Hermes (client)"]
+  end
+  subgraph mac["Mac (antons-macbook-pro)"]
+    edge["edge app<br/>capture hotkey, notifications,<br/>OpenWhispr watcher (planned)"]
+    ollama["Ollama<br/>qwen3.8:27b, qwen3-embedding"]
+    ow[("OpenWhispr DB<br/>read-only")]
+    agents["Claude Code, Codex, T3"]
+  end
+  pc["Windows PC<br/>Ollama, agents"]
+  phone["phone / any browser"]
+  cloud["ChatGPT via Codex,<br/>or OpenAI API"]
+
+  np & nw <--> conn
+  gc & gm -.-> conn
+  outbox --> np & nw
+  svc --> store & outbox & kb
+  rest & mcp --> svc
+  edge -- "/v1" --> rest
+  edge -.-> ow
+  agents -- "/mcp" --> mcp
+  pc -- "/mcp" --> mcp
+  hermes -- "/mcp" --> mcp
+  phone -.-> web
+  ai --> ollama
+  ai -. "fallback" .-> cloud
+  kb -- "embeddings" --> ollama
+  classDef planned stroke-dasharray: 5 5
 ```
-                 ┌──────────────────────── VPS: hermes-live (tailnet) ────────────────────────┐
-                 │                                                                              │
- Notion (personal)◄──┐   ┌──────────────────────── atrium hub ───────────────────────────┐     │
- Notion (work)  ◄────┼──►│ connectors ─► sync engine ─► store (SQLite) ─► event bus/rules  │     │
- Google Calendar◄────┤   │                    │                │                           │     │
- Gmail          ◄────┘   │  AI router ◄───────┴── context / knowledge index (FTS + vectors)│     │
-                         │      │                                                           │     │
-                         │  REST + SSE API      MCP server       web dashboard (PWA)       │     │
-                         └──────┼─────────────────┼──────────────────┼──────────────────────┘     │
-                 │              │                 │                  │        Hermes (client) ◄──┤
-                 └──────────────┼─────────────────┼──────────────────┼──────────────────────────┘
-                                │ tailnet         │                  │
-        ┌───────── Mac (antons-macbook-pro) ──────┼───────┐   phone / any browser on tailnet
-        │ edge agent:                             │       │
-        │  • OpenWhispr watcher (read-only SQLite)│       │
-        │  • capture hotkey (selected text + ctx) │       │
-        │  • notifications                        │       │
-        │ Ollama: qwen3.8:27b  ◄── AI router ─────┘       │
-        │ T3 Code agents ──► MCP                          │
-        └─────────────────────────────────────────────────┘
-```
+
+Dashed: planned, not built yet. Each part has its own page: the
+[hub](components/hub.md), the [Notion connector](components/notion.md),
+[AI and the knowledge base](components/ai-kb.md) and the
+[edge app](components/edge.md).
 
 The hub owns credentials, sync state and the API. The Mac contributes local
 compute (Qwen), local data (OpenWhispr) and desktop surfaces. When the Mac is
 offline, the hub keeps syncing; AI jobs either fall back to the cloud or wait
 in a queue, depending on their privacy class.
+
+## Main flows
+
+| Flow | Where it is described |
+|---|---|
+| Capture → suggestion → Notion task | [Edge app: a capture, end to end](components/edge.md#a-capture-end-to-end) |
+| Any write to an external system | [Hub: write path](components/hub.md#write-path) |
+| Reads (`today`, `list_tasks`) | [Hub: read path](components/hub.md#read-path) |
+| AI jobs and fallback | [AI router](components/ai-kb.md#ai-router) |
+| Knowledge ingest and search | [Knowledge base](components/ai-kb.md#knowledge-base) |
 
 ## Core concepts
 
@@ -47,7 +90,7 @@ does not cover. Nothing is lost by normalising.
 ### Connectors
 A connector is a package exporting a manifest:
 
-- `id`, config schema (zod), auth method
+- `id`, config schema (serde types, checked by `--check-config`), auth method
 - capabilities: `tasks.read`, `tasks.write`, `events.read`, `events.write`,
   `messages.read`, `notes.read`, `notes.write`, `notify`, ...
 - sync strategy: webhook, poll with cursor, or push from the edge agent
@@ -114,8 +157,8 @@ with config/UI later.
 - Embeddings for the knowledge index should work when the Mac is asleep.
   The VPS has only 2 vCPU and about 3.6 GiB RAM, already shared with Hermes,
   so either use a tiny CPU embedding model there, embed on the Mac and store
-  the vectors on the VPS, or upgrade the VPS. The hub itself (Node + SQLite)
-  should stay under about 200 MB RSS.
+  the vectors on the VPS, or upgrade the VPS. The hub itself (Rust + SQLite)
+  should stay well under its 256 MB `MemoryMax`.
 
 ### Context and knowledge
 - **Project registry**: discovered automatically from Notion project pages

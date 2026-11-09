@@ -1,4 +1,4 @@
-# 0010: Rename lifehub to Atrium
+# 0011: Rename lifehub to Atrium
 
 Status: Accepted (2026-11-09).
 
@@ -25,7 +25,7 @@ system open onto.
   - API tokens keep their `lh_` prefix, so issued tokens stay valid.
   - The VPS is moved once with `deploy/migrate-from-lifehub.sh` (user and
     group renamed in place, same uid/gid; directories, database, backups and
-    env var names renamed; then `provision.sh`). See docs/deploy.md.
+    env var names renamed; then `provision.sh`). See [deploy.md](../deploy.md#migrating-from-lifehub-once).
 
 ## Consequences
 - Releases built before the rename cannot be rolled back to on the VPS:

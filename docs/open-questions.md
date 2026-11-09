@@ -1,6 +1,6 @@
 # Open questions
 
-Answered questions became the ADRs in [adr/](adr/). Still open:
+Answered questions became the ADRs in [adr/](adr/README.md). Still open:
 
 1. ~~Stack~~: Rust, confirmed (ADR 0006).
 2. **Notion details**: how consistent are the task/calendar child databases

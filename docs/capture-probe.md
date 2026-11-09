@@ -71,3 +71,8 @@ Checked on: macOS __, Atrium `__`.
 
 Seen during development: the probe reads T3 Code (Electron, `AXTextArea`
 with text-marker attributes) and Finder through the same code path.
+
+## Related
+
+- [Edge app](components/edge.md): how capture works
+- [ADR 0005](adr/0005-mac-capture.md), [ADR 0009](adr/0009-cross-platform-edge-app.md): why it reads the selection this way

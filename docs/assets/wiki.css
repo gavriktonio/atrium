@@ -1,0 +1,16 @@
+/* Wiki additions to the mdBook theme (book.toml). */
+.mermaid-diagram {
+  margin: 1.5em 0;
+  text-align: center;
+  overflow-x: auto;
+}
+.mermaid-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+.mermaid-error {
+  white-space: pre;
+  text-align: left;
+  font-family: var(--mono-font);
+  font-size: var(--code-font-size);
+}

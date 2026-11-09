@@ -1,0 +1,25 @@
+# The Atrium wiki: the Markdown in docs/ built as an HTML book with mdBook.
+#   mdbook serve docs        # http://localhost:3000, rebuilds on save
+#   mdbook build docs        # -> target/book/index.html
+# The pages stay plain Markdown so agents and GitHub read them as they are.
+
+[book]
+title = "Atrium wiki"
+authors = ["Anton Gavrilov"]
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/gavriktonio/atrium"
+edit-url-template = "https://github.com/gavriktonio/atrium/edit/main/docs/{path}"
+additional-js = ["assets/wiki.js"]
+additional-css = ["assets/wiki.css"]
+no-section-label = true
+
+[output.html.fold]
+enable = true
+level = 1

@@ -1,0 +1,43 @@
+# Summary
+
+[Atrium wiki](README.md)
+
+# Overview
+
+- [Architecture](architecture.md)
+- [Roadmap](roadmap.md)
+- [Glossary](glossary.md)
+
+# Components
+
+- [Hub](components/hub.md)
+- [Notion connector](components/notion.md)
+  - [Notion structure](notion-structure.md)
+- [AI and knowledge base](components/ai-kb.md)
+- [Edge app](components/edge.md)
+  - [Capture probe](capture-probe.md)
+
+# Guides
+
+- [Deploy runbook](deploy.md)
+- [Connecting clients](clients.md)
+
+# Decisions
+
+- [Decision records](adr/README.md)
+  - [0001 Systems of record](adr/0001-systems-of-record.md)
+  - [0002 Hosting and isolation](adr/0002-hosting-and-isolation.md)
+  - [0003 AI provider policy](adr/0003-ai-policy.md)
+  - [0004 Hermes and external surfaces](adr/0004-hermes-and-external-surfaces.md)
+  - [0005 Capture on the Mac](adr/0005-mac-capture.md)
+  - [0006 Language and stack](adr/0006-language-and-stack.md)
+  - [0007 Build, deploy and the write path](adr/0007-build-and-deploy.md)
+  - [0008 Subscription fallback and portable embeddings](adr/0008-subscription-fallback-and-portable-embeddings.md)
+  - [0009 Cross-platform edge app](adr/0009-cross-platform-edge-app.md)
+  - [0010 API access and MCP](adr/0010-api-access-and-mcp.md)
+  - [0011 Rename to Atrium](adr/0011-rename-to-atrium.md)
+- [Open questions](open-questions.md)
+
+# Background
+
+- [Prior art and research](research.md)
