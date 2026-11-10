@@ -63,10 +63,45 @@ pub struct TaskChanges {
 pub struct TaskPatch {
     pub title: Option<String>,
     pub status: Option<crate::model::TaskStatus>,
+    /// A status option by its source name, instead of `status`.
+    pub status_option: Option<String>,
     pub priority: Option<crate::model::Priority>,
     pub due: Option<Option<NaiveDate>>,
     /// Replaces the assignees (an empty list removes them all).
     pub assignees: Option<Vec<crate::model::PersonId>>,
+    /// Other properties by name (as in [`crate::model::Task::properties`]);
+    /// `null` clears one.
+    pub properties: serde_json::Map<String, serde_json::Value>,
+    pub body: Option<BodyEdit>,
+}
+
+/// A change to a task's page body (Markdown).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyEdit {
+    /// Replaces the body. With `base` (a [`PageBody::version`]), refuses
+    /// with [`crate::Error::Conflict`] if the body changed since.
+    Replace {
+        markdown: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
+    /// Adds blocks at the end; works on any body.
+    Append { markdown: String },
+}
+
+/// A task's page body as Markdown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageBody {
+    pub markdown: String,
+    /// Whether [`BodyEdit::Replace`] can rewrite it without losing content.
+    pub editable: bool,
+    /// Why it is not editable.
+    pub reason: Option<String>,
+    /// Changes whenever the editable content does.
+    pub version: String,
+    /// A limit cut the Markdown short (then it is not editable).
+    pub truncated: bool,
 }
 
 #[async_trait]
@@ -88,6 +123,13 @@ pub trait TaskSink: Connector {
     /// outbox avoid creating duplicates.
     async fn create_task(&self, draft: &TaskDraft, idempotency_key: &str) -> Result<Task>;
     async fn update_task(&self, task: &SourceRef, patch: &TaskPatch) -> Result<Task>;
+    /// The task's page body.
+    async fn task_body(&self, task: &SourceRef) -> Result<PageBody> {
+        Err(crate::Error::Unavailable(format!(
+            "{} task bodies are not supported",
+            task.container.connector
+        )))
+    }
 }
 
 #[async_trait]

@@ -100,6 +100,12 @@ an hourly full pass that catches deleted and trashed pages. `today`,
 read-only, so read-only accounts are synced too. Calendar entries have
 their own cache, synced the same way ([calendars](calendar.md)).
 
+Each pass also stores the database's status options and property
+descriptions with its sync state, for `projects.list`, `databases.get`
+and the checks on task writes. One read does wait for Notion:
+`tasks.body`, because page bodies are not cached
+([ADR 0017](../adr/0017-rich-tasks.md)).
+
 `tasks.review` (`GET /v1/tasks/review?project=`) reviews one project's
 list from the cached fields alone. It flags open tasks that are
 `overdue`, `stale` (no edit for 30 days), `unassigned` (only in databases

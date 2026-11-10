@@ -134,6 +134,14 @@ struct GetTaskArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct GetDatabaseArgs {
+    /// A database ref from list_projects.
+    #[serde(rename = "ref")]
+    db_ref: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CreateTaskArgs {
     /// Short and imperative, e.g. "Profile the shader cache".
     title: String,
@@ -142,12 +150,19 @@ struct CreateTaskArgs {
     /// A project id from list_projects: the task goes to its default database.
     project: Option<ProjectId>,
     status: Option<TaskStatus>,
+    /// One of the database's `statuses` by name (from list_projects),
+    /// instead of `status`.
+    status_option: Option<String>,
     priority: Option<Priority>,
     /// A real deadline (YYYY-MM-DD). Leave out when there is none.
     due: Option<NaiveDate>,
     /// Person ids from list_projects that this database accepts.
     #[serde(default)]
     assignees: Vec<PersonId>,
+    /// Other properties by name (see get_database for which are writable
+    /// and their options), e.g. {"Sprint": "Sprint 7", "Estimate": 3}.
+    #[serde(default)]
+    properties: serde_json::Map<String, serde_json::Value>,
     /// Details, in Markdown.
     body: Option<String>,
     /// Where the task came from: a PR, an issue, a document URL.
@@ -165,6 +180,9 @@ struct UpdateTaskArgs {
     task_ref: String,
     title: Option<String>,
     status: Option<TaskStatus>,
+    /// One of the database's `statuses` by name (from list_projects),
+    /// instead of `status`, e.g. "In review".
+    status_option: Option<String>,
     priority: Option<Priority>,
     /// New due date (YYYY-MM-DD).
     due: Option<NaiveDate>,
@@ -174,6 +192,19 @@ struct UpdateTaskArgs {
     /// Replace the assignees with these person ids (from list_projects);
     /// an empty list removes them all.
     assignees: Option<Vec<String>>,
+    /// Other properties by name, as get_task shows them; null clears one.
+    /// See get_database for which are writable and their options.
+    #[serde(default)]
+    properties: serde_json::Map<String, serde_json::Value>,
+    /// The whole new page body in Markdown, edited from get_task_body's
+    /// `markdown` (only when it is `editable`). Unchanged blocks are kept.
+    body: Option<String>,
+    /// The `version` from get_task_body, so the change is refused if
+    /// someone edited the body in the meantime. Pass it with `body`.
+    body_version: Option<String>,
+    /// Markdown to add at the end of the page body (a note, a checklist);
+    /// works on any body, no need to read it first.
+    append_body: Option<String>,
     /// Reuse the same key when retrying.
     idempotency_key: Option<String>,
     /// Part of the task's current title: the change is refused unless the
@@ -327,6 +358,8 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("list_tasks", "tasks.list"),
     ("review_tasks", "tasks.review"),
     ("get_task", "tasks.get"),
+    ("get_task_body", "tasks.body"),
+    ("get_database", "databases.get"),
     ("list_projects", "projects.list"),
     ("create_task", "tasks.create"),
     ("update_task", "tasks.update"),
@@ -393,7 +426,25 @@ fn tools() -> Vec<Tool> {
         .with_annotations(read_only()),
         tool::<GetTaskArgs>(
             "get_task",
-            "One task by its ref (from today or list_tasks).",
+            "One task by its key or ref (from today or list_tasks), with `status_option` (the \
+             database's own name for its status) and `properties`: every other property of its \
+             database by name, such as tags, estimates, sprints or links.",
+        )
+        .with_annotations(read_only()),
+        tool::<GetTaskArgs>(
+            "get_task_body",
+            "A task's page body (its notes, checklists, details) as Markdown, read from Notion \
+             now. `editable` says whether update_task can replace it with `body`; pass the \
+             `version` along as `body_version`. A body with images, tables, toggles or \
+             sub-pages is read-only here (`reason` says why), but append_body still works.",
+        )
+        .with_annotations(read_only()),
+        tool::<GetDatabaseArgs>(
+            "get_database",
+            "One task database with all its properties: each one's `type`, the task field it \
+             fills (`field`; set those through that field), whether `properties` in \
+             create_task and update_task can set it (`writable`), and its options. Call it \
+             before setting a property you have not seen the options of.",
         )
         .with_annotations(read_only()),
         tool::<NoArgs>(
@@ -401,8 +452,9 @@ fn tools() -> Vec<Tool> {
             "The user's projects, their task databases and who can be assigned tasks there. \
              Each database has a `ref` to pass to create_task as `database`, and `writable`: \
              some accounts are read-only in the hub's config, so tasks cannot be created or \
-             changed in their databases. Call this before create_task when you don't know which \
-             database a task belongs in.",
+             changed in their databases. Each database also lists its `statuses`: the status \
+             options it uses, with what each means. Call this before create_task when you don't \
+             know which database a task belongs in.",
         )
         .with_annotations(read_only()),
         tool::<CreateTaskArgs>(
@@ -418,8 +470,10 @@ fn tools() -> Vec<Tool> {
         .with_annotations(writes()),
         tool::<UpdateTaskArgs>(
             "update_task",
-            "Change a task the user asked you to change: title, status, priority, due date \
-             (YYYY-MM-DD) or assignees, or clear_due to remove the due date. `ref` is the task's key \
+            "Change a task the user asked you to change: title, status (or status_option, one of \
+             its database's statuses by name), priority, due date (YYYY-MM-DD), assignees, other \
+             `properties` by name, the page body (`body` to replace it, `append_body` to add to \
+             it), or clear_due to remove the due date. `ref` is the task's key \
              or ref from today, list_tasks or get_task. Pass expect_title (part of the task's \
              title) when the task came from a list: a mismatch changes nothing. Returns `sent`, \
              `queued` or `failed` like create_task. Tasks in read-only accounts cannot be changed.",
@@ -575,6 +629,17 @@ impl Server {
                         .await,
                 )
             }
+            "get_task_body" => {
+                let a: GetTaskArgs = args(req)?;
+                json_result(service::get_task_body(api, p, &a.task_ref).await)
+            }
+            "get_database" => {
+                let a: GetDatabaseArgs = args(req)?;
+                json_result(
+                    self.blocking(p, move |api, p| service::get_database(api, p, &a.db_ref))
+                        .await,
+                )
+            }
             "list_projects" => {
                 args::<NoArgs>(req)?;
                 json_result(self.blocking(p, service::list_projects).await)
@@ -586,11 +651,13 @@ impl Server {
                     database: a.database,
                     project: a.project,
                     status: a.status,
+                    status_option: a.status_option,
                     priority: a.priority,
                     due: a.due,
                     assignees: a.assignees,
                     body: a.body,
                     source_link: a.source_link,
+                    properties: a.properties,
                     idempotency_key: a.idempotency_key,
                 };
                 json_result(service::create_task(api, p, r).await)
@@ -604,6 +671,11 @@ impl Server {
                     due: a.due,
                     clear_due: a.clear_due,
                     assignees: a.assignees,
+                    status_option: a.status_option,
+                    properties: a.properties,
+                    body: a.body,
+                    body_version: a.body_version,
+                    append_body: a.append_body,
                     idempotency_key: a.idempotency_key,
                     expect_title: a.expect_title,
                 };

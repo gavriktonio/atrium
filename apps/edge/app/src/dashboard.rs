@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atrium_core::api::{
-    CreateMeetingRequest, FormOptions, UpdateMeetingRequest, UpdateTaskRequest,
+    CreateMeetingRequest, DatabaseInfo, FormOptions, TaskBody, TaskItem, UpdateMeetingRequest,
+    UpdateTaskRequest, database_ref, parse_task_ref,
 };
 use atrium_core::model::TaskDraft;
 use atrium_edge_client::{
@@ -191,6 +192,55 @@ pub fn dash_quick_add(app: AppHandle, text: String) -> Result<Uuid, String> {
 #[tauri::command(rename_all = "snake_case")]
 pub fn dash_connection(app: AppHandle) -> Connection {
     state(&app).dash.connection()
+}
+
+/// What the task pane shows beyond the cached task, read from the hub now:
+/// its other properties, its page body and its database's properties.
+#[derive(Debug, Default, Serialize)]
+pub struct TaskDetails {
+    pub task: Option<TaskItem>,
+    pub body: Option<TaskBody>,
+    pub database: Option<DatabaseInfo>,
+    /// What could not be read (offline, an older hub).
+    pub error: Option<String>,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_task_details(app: AppHandle, task_ref: String) -> TaskDetails {
+    let Some(client) = state(&app).hub.get() else {
+        return TaskDetails {
+            error: Some("Not paired with a hub.".into()),
+            ..TaskDetails::default()
+        };
+    };
+    let db_ref = parse_task_ref(&task_ref).map(|s| database_ref(&s.container));
+    let database = async {
+        match &db_ref {
+            Some(r) => Some(client.database(r).await),
+            None => None,
+        }
+    };
+    let (task, body, database) = tokio::join!(
+        client.get_task(&task_ref),
+        client.task_body(&task_ref),
+        database
+    );
+    let mut errors = Vec::new();
+    let details = TaskDetails {
+        task: kept(task, &mut errors),
+        body: kept(body, &mut errors),
+        database: database.and_then(|d| kept(d, &mut errors)),
+        error: None,
+    };
+    TaskDetails {
+        error: (!errors.is_empty()).then(|| errors.join("; ")),
+        ..details
+    }
+}
+
+/// The value, or None with the error noted.
+fn kept<T>(r: Result<T, atrium_edge_client::ClientError>, errors: &mut Vec<String>) -> Option<T> {
+    r.map_err(|e| errors.push(e.to_string())).ok()
 }
 
 /// Projects, databases and people for editing a suggestion: the cached

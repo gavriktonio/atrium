@@ -44,6 +44,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/databases/{ref}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One task database with every property: type, which field it fills, writability and options
+         * @description Scope: `tasks:read`. Effect: read.
+         */
+        get: operations["databases.get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/debug/llm-input": {
         parameters: {
             query?: never;
@@ -184,7 +204,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Projects, their task databases (with refs and writability) and people
+         * Projects, their task databases (with refs, writability and status options) and people
          * @description Scope: `tasks:read`. Effect: read.
          */
         get: operations["projects.list"];
@@ -372,7 +392,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One task by its ref
+         * One task by its ref, with the database's other properties
          * @description Scope: `tasks:read`. Effect: read.
          */
         get: operations["tasks.get"];
@@ -382,10 +402,30 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change a task's title, status, priority or due date (through the outbox)
+         * Change a task's title, status, priority, due date, assignees, other properties or page body (through the outbox)
          * @description Scope: `tasks:write:<account>`. Effect: external.
          */
         patch: operations["tasks.update"];
+        trace?: never;
+    };
+    "/v1/tasks/{ref}/body": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A task's page body as Markdown, read from Notion now, and whether it can be replaced
+         * @description Scope: `tasks:read`. Effect: read.
+         */
+        get: operations["tasks.body"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/today": {
@@ -637,12 +677,26 @@ export interface components {
              */
             project: string | null;
             /**
+             * @description Other properties by name, as `tasks.get` shows them; see
+             *     `databases.get` for which are writable and their options.
+             * @default {}
+             */
+            properties: {
+                [key: string]: unknown;
+            };
+            /**
              * @description Where the task came from (a PR, an issue, a document).
              * @default null
              */
             source_link: string | null;
             /** @default null */
             status: components["schemas"]["TaskStatus"] | null;
+            /**
+             * @description A status option by name (from the database's `statuses`), instead
+             *     of `status`.
+             * @default null
+             */
+            status_option: string | null;
             /** @default  */
             title: string;
         };
@@ -658,8 +712,15 @@ export interface components {
              */
             people: string[];
             project?: string | null;
+            /** @description Every property, from `databases.get` only. */
+            properties?: components["schemas"]["PropertyInfo"][];
             /** @description See [`database_ref`]. Pass it as `database` when creating a task. */
             ref: string;
+            /**
+             * @description The options its status field can take, in the order Notion shows
+             *     them; empty until the hub has read the database.
+             */
+            statuses?: components["schemas"]["StatusOption"][];
             /** @description Whether tasks can be created here (mapped, in a writable account). */
             writable: boolean;
         };
@@ -918,6 +979,25 @@ export interface components {
             people: components["schemas"]["PersonOption"][];
             projects: components["schemas"]["ProjectInfo"][];
         };
+        /** @description One property of a task database (`databases.get`). */
+        PropertyInfo: {
+            /**
+             * @description The canonical field it fills (`title`, `status`, `priority`, `due`,
+             *     `project`, `assignee`); then set it through that field.
+             */
+            field?: string | null;
+            name: string;
+            /** @description Options of a select, multi-select or status property. */
+            options?: components["schemas"]["StatusOption"][];
+            /**
+             * @description The source's type: `rich_text`, `number`, `select`, `multi_select`,
+             *     `status`, `date`, `checkbox`, `url`, `email`, `phone_number`,
+             *     `people`, `relation`, `formula`, `rollup`, ...
+             */
+            type: string;
+            /** @description Whether `properties` in a task write can set it. */
+            writable: boolean;
+        };
         /** @description Open tasks in a [`TaskReview`] by status and by what they lack. */
         ReviewCounts: {
             /** Format: uint */
@@ -955,9 +1035,23 @@ export interface components {
             key?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             project?: string | null;
+            /**
+             * @description The database's other properties by name, as simple JSON values
+             *     (text, number, bool, option name or names, a date or
+             *     `{start, end}`, person and page ids). Only `tasks.get` and write
+             *     results carry them; lists leave them out.
+             */
+            properties?: {
+                [key: string]: unknown;
+            };
             /** @description See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`. */
             ref: string;
             status?: components["schemas"]["TaskStatus"] | null;
+            /**
+             * @description The database's own name for the status (e.g. `In review`), one of
+             *     its [`DatabaseInfo::statuses`]; `status` is what it means.
+             */
+            status_option?: string | null;
             title: string;
             /** Format: date-time */
             updated_at: string;
@@ -980,6 +1074,16 @@ export interface components {
         SearchResponse: {
             /** @description Best first. */
             hits: components["schemas"]["SearchHit"][];
+        };
+        /** @description One option of a task database's status property. */
+        StatusOption: {
+            color?: string | null;
+            /** @description Notion's group for it: `To-do`, `In progress` or `Complete`. */
+            group?: string | null;
+            /** @description What `status_option` takes, e.g. `In review`. */
+            name: string;
+            /** @description What it means canonically, if anything. */
+            status?: components["schemas"]["TaskStatus"] | null;
         };
         Suggestion: {
             action: components["schemas"]["Action"];
@@ -1029,6 +1133,29 @@ export interface components {
             project?: string | null;
             target: components["schemas"]["ContainerRef"];
         };
+        /** @description A task's page body (`GET /v1/tasks/{ref}/body`). */
+        TaskBody: {
+            /**
+             * @description Whether `body` in `tasks.update` can replace it. A body with blocks
+             *     Markdown cannot hold (images, tables, toggles, sub-pages, ...) is
+             *     read-only here; `append_body` still works.
+             */
+            editable: boolean;
+            /**
+             * @description The body as Markdown: paragraphs, `#` headings, `-`/`1.` lists,
+             *     `- [ ]` to-dos, `>` quotes, fenced code, `---`, and `**bold**`,
+             *     `*italic*`, `~~struck~~`, `` `code` `` and `[links](url)`.
+             */
+            markdown: string;
+            reason?: string | null;
+            ref: string;
+            truncated?: boolean;
+            /**
+             * @description Pass as `body_version` with `body` to refuse the change if the body
+             *     changed in the meantime.
+             */
+            version: string;
+        };
         /**
          * @description Fields for creating a task. The target container decides which mapping
          *     is used to write it.
@@ -1042,8 +1169,14 @@ export interface components {
             due?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             project?: string | null;
+            /** @description Other properties of the target by name, as in [`Task::properties`]. */
+            properties?: {
+                [key: string]: unknown;
+            };
             source_link?: string | null;
             status?: components["schemas"]["TaskStatus"] | null;
+            /** @description A status option of the target by name, instead of `status`. */
+            status_option?: string | null;
             target?: components["schemas"]["ContainerRef"] | null;
             title: string;
         };
@@ -1064,9 +1197,23 @@ export interface components {
             key?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             project?: string | null;
+            /**
+             * @description The database's other properties by name, as simple JSON values
+             *     (text, number, bool, option name or names, a date or
+             *     `{start, end}`, person and page ids). Only `tasks.get` and write
+             *     results carry them; lists leave them out.
+             */
+            properties?: {
+                [key: string]: unknown;
+            };
             /** @description See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`. */
             ref: string;
             status?: components["schemas"]["TaskStatus"] | null;
+            /**
+             * @description The database's own name for the status (e.g. `In review`), one of
+             *     its [`DatabaseInfo::statuses`]; `status` is what it means.
+             */
+            status_option?: string | null;
             title: string;
             /** Format: date-time */
             updated_at: string;
@@ -1195,10 +1342,27 @@ export interface components {
         /** @description Changes to a task. Absent fields stay as they are. */
         UpdateTaskRequest: {
             /**
+             * @description Markdown added at the end of the page body.
+             * @default null
+             */
+            append_body: string | null;
+            /**
              * @description Replaces the assignees (person ids); an empty list removes them all.
              * @default null
              */
             assignees: string[] | null;
+            /**
+             * @description Replaces the page body (Markdown, as `tasks.body` returns it).
+             *     Blocks that did not change are kept as they are.
+             * @default null
+             */
+            body: string | null;
+            /**
+             * @description The `version` from `tasks.body`: with `body`, the change is refused
+             *     if the body changed since.
+             * @default null
+             */
+            body_version: string | null;
             /**
              * @description Removes the due date (`due` must then be absent).
              * @default false
@@ -1220,8 +1384,22 @@ export interface components {
             idempotency_key: string | null;
             /** @default null */
             priority: components["schemas"]["Priority"] | null;
+            /**
+             * @description Other properties by name, as `tasks.get` shows them; `null` clears
+             *     one. See `databases.get` for which are writable.
+             * @default {}
+             */
+            properties: {
+                [key: string]: unknown;
+            };
             /** @default null */
             status: components["schemas"]["TaskStatus"] | null;
+            /**
+             * @description A status option by name (from the database's `statuses`), instead
+             *     of `status`.
+             * @default null
+             */
+            status_option: string | null;
             /** @default null */
             title: string | null;
         };
@@ -1296,6 +1474,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaptureResponse"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "databases.get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseInfo"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
@@ -2045,6 +2255,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "tasks.body": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBody"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

@@ -416,6 +416,8 @@ pub(crate) mod tests {
             writable: true,
             url: None,
             updated_at: "2026-11-09T10:00:00Z".parse().unwrap(),
+            status_option: None,
+            properties: Default::default(),
         }
     }
 

@@ -114,7 +114,7 @@ pub enum Outcome {
     /// Written (to Notion, or the suggestion is updated on the hub).
     Done {
         /// The task as written, for a task update.
-        task: Option<atrium_core::api::TaskItem>,
+        task: Option<Box<atrium_core::api::TaskItem>>,
     },
     /// The hub took it and keeps retrying the external write; it says when
     /// it is done with `write.finished` for this outbox entry.
@@ -149,7 +149,9 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
         Write::UpdateTask { task_ref, change } => {
             match client.update_task(task_ref, change).await {
                 Ok(res) => match Outcome::from_status(res.status, res.error, Some(res.outbox_id)) {
-                    Outcome::Done { .. } => Outcome::Done { task: res.task },
+                    Outcome::Done { .. } => Outcome::Done {
+                        task: res.task.map(Box::new),
+                    },
                     other => other,
                 },
                 Err(e) => Outcome::from_error(e),

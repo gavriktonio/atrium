@@ -705,6 +705,55 @@ impl NotionClient {
         )
         .await
     }
+
+    /// `PATCH /v1/blocks/{id}/children`: adds `children` (at most 100) after
+    /// block `after`, or at the end. Returns the new top-level blocks. Not
+    /// retried on 5xx, since that could add them twice.
+    pub async fn append_children(
+        &self,
+        id: &str,
+        children: &[Value],
+        after: Option<&str>,
+    ) -> NResult<Vec<Block>> {
+        let mut body = serde_json::json!({ "children": children });
+        if let Some(a) = after {
+            body["after"] = Value::String(a.to_owned());
+        }
+        let page: ListResponse<Block> = self
+            .send(
+                Method::PATCH,
+                &format!("/v1/blocks/{id}/children"),
+                &[],
+                Some(&body),
+                Repeat::OnlyIfRejected,
+            )
+            .await?;
+        Ok(page.results)
+    }
+
+    /// `PATCH /v1/blocks/{id}`: changes a block's content.
+    pub async fn update_block(&self, id: &str, body: &Value) -> NResult<Block> {
+        self.send(
+            Method::PATCH,
+            &format!("/v1/blocks/{id}"),
+            &[],
+            Some(body),
+            Repeat::Safe,
+        )
+        .await
+    }
+
+    /// `DELETE /v1/blocks/{id}`: moves a block to the trash.
+    pub async fn delete_block(&self, id: &str) -> NResult<Block> {
+        self.send(
+            Method::DELETE,
+            &format!("/v1/blocks/{id}"),
+            &[],
+            None,
+            Repeat::Safe,
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

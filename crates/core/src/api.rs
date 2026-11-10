@@ -20,9 +20,11 @@
 //! | `GET /v1/tasks?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&limit=` | | [`TaskList`] |
 //! | `GET /v1/tasks/review?project=&stale_days=&idle_days=&done_days=` | | [`TaskReview`] |
 //! | `GET /v1/tasks/{ref}` | | [`TaskItem`] |
+//! | `GET /v1/tasks/{ref}/body` | | [`TaskBody`] |
 //! | `POST /v1/tasks` | [`CreateTaskRequest`] | [`WriteResult`] |
 //! | `PATCH /v1/tasks/{ref}` | [`UpdateTaskRequest`] | [`WriteResult`] |
 //! | `GET /v1/projects` | | [`ProjectsResponse`] |
+//! | `GET /v1/databases/{ref}` | | [`DatabaseInfo`] with `properties` |
 //! | `POST /v1/suggestions` | [`CreateSuggestionRequest`] | [`Suggestion`] |
 //! | `GET /v1/search?q=&project=&limit=` | | [`SearchResponse`] |
 //! | `GET /v1/sync-status` | | sync state per task database (diagnostics) |
@@ -53,6 +55,7 @@
 
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::capture::CapturePayload;
@@ -244,6 +247,10 @@ pub struct TaskItem {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TaskStatus>,
+    /// The database's own name for the status (e.g. `In review`), one of
+    /// its [`DatabaseInfo::statuses`]; `status` is what it means.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_option: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,6 +265,12 @@ pub struct TaskItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub updated_at: DateTime<Utc>,
+    /// The database's other properties by name, as simple JSON values
+    /// (text, number, bool, option name or names, a date or
+    /// `{start, end}`, person and page ids). Only `tasks.get` and write
+    /// results carry them; lists leave them out.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub properties: Map<String, Value>,
 }
 
 impl TaskItem {
@@ -267,6 +280,7 @@ impl TaskItem {
             key: None,
             title: t.title.clone(),
             status: t.status.clone(),
+            status_option: t.status_option.clone(),
             priority: t.priority,
             due: t.due,
             project: t.project.clone(),
@@ -275,8 +289,75 @@ impl TaskItem {
             writable,
             url: t.url.clone(),
             updated_at: t.updated_at,
+            properties: t.properties.clone(),
         }
     }
+
+    /// Without its other properties, as lists show it.
+    pub fn brief(mut self) -> Self {
+        self.properties.clear();
+        self
+    }
+}
+
+/// A task's page body (`GET /v1/tasks/{ref}/body`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskBody {
+    #[serde(rename = "ref")]
+    pub task_ref: String,
+    /// The body as Markdown: paragraphs, `#` headings, `-`/`1.` lists,
+    /// `- [ ]` to-dos, `>` quotes, fenced code, `---`, and `**bold**`,
+    /// `*italic*`, `~~struck~~`, `` `code` `` and `[links](url)`.
+    pub markdown: String,
+    /// Whether `body` in `tasks.update` can replace it. A body with blocks
+    /// Markdown cannot hold (images, tables, toggles, sub-pages, ...) is
+    /// read-only here; `append_body` still works.
+    pub editable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Pass as `body_version` with `body` to refuse the change if the body
+    /// changed in the meantime.
+    pub version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// One option of a task database's status property.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StatusOption {
+    /// What `status_option` takes, e.g. `In review`.
+    pub name: String,
+    /// What it means canonically, if anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskStatus>,
+    /// Notion's group for it: `To-do`, `In progress` or `Complete`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// One property of a task database (`databases.get`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PropertyInfo {
+    pub name: String,
+    /// The source's type: `rich_text`, `number`, `select`, `multi_select`,
+    /// `status`, `date`, `checkbox`, `url`, `email`, `phone_number`,
+    /// `people`, `relation`, `formula`, `rollup`, ...
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The canonical field it fills (`title`, `status`, `priority`, `due`,
+    /// `project`, `assignee`); then set it through that field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// Whether `properties` in a task write can set it.
+    pub writable: bool,
+    /// Options of a select, multi-select or status property.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<StatusOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -440,6 +521,13 @@ pub struct DatabaseInfo {
     /// The prefix of its tasks' keys (`VOP` in `VOP-42`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_prefix: Option<String>,
+    /// The options its status field can take, in the order Notion shows
+    /// them; empty until the hub has read the database.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<StatusOption>,
+    /// Every property, from `databases.get` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<PropertyInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,6 +565,9 @@ pub struct CreateTaskRequest {
     /// A project id: the task goes to its default database.
     pub project: Option<ProjectId>,
     pub status: Option<TaskStatus>,
+    /// A status option by name (from the database's `statuses`), instead
+    /// of `status`.
+    pub status_option: Option<String>,
     pub priority: Option<Priority>,
     pub due: Option<NaiveDate>,
     pub assignees: Vec<PersonId>,
@@ -484,6 +575,9 @@ pub struct CreateTaskRequest {
     pub body: Option<String>,
     /// Where the task came from (a PR, an issue, a document).
     pub source_link: Option<String>,
+    /// Other properties by name, as `tasks.get` shows them; see
+    /// `databases.get` for which are writable and their options.
+    pub properties: Map<String, Value>,
     /// Retrying with the same key never creates a second task. Generated
     /// when absent.
     pub idempotency_key: Option<String>,
@@ -496,12 +590,26 @@ pub struct CreateTaskRequest {
 pub struct UpdateTaskRequest {
     pub title: Option<String>,
     pub status: Option<TaskStatus>,
+    /// A status option by name (from the database's `statuses`), instead
+    /// of `status`.
+    pub status_option: Option<String>,
     pub priority: Option<Priority>,
     pub due: Option<NaiveDate>,
     /// Removes the due date (`due` must then be absent).
     pub clear_due: bool,
     /// Replaces the assignees (person ids); an empty list removes them all.
     pub assignees: Option<Vec<PersonId>>,
+    /// Other properties by name, as `tasks.get` shows them; `null` clears
+    /// one. See `databases.get` for which are writable.
+    pub properties: Map<String, Value>,
+    /// Replaces the page body (Markdown, as `tasks.body` returns it).
+    /// Blocks that did not change are kept as they are.
+    pub body: Option<String>,
+    /// The `version` from `tasks.body`: with `body`, the change is refused
+    /// if the body changed since.
+    pub body_version: Option<String>,
+    /// Markdown added at the end of the page body.
+    pub append_body: Option<String>,
     pub idempotency_key: Option<String>,
     /// Refuse the change unless the task's current title contains this
     /// (case-insensitive, spaces collapsed): a guard against a key or ref

@@ -83,6 +83,27 @@ change unless the task's title contains that text: an agent updating tasks
 picked from a list passes it, so a key copied from the wrong row changes
 nothing.
 
+### Statuses, properties and bodies
+Each database's status options are in `atrium projects` (`statuses`), and
+`tasks update --status-option "In review"` sets one by name. `atrium tasks
+get` shows the database's other properties, `atrium database <ref>` says
+which are writable and their options, and `--set Name=value` (JSON when it
+parses, text otherwise) and `--unset Name` write them. `atrium tasks body
+<key>` reads the page body as Markdown. `--body-file` with the body's
+`version` as `--body-version` replaces it, and `--append` adds to its end
+([ADR 0017](../adr/0017-rich-tasks.md)):
+
+```sh
+atrium tasks body VOP-42 --markdown > body.md     # edit body.md
+atrium tasks update VOP-42 --body-file body.md \
+  --body-version "$(atrium tasks body VOP-42 | jq -r .version)"
+atrium tasks update VOP-42 --append "- [ ] Ask Sam about the build"
+atrium tasks update VOP-42 --set Estimate=3 --set 'Tags=["UX","API"]' --unset Sprint
+```
+
+Read the version before you edit the file, so a change made in Notion in
+the meantime is refused instead of overwritten.
+
 ## Commands
 
 | Command | Operation |
@@ -90,10 +111,12 @@ nothing.
 | `atrium today [--format table]` | `tasks.today` |
 | `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --text --limit --format table]` | `tasks.list` |
 | `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
-| `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get` |
-| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--priority --due --assignee --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
-| `atrium tasks update <key or ref> [--title --status --priority --due \| --clear-due --expect-title]` | `tasks.update` |
-| `atrium projects` | `projects.list` |
+| `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get`, with the other properties |
+| `atrium tasks body <key or ref> [--markdown]` | `tasks.body` |
+| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
+| `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
+| `atrium projects` | `projects.list` (with each database's `statuses`) |
+| `atrium database <ref>` | `databases.get`: every property, its type, field, writability and options |
 | `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
 | `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |
 | `atrium search <words> [--project --limit]` | `knowledge.search` |

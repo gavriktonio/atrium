@@ -16,7 +16,12 @@
 //!   `task_containers` implies that project when the field is unmapped or empty.
 //! - Passthrough properties, and mapped values that do not resolve to a
 //!   canonical value, are kept in `Task::extra` under the property name.
+//! - Every property no field is mapped to is also in `Task::properties` as
+//!   a simple value, and can be written by name ([`props`]). The status
+//!   option's own name is in `Task::status_option`, and a write can name
+//!   any option instead of a canonical status.
 
+use atrium_core::api::{PropertyInfo, StatusOption};
 use atrium_core::connector::TaskPatch;
 use atrium_core::mapping::{FieldMapping, Mapping};
 use atrium_core::model::{
@@ -34,6 +39,7 @@ use crate::client::CONNECTOR_ID;
 use crate::schema::{Schema, normalize_id, same_id};
 
 pub mod events;
+mod props;
 
 /// Prefix for Notion users that are not in the people directory.
 pub const UNRESOLVED_USER_PREFIX: &str = "notion-user:";
@@ -403,6 +409,9 @@ pub struct TaskMapper {
     project: Option<Bound>,
     assignee: Option<Bound>,
     passthrough: Vec<String>,
+    /// Properties left out of `Task::properties` and never written by name
+    /// (the Atrium key property).
+    hidden: Vec<String>,
     warnings: Vec<String>,
 }
 
@@ -492,9 +501,66 @@ impl TaskMapper {
             project,
             assignee,
             passthrough: mapping.passthrough.clone(),
+            hidden: Vec::new(),
             warnings,
             schema,
         })
+    }
+
+    /// Leaves `names` out of `Task::properties` and property writes.
+    pub fn hide(&mut self, names: impl IntoIterator<Item = String>) {
+        self.hidden.extend(names);
+    }
+
+    fn bounds(&self) -> impl Iterator<Item = &Bound> {
+        [
+            &self.title,
+            &self.status,
+            &self.priority,
+            &self.due,
+            &self.project,
+            &self.assignee,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// The canonical field mapped to property `name`.
+    fn mapped_field(&self, name: &str) -> Option<&'static str> {
+        self.bounds().find(|b| b.name() == name).map(|b| b.field)
+    }
+
+    /// The options the status field can take, in schema order, each with
+    /// the canonical status it reads as. Empty for a checkbox or text status.
+    pub fn statuses(&self) -> Vec<StatusOption> {
+        let Some(b) = &self.status else {
+            return Vec::new();
+        };
+        props::options(&b.schema.kind, |name| {
+            if b.mapping.values.is_empty() {
+                infer_status(name, b.status_group(name))
+            } else {
+                b.mapping.values.get(name).and_then(|c| canonical(c))
+            }
+        })
+    }
+
+    /// Every property but hidden ones, in schema order.
+    pub fn properties_info(&self) -> Vec<PropertyInfo> {
+        let statuses = self.statuses();
+        self.schema
+            .properties
+            .iter()
+            .filter(|p| !self.hidden.contains(&p.name))
+            .map(|p| {
+                let field = self.mapped_field(&p.name);
+                let mut info = props::info(p, field);
+                if field == Some("status") {
+                    info.options = statuses.clone();
+                }
+                info
+            })
+            .collect()
     }
 
     pub fn warnings(&self) -> &[String] {
@@ -564,6 +630,9 @@ impl TaskMapper {
             }
             r
         });
+        let status_option = get(&self.status)
+            .filter(|(_, v)| !matches!(v, PropertyValue::Checkbox(_)))
+            .and_then(|(_, v)| option_names(v).into_iter().next());
         let priority = get(&self.priority).and_then(|(b, v)| {
             let r = option_names(v).into_iter().find_map(|n| {
                 if b.mapping.values.is_empty() {
@@ -609,6 +678,13 @@ impl TaskMapper {
             })
             .unwrap_or_default();
 
+        let properties = page
+            .properties
+            .iter()
+            .filter(|(name, _)| self.mapped_field(name).is_none() && !self.hidden.contains(name))
+            .map(|(name, v)| (name.clone(), props::read(self.account(), v, dir)))
+            .collect();
+
         for name in &self.passthrough {
             // A mapped property may already have its original payload here.
             if extra.contains_key(name) {
@@ -630,6 +706,7 @@ impl TaskMapper {
             },
             title,
             status,
+            status_option,
             priority,
             due,
             project,
@@ -638,6 +715,7 @@ impl TaskMapper {
             updated_at: page.last_edited_time,
             created_at: Some(page.created_time),
             extra,
+            properties,
         })
     }
 
@@ -686,9 +764,11 @@ impl TaskMapper {
             title.name().to_owned(),
             self.write_title(title, &draft.title)?,
         );
-        if let Some(s) = &draft.status {
-            self.put_status(&mut props, s)?;
-        }
+        self.put_either_status(
+            &mut props,
+            draft.status.as_ref(),
+            draft.status_option.as_deref(),
+        )?;
         if let Some(p) = draft.priority {
             self.put_priority(&mut props, p)?;
         }
@@ -701,6 +781,7 @@ impl TaskMapper {
         if !draft.assignees.is_empty() {
             self.put_assignees(&mut props, &draft.assignees, dir)?;
         }
+        self.put_properties(&mut props, &draft.properties, dir)?;
         Ok(props)
     }
 
@@ -718,9 +799,11 @@ impl TaskMapper {
                 .ok_or_else(|| Error::Mapping("data source has no title property".into()))?;
             props.insert(b.name().to_owned(), self.write_title(b, t)?);
         }
-        if let Some(s) = &patch.status {
-            self.put_status(&mut props, s)?;
-        }
+        self.put_either_status(
+            &mut props,
+            patch.status.as_ref(),
+            patch.status_option.as_deref(),
+        )?;
         if let Some(p) = patch.priority {
             self.put_priority(&mut props, p)?;
         }
@@ -730,7 +813,80 @@ impl TaskMapper {
         if let Some(people) = &patch.assignees {
             self.put_assignees(&mut props, people, dir)?;
         }
+        self.put_properties(&mut props, &patch.properties, dir)?;
         Ok(props)
+    }
+
+    fn put_either_status(
+        &self,
+        props: &mut Map<String, Value>,
+        status: Option<&TaskStatus>,
+        option: Option<&str>,
+    ) -> Result<()> {
+        match (status, option) {
+            (Some(_), Some(_)) => Err(Error::Mapping(
+                "give either status or status_option, not both".into(),
+            )),
+            (Some(s), None) => self.put_status(props, s),
+            (None, Some(o)) => self.put_status_option(props, o),
+            (None, None) => Ok(()),
+        }
+    }
+
+    /// Sets the status field to one of its options by name.
+    fn put_status_option(&self, props: &mut Map<String, Value>, name: &str) -> Result<()> {
+        let b = self.required(&self.status, "status")?;
+        let name = name.trim();
+        let value = match &b.schema.kind {
+            PropertyKind::Checkbox => {
+                return Err(b.err("a checkbox has no options; give status instead"));
+            }
+            PropertyKind::RichText => b.encode_option(name)?,
+            kind => {
+                let options = kind.option_names();
+                let found = options
+                    .iter()
+                    .find(|o| **o == name)
+                    .or_else(|| options.iter().find(|o| o.eq_ignore_ascii_case(name)))
+                    .ok_or_else(|| {
+                        b.err(format!(
+                            "{name:?} is not an option; options: {}",
+                            options.join(", ")
+                        ))
+                    })?;
+                b.encode_option(found)?
+            }
+        };
+        props.insert(b.name().to_owned(), value);
+        Ok(())
+    }
+
+    /// Writes properties no field is mapped to, by name.
+    fn put_properties(
+        &self,
+        props: &mut Map<String, Value>,
+        values: &Map<String, Value>,
+        dir: &Directory,
+    ) -> Result<()> {
+        for (name, value) in values {
+            let p = self
+                .schema
+                .get(name)
+                .filter(|_| !self.hidden.contains(name))
+                .ok_or_else(|| {
+                    Error::Mapping(format!(
+                        "property {name:?} not found in data source {:?}",
+                        self.schema.name
+                    ))
+                })?;
+            if let Some(field) = self.mapped_field(name) {
+                return Err(Error::Mapping(format!(
+                    "property {name:?} is the task's {field}: set {field} instead"
+                )));
+            }
+            props.insert(name.clone(), props::encode(self.account(), p, value, dir)?);
+        }
+        Ok(())
     }
 
     fn required<'a>(&self, b: &'a Option<Bound>, field: &str) -> Result<&'a Bound> {
@@ -1818,5 +1974,152 @@ fields:
         assert_eq!(infer_priority("Normal"), Some(Priority::Medium));
         assert_eq!(infer_priority("p3"), Some(Priority::Low));
         assert_eq!(infer_priority("Sprint 7"), None);
+    }
+
+    fn hidden_mapper() -> TaskMapper {
+        let mut m = mapper();
+        m.hide(["atrium_id".to_owned()]);
+        m
+    }
+
+    #[test]
+    fn reads_status_option_and_other_properties() {
+        let t = hidden_mapper().to_task(&page(), &directory()).unwrap();
+        assert_eq!(t.status_option.as_deref(), Some("Doing"));
+        // Mapped and hidden properties are left out.
+        let mut names: Vec<&str> = t.properties.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Created", "Estimate", "Late", "Sprint", "Ticket"]);
+        assert_eq!(t.properties["Sprint"], json!("Sprint 7"));
+        assert_eq!(t.properties["Estimate"], json!(3.0));
+    }
+
+    #[test]
+    fn people_properties_read_as_person_ids() {
+        let schema = fixture_schema();
+        let m = Mapping::from_yaml(&format!(
+            "source: notion:{ACCOUNT}/{DS}\nfields:\n  title: {{ property: \"Name\" }}\n"
+        ))
+        .unwrap();
+        let m = TaskMapper::new(container(), &m, schema).unwrap();
+        let t = m.to_task(&page(), &directory()).unwrap();
+        assert_eq!(
+            t.properties["Owner"],
+            json!(["alex", "notion-user:a5000000-0000-4000-8000-000000000099"])
+        );
+        assert_eq!(t.properties["Project"], json!([PROJECT_PAGE]));
+        // And they write back as they read.
+        let patch = TaskPatch {
+            properties: [("Owner".to_owned(), t.properties["Owner"].clone())]
+                .into_iter()
+                .collect(),
+            ..TaskPatch::default()
+        };
+        let props = m.patch_properties(&patch, &directory()).unwrap();
+        assert_eq!(
+            props["Owner"],
+            json!({ "people": [
+                { "object": "user", "id": ALEX },
+                { "object": "user", "id": "a5000000-0000-4000-8000-000000000099" }
+            ] })
+        );
+    }
+
+    #[test]
+    fn lists_statuses_with_meaning_and_group() {
+        let statuses = mapper().statuses();
+        let names: Vec<&str> = statuses.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Backlog", "Doing", "Blocked", "Done ✅", "Archived"]
+        );
+        assert_eq!(statuses[2].status, Some(TaskStatus::Blocked));
+        assert_eq!(statuses[2].group.as_deref(), Some("In progress"));
+        assert_eq!(statuses[4].status, Some(TaskStatus::Done));
+        assert_eq!(statuses[0].color, None);
+        assert_eq!(statuses[1].color.as_deref(), Some("blue"));
+    }
+
+    #[test]
+    fn describes_properties() {
+        let info = hidden_mapper().properties_info();
+        let get = |n: &str| info.iter().find(|p| p.name == n).unwrap();
+        assert!(info.iter().all(|p| p.name != "atrium_id"));
+        assert_eq!(get("Stage").field.as_deref(), Some("status"));
+        assert!(!get("Stage").writable);
+        assert_eq!(get("Stage").options.len(), 5);
+        assert!(get("Sprint").writable);
+        assert_eq!(get("Sprint").kind, "select");
+        assert_eq!(get("Sprint").options[0].name, "Sprint 7");
+        assert!(!get("Late").writable);
+        assert!(!get("Ticket").writable);
+    }
+
+    #[test]
+    fn writes_status_options_by_name() {
+        let m = mapper();
+        let patch = TaskPatch {
+            status_option: Some("archived".into()),
+            ..TaskPatch::default()
+        };
+        let props = m.patch_properties(&patch, &directory()).unwrap();
+        assert_eq!(props["Stage"], json!({ "status": { "name": "Archived" } }));
+        let bad = TaskPatch {
+            status_option: Some("Shipped".into()),
+            ..TaskPatch::default()
+        };
+        let e = m.patch_properties(&bad, &directory()).unwrap_err();
+        assert!(e.to_string().contains("Backlog, Doing"), "{e}");
+        let both = TaskPatch {
+            status: Some(TaskStatus::Done),
+            status_option: Some("Archived".into()),
+            ..TaskPatch::default()
+        };
+        assert!(m.patch_properties(&both, &directory()).is_err());
+        let draft = TaskDraft {
+            title: "x".into(),
+            status_option: Some("Blocked".into()),
+            ..TaskDraft::default()
+        };
+        let props = m.draft_properties(&draft, &directory()).unwrap();
+        assert_eq!(props["Stage"], json!({ "status": { "name": "Blocked" } }));
+    }
+
+    #[test]
+    fn writes_other_properties_by_name() {
+        let m = hidden_mapper();
+        let set = |pairs: Value| TaskPatch {
+            properties: pairs.as_object().unwrap().clone(),
+            ..TaskPatch::default()
+        };
+        let props = m
+            .patch_properties(
+                &set(json!({ "Sprint": "sprint 7", "Estimate": 5 })),
+                &directory(),
+            )
+            .unwrap();
+        assert_eq!(props["Sprint"], json!({ "select": { "name": "Sprint 7" } }));
+        assert_eq!(props["Estimate"], json!({ "number": 5 }));
+        let cleared = m
+            .patch_properties(
+                &set(json!({ "Sprint": null, "Estimate": null })),
+                &directory(),
+            )
+            .unwrap();
+        assert_eq!(cleared["Sprint"], json!({ "select": null }));
+        assert_eq!(cleared["Estimate"], json!({ "number": null }));
+        for (bad, why) in [
+            (json!({ "Sprint": "Sprint 99" }), "not an option"),
+            (json!({ "Estimate": "lots" }), "not a number"),
+            (json!({ "Late": true }), "cannot be written"),
+            (json!({ "Stage": "Doing" }), "set status instead"),
+            (json!({ "atrium_id": "x" }), "not found"),
+            (json!({ "Nope": 1 }), "not found"),
+        ] {
+            let e = m
+                .patch_properties(&set(bad.clone()), &directory())
+                .unwrap_err();
+            assert!(e.to_string().contains(why), "{bad}: {e}");
+        }
     }
 }

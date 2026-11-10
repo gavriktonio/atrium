@@ -118,7 +118,9 @@ passthrough: ["Sprint", "Estimate"]  # shown in UI, not normalised
 ```
 
 Value maps work in both directions, so creating a task with `priority: high`
-writes `P1` into that database. A mapping wizard can introspect a database's
+writes `P1` into that database. A task also keeps its status option's own
+name, every unmapped property (readable and writable by name), and its
+page body as Markdown ([ADR 0017](adr/0017-rich-tasks.md)). A mapping wizard can introspect a database's
 schema and let the AI draft the mapping for you to review.
 
 ### Sync engine and store

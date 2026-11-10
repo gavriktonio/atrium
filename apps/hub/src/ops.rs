@@ -16,11 +16,11 @@ use std::sync::OnceLock;
 
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
-    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
-    FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery,
-    MeetingWriteResult, ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateTaskRequest,
-    WriteResult,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
+    DeleteMeetingQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList,
+    MeetingListQuery, MeetingWriteResult, ProjectsResponse, SearchResponse, TaskBody, TaskItem,
+    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
+    UpdateTaskRequest, WriteResult,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -205,7 +205,16 @@ pub const OPS: &[Op] = &[
         "tasks:read",
         Read,
         Json(s::<TaskItem>),
-        "One task by its ref",
+        "One task by its ref, with the database's other properties",
+    ),
+    op(
+        "tasks.body",
+        Get,
+        "/v1/tasks/{ref}/body",
+        "tasks:read",
+        Read,
+        Json(s::<TaskBody>),
+        "A task's page body as Markdown, read from Notion now, and whether it can be replaced",
     ),
     body(
         op(
@@ -227,7 +236,7 @@ pub const OPS: &[Op] = &[
             "tasks:write:<account>",
             External,
             Json(s::<WriteResult>),
-            "Change a task's title, status, priority or due date (through the outbox)",
+            "Change a task's title, status, priority, due date, assignees, other properties or page body (through the outbox)",
         ),
         s::<UpdateTaskRequest>,
     ),
@@ -238,7 +247,16 @@ pub const OPS: &[Op] = &[
         "tasks:read",
         Read,
         Json(s::<ProjectsResponse>),
-        "Projects, their task databases (with refs and writability) and people",
+        "Projects, their task databases (with refs, writability and status options) and people",
+    ),
+    op(
+        "databases.get",
+        Get,
+        "/v1/databases/{ref}",
+        "tasks:read",
+        Read,
+        Json(s::<DatabaseInfo>),
+        "One task database with every property: type, which field it fills, writability and options",
     ),
     query(
         op(

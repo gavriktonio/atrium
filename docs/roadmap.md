@@ -63,6 +63,8 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [ ] Mapping wizard (CLI): AI drafts the mapping YAML, the human reviews it (heuristic draft done: `notion-dev draft-mapping`)
 - [x] Incremental sync into the canonical store (local task cache, every 60 s, hourly full pass for removals); outbox + audit log for writes
 - [x] CLI: `atrium-hub tasks today|list|sync`, `atrium-hub notion create-task`
+- [x] Rich tasks ([ADR 0017](adr/0017-rich-tasks.md)): every status option, every other property (read and write by name, `databases.get`), page bodies as Markdown (`tasks.body`, replace block by block, append)
+- [ ] Rich tasks, later: filter `tasks.list` by status option or property; edit read-only bodies' supported blocks around the others; relations shown by title
 
 ## M2: AI layer + knowledge base foundation
 - [x] AI router: Qwen over tailnet → cloud fallback (ChatGPT subscription via Codex, or OpenAI API); structured output; prompt templates in the repo (ADR 0008)
@@ -87,7 +89,7 @@ Split so a Windows backend can follow (ADR 0009).
 Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](clients.md).
 - [x] Per-client tokens with scopes (`atrium-hub token create|list|revoke`); the M3 token keeps working
 - [x] REST task routes + SSE `/v1/events`, one service layer shared with MCP
-- [x] MCP server at `/mcp` (Streamable HTTP): `today`, `list_tasks`, `review_tasks`, `get_task`, `list_projects`, `create_task`, `update_task`, `create_suggestion`, `search_context`
+- [x] MCP server at `/mcp` (Streamable HTTP): `today`, `list_tasks`, `review_tasks`, `get_task`, `get_task_body`, `get_database`, `list_projects`, `create_task`, `update_task`, `create_suggestion`, `search_context`
 - [x] T3 skill (`integrations/skills/atrium`)
 - [ ] Register it in Claude Code / Codex on the Mac and PC (needs port 7410 in the tailnet policy, and a token per client)
 - [ ] Hermes `mcp_servers` entry pointing at Atrium (the user adds it; Atrium never edits Hermes's config)

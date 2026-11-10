@@ -29,12 +29,17 @@ look things up. It finds its token by itself; don't print or echo it.
 
 ```sh
 atrium today --format table                    # today's date and time zone, your tasks due today or overdue
-atrium projects                                # project ids, database refs (writable or not), people ids
+atrium projects                                # project ids, database refs (writable or not), each database's statuses, people ids
+atrium database <ref>                          # a database's properties: type, writable or not, options
 atrium tasks list --project <id> --format table [--limit 200 --assignee me --text ... --include-done --account work]
 atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked; recently done
-atrium tasks get <key>                         # e.g. VOP-42; a ref, Notion URL or page id also works
+atrium tasks get <key>                         # e.g. VOP-42 (a ref, Notion URL or page id also works); with status_option and other properties
+atrium tasks body <key> [--markdown]           # the page body (notes, checklists) as Markdown; editable or not, its version
 atrium tasks create --title "..." (--project <id> | --database <ref>) [--due YYYY-MM-DD --priority high --assignee <person> --body "..." | --body-file - --source-link URL --idempotency-key K]
-atrium tasks update <key> --expect-title "<part of its title>" [--status done --priority low --due YYYY-MM-DD | --clear-due --title "..." --assignee <person>]
+atrium tasks update <key> --expect-title "<part of its title>" [--status done | --status-option "In review" --priority low --due YYYY-MM-DD | --clear-due --title "..." --assignee <person>]
+atrium tasks update <key> --set Estimate=3 --set 'Tags=["UX"]' --unset Sprint   # other properties by name
+atrium tasks update <key> --append "- [ ] Follow up with Sam"                   # add to the page body
+atrium tasks update <key> --body-file body.md --body-version <version>         # replace the body (only if editable)
 atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
 atrium search <words> [--project <id>]         # background from project pages
 atrium meetings list [--from YYYY-MM-DD --to YYYY-MM-DD | --days N] [--kind meeting --project <id> --text ...]
@@ -116,6 +121,7 @@ need updating or are out of date:
 | asks what's stale or needs attention in a project | `atrium tasks review --project <id> --format table` |
 | asks you to add a task | `atrium projects` if the target is unclear, then `atrium tasks create` |
 | asks you to change or finish a task | `atrium tasks update <id>` |
+| wants a task's notes or details, or asks you to add to them | `atrium tasks body <id>`; `atrium tasks update <id> --append "..."` |
 | didn't ask, but you noticed a follow-up, a TODO or an action item | `atrium suggest` |
 | wants background on a project | `atrium search` |
 | asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
@@ -151,6 +157,16 @@ need updating or are out of date:
   pass the same `--idempotency-key` so nothing is written twice.
 - Pass `--source-link` when the task came from somewhere: a PR, an issue,
   a document URL.
+- Statuses: a database's own options (`In review`, `Waiting`) are in
+  `atrium projects` under `statuses`. Use `--status-option` with one of
+  them when the user names it, `--status` for the plain meaning (`done`).
+- Other properties: read them with `tasks get`, check `atrium database
+  <ref>` for which are `writable` and their options before you `--set`
+  one, and only use option names listed there.
+- Bodies: to add notes, use `--append`; it never loses anything. Replace a
+  body only when `tasks body` says `"editable": true`. Then edit its
+  `markdown`, and pass its `version` as `--body-version`. If the hub
+  refuses because the body changed, read it again.
 - Keep titles short and imperative ("Profile the shader cache on the Quest
   build"). Put detail in `--body`.
 - Don't paste task lists wholesale; summarise what matters for the question.

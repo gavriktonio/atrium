@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
-    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
-    FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery,
-    MeetingWriteResult, ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateTaskRequest,
-    WriteResult,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
+    DeleteMeetingQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList,
+    MeetingListQuery, MeetingWriteResult, ProjectsResponse, SearchResponse, TaskBody, TaskItem,
+    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
+    UpdateTaskRequest, WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -191,6 +191,18 @@ impl HubClient {
     /// `tasks.get`
     pub async fn get_task(&self, task_ref: &str) -> Result<TaskItem> {
         self.get(&format!("/v1/tasks/{}", segment(task_ref))).await
+    }
+
+    /// `tasks.body`
+    pub async fn task_body(&self, task_ref: &str) -> Result<TaskBody> {
+        self.get(&format!("/v1/tasks/{}/body", segment(task_ref)))
+            .await
+    }
+
+    /// `databases.get`
+    pub async fn database(&self, db_ref: &str) -> Result<DatabaseInfo> {
+        self.get(&format!("/v1/databases/{}", segment(db_ref)))
+            .await
     }
 
     /// `tasks.create`

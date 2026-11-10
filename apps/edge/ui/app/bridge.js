@@ -13,6 +13,7 @@
  * @typedef {import("../types/views").TaskDraft} TaskDraft
  * @typedef {import("../types/views").CreateMeetingRequest} CreateMeetingRequest
  * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
+ * @typedef {import("../types/views").TaskDetails} TaskDetails
  */
 
 // @ts-ignore: injected by Tauri (app.withGlobalTauri).
@@ -31,6 +32,8 @@ export const api = {
   peek: (view) => call("dash_peek", { view }),
   /** Fetch now. @param {string} view @returns {Promise<View>} */
   refresh: (view) => call("dash_refresh", { view }),
+  /** A task's properties, body and database, from the hub now. @param {string} task_ref @returns {Promise<TaskDetails>} */
+  taskDetails: (task_ref) => call("dash_task_details", { task_ref }),
   /** @param {string} task_ref @param {UpdateTaskRequest} change @returns {Promise<string>} */
   updateTask: (task_ref, change) => call("dash_update_task", { task_ref, change }),
   /** @param {CreateMeetingRequest} request @returns {Promise<string>} */
