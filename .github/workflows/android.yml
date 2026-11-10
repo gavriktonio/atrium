@@ -61,19 +61,28 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
-      # The build scripts of tauri and wry write Kotlin glue into gen/android
-      # (git-ignored) and watch those files. A file written during a build is
-      # newer than cargo's record of the script run, so the next build, the
-      # one Gradle starts right after the CLI's own, reruns them and rebuilds
+      # The build scripts of tauri and wry (Kotlin glue) and of the app
+      # (tauri-build: Gradle includes for the plugins) write git-ignored files
+      # into gen/android and watch them. A file written during a build is newer
+      # than cargo's record of the script run, so the next build, the one
+      # Gradle starts right after the CLI's own, reruns them and recompiles
       # tauri, wry, the plugins and the app (~3 min). Restored and dated back,
       # the files are left alone: same content, older than any script run.
       - uses: actions/cache@v4
         with:
-          path: apps/edge/app/gen/android/app/src/main/java/dev/atrium/edge/generated
-          key: android-kotlin-${{ hashFiles('Cargo.lock') }}
-          restore-keys: android-kotlin-
-      - name: Date back the Kotlin glue
-        run: find apps/edge/app/gen/android/app/src/main/java -path '*/generated/*' -type f -exec touch -t 200001010000 {} +
+          path: |
+            apps/edge/app/gen/android/app/src/main/java/dev/atrium/edge/generated
+            apps/edge/app/gen/android/tauri.settings.gradle
+            apps/edge/app/gen/android/app/tauri.build.gradle.kts
+          key: android-generated-${{ hashFiles('Cargo.lock') }}
+          restore-keys: android-generated-
+      - name: Date back the generated files
+        working-directory: apps/edge/app/gen/android
+        run: |
+          find app/src/main/java -path '*/generated/*' -type f -exec touch -t 200001010000 {} +
+          for f in tauri.settings.gradle app/tauri.build.gradle.kts; do
+            if [ -f "$f" ]; then touch -t 200001010000 "$f"; fi
+          done
       - name: Build
         working-directory: apps/edge/app
         run: cargo tauri android build --ci --apk --target aarch64
