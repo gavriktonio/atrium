@@ -1,24 +1,31 @@
 // @ts-check
-// The dashboard (ADR 0013): Today, Calendar, Inbox and Projects, with a
-// task, calendar entry or suggestion pane. Wide windows get a sidebar and a detail pane; phones and
-// narrow windows get tabs and screens pushed on top (Android's back button
-// pops them).
+// The dashboard (ADR 0013, redesigned in ADR 0018): Today, Inbox, Tasks,
+// Calendar, Review, project pages and Settings, with a task, calendar
+// entry or suggestion pane. Three widths: a full sidebar, an icon rail, and
+// the phone with tabs. Every action says what it did and offers Undo,
+// which is the inverse write (or, where the hub has none, the write held
+// back until the message goes).
 //
 // Data flows one way: commands answer with cached views, Rust fetches and
 // emits `views:changed`, and we read the changed views with `peek`. Writes
 // go through Rust too, which applies them to the views at once.
 
-import { html, render, useCallback, useEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
+import { html, render, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { api, events, message } from "./bridge.js";
-import { Calendar, MeetingPane, NewMeeting } from "./calendar.js";
-import { longDate, shortDate, today as localToday } from "./format.js";
-import { Inbox } from "./inbox.js";
-import { Dot, ICON } from "./parts.js";
-import { Project, Projects } from "./projects.js";
-import { QuickAdd } from "./quickadd.js";
+import { Calendar, MeetingPane, NewMeeting, weekOf } from "./calendar.js";
+import { addDays, isOpen, short, today as localToday } from "./format.js";
+import { draftOf, Inbox, SuggestionPane } from "./inbox.js";
+import { Menu } from "./menu.js";
+import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js";
+import { NewTask } from "./newtask.js";
+import { Palette } from "./palette.js";
+import { Empty, HELD } from "./parts.js";
+import { Project, Projects } from "./project.js";
+import { Review } from "./review.js";
 import { Settings, statusLine } from "./settings.js";
-import { draftOf, SuggestionPane } from "./suggestion.js";
+import { Sidebar, TabBar, TopBar } from "./shell.js";
 import { TaskPane } from "./task.js";
+import { newList, Tasks } from "./tasks.js";
 import { Today } from "./today.js";
 
 /**
@@ -34,117 +41,238 @@ import { Today } from "./today.js";
  * @typedef {import("../types/views").ProjectsView} ProjectsView
  * @typedef {import("../types/views").ProjectView} ProjectView
  * @typedef {import("../types/views").CalendarView} CalendarView
+ * @typedef {import("../types/views").TasksView} TasksView
+ * @typedef {import("../types/views").ReviewView} ReviewView
  * @typedef {import("../types/views").MeetingItem} MeetingItem
+ * @typedef {import("../types/views").Prefs} Prefs
+ * @typedef {import("../types/views").UpdateTaskRequest} UpdateTaskRequest
+ * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
+ * @typedef {import("../types/views").CreateMeetingRequest} CreateMeetingRequest
  * @typedef {import("./parts.js").Ctx} Ctx
- * @typedef {import("./parts.js").Tab} Tab
+ * @typedef {import("./parts.js").Screen} Screen
  * @typedef {import("./parts.js").Selected} Selected
+ * @typedef {import("./parts.js").MenuReq} MenuReq
+ * @typedef {import("./parts.js").ListState} ListState
+ * @typedef {import("./parts.js").Kept} Kept
+ * @typedef {import("./model.js").Scope} Scope
+ * @typedef {import("./newtask.js").Preset} Preset
+ * @typedef {import("./calendar.js").CalState} CalState
+ * @typedef {{ msg: string, undo: () => void, write?: string, created?: string }} UndoEntry
+ * @typedef {{ msg: string, entry?: UndoEntry, open?: string, bad?: boolean, at: number, ms: number, paused?: number }} Toast
  */
 
-const WIDE = window.matchMedia("(min-width: 760px)");
+/** How long a message with Undo stays, and how long a held write waits. */
+const UNDO_MS = 7000;
+const NOTE_MS = 2600;
+const SCREENS = /** @type {Screen[]} */ (["today", "inbox", "tasks", "calendar", "review", "project", "projects", "settings"]);
 
 /** @template {import("../types/views").ViewData} T @param {View|undefined} v @returns {T|null} */
 const dataOf = (v) => /** @type {T|null} */ (v?.data ?? null);
 
-function useWide() {
-  const [wide, setWide] = useState(WIDE.matches);
+/** The window's width tier, and the Today stacking, from the window only. */
+function useWidth() {
+  const [w, setW] = useState(innerWidth);
   useEffect(() => {
-    const f = () => setWide(WIDE.matches);
-    WIDE.addEventListener("change", f);
-    return () => WIDE.removeEventListener("change", f);
+    const f = () => setW(innerWidth);
+    addEventListener("resize", f);
+    return () => removeEventListener("resize", f);
   }, []);
-  return wide;
+  return w;
+}
+
+/** @type {Prefs} */
+const EMPTY_PREFS = { projects: {}, groups: [], ui: {}, kept: "device" };
+
+/** The inverse of a task change, from the task as it was; null when the hub cannot express it. @param {TaskItem} t @param {UpdateTaskRequest} c @returns {UpdateTaskRequest|null} */
+function inverseOf(t, c) {
+  /** @type {UpdateTaskRequest} */
+  const inv = {};
+  if (c.title !== undefined) inv.title = t.title;
+  if (c.status !== undefined || c.status_option !== undefined) {
+    if (t.status_option) inv.status_option = t.status_option;
+    else inv.status = t.status ?? "todo";
+  }
+  if (c.priority !== undefined) {
+    if (!t.priority) return null;
+    inv.priority = t.priority;
+  }
+  if (c.due !== undefined || c.clear_due) {
+    if (t.due) inv.due = t.due;
+    else inv.clear_due = true;
+  }
+  if (c.assignees !== undefined) inv.assignees = t.assignees ?? [];
+  if (c.properties) {
+    inv.properties = {};
+    for (const k of Object.keys(c.properties)) inv.properties[k] = t.properties?.[k] ?? null;
+  }
+  if (c.body !== undefined || c.append_body !== undefined) return null;
+  return inv;
 }
 
 function App() {
-  const wide = useWide();
+  const width = useWidth();
+  const tier = width < 700 ? "narrow" : width < 1100 ? "mid" : "wide";
+  const sw = tier === "wide" ? 236 : 58;
+  const stack = tier === "narrow" || width - sw < 760;
+
   const [views, setViews] = useState(/** @type {Record<string, View>} */ ({}));
   const [conn, setConn] = useState(/** @type {Connection} */ ({ configured: true, live: false, queued: 0 }));
   const [info, setInfo] = useState(/** @type {AppInfo|null} */ (null));
   const [options, setOptions] = useState(/** @type {FormOptions|null} */ (null));
-  const [tab, setTab] = useState(/** @type {Tab} */ ("today"));
-  const [project, setProject] = useState(/** @type {string|null} */ (null));
-  const [selected, setSelected] = useState(/** @type {Selected|null} */ (null));
-  const [sheet, setSheet] = useState(false);
-  const [meetingSheet, setMeetingSheet] = useState(false);
-  const [toast, setToast] = useState(/** @type {{ text: string, bad?: boolean }|null} */ (null));
+  const [prefs, setPrefs] = useState(EMPTY_PREFS);
+  const [route, setRoute] = useState(/** @type {{ screen: Screen, project: string|null }} */ ({ screen: "today", project: null }));
+  const [settingsTab, setSettingsTab] = useState("projects");
+  const [sel, setSel] = useState(/** @type {Selected|null} */ (null));
+  const [lists, setLists] = useState(/** @type {Record<string, ListState>} */ ({ tasks: newList(), project: newList({ scope: "all" }) }));
+  const [scopes, setScopes] = useState(/** @type {{ today: Scope, review: Scope }} */ ({ today: "mine", review: "all" }));
+  const [collapsed, setCollapsed] = useState(/** @type {Set<string>} */ (new Set()));
+  const [expanded, setExpanded] = useState(/** @type {Set<string>} */ (new Set()));
+  const [cal, setCalState] = useState(/** @type {CalState} */ ({ mode: "week", week: localToday(), day: localToday() }));
+  const [menu, setMenu] = useState(/** @type {MenuReq|null} */ (null));
+  const [palette, setPalette] = useState(false);
+  const [newTask, setNewTask] = useState(/** @type {Preset|null} */ (null));
+  const [newMeeting, setNewMeeting] = useState(/** @type {{ day?: string }|null} */ (null));
+  const [toast, setToast] = useState(/** @type {Toast|null} */ (null));
+  const [note, setNote] = useState(/** @type {{ msg: string, bad?: boolean }|null} */ (null));
+  const [drafts, setDrafts] = useState(/** @type {Map<string, TaskDraft>} */ (new Map()));
+  const [edited, setEdited] = useState(/** @type {Map<string, Set<string>>} */ (new Map()));
+  const [fresh, setFresh] = useState(/** @type {{ id: string, ref?: string }[]} */ ([]));
+  const [, bump] = useState(0);
 
   // What the event listeners need to see without re-subscribing.
   const loaded = useRef(/** @type {Set<string>} */ (new Set()));
-  const labels = useRef(/** @type {Map<string, string>} */ (new Map()));
-  const nav = useRef({ selected });
-  nav.current = { selected };
-
-  const show = useCallback((/** @type {string} */ text, bad = false) => setToast({ text, bad }), []);
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), toast.bad ? 6000 : 3000);
-    return () => clearTimeout(t);
-  }, [toast]);
+  const history = useRef(/** @type {UndoEntry[]} */ ([]));
+  const byWrite = useRef(/** @type {Map<string, UndoEntry>} */ (new Map()));
+  const kept = useRef(/** @type {Map<string, Kept>} */ (new Map()));
+  // Review flags cleared with "Still relevant", for this session.
+  const relevant = useRef(/** @type {Set<string>} */ (new Set())).current;
+  const live = useRef({ toast, prefs, sel, route });
+  live.current = { toast, prefs, sel, route };
 
   const put = (/** @type {View} */ v) => setViews((prev) => ({ ...prev, [v.key]: v }));
-  const load = useCallback((/** @type {string} */ name) => {
+  /** @param {string} name */
+  const load = (name) => {
+    if (loaded.current.has(name)) return;
     loaded.current.add(name);
-    api.view(name).then(put, (e) => show(message(e), true));
-  }, []);
+    api.view(name).then(put, (e) => say(message(e), true));
+  };
 
-  // Start: app info, connection, the main views, and the live events.
+  // ---- Messages and Undo ----
+
+  /** A message. One with Undo stays seven seconds; a plain one never replaces it. @param {string} msg @param {boolean} [bad] */
+  const say = (msg, bad = false) => {
+    const t = live.current.toast;
+    if (t?.entry && Date.now() - t.at < t.ms) setNote({ msg, bad });
+    else setToast({ msg, bad, at: Date.now(), ms: bad ? 6000 : NOTE_MS });
+  };
+  /**
+   * An action's message, with Undo when `undo` is given (and ⌘Z behind it).
+   * @param {string} msg @param {(() => void)|null} undo @param {{ open?: string, write?: string }} [o]
+   * @returns {UndoEntry|null}
+   */
+  const act = (msg, undo, o = {}) => {
+    if (!undo) {
+      say(msg);
+      return null;
+    }
+    /** @type {UndoEntry} */
+    const entry = { msg, undo, write: o.write };
+    history.current.push(entry);
+    if (history.current.length > 30) history.current.shift();
+    if (o.write) byWrite.current.set(o.write, entry);
+    setToast({ msg, entry, open: o.open, at: Date.now(), ms: UNDO_MS });
+    return entry;
+  };
+  /** @param {UndoEntry|undefined} u */
+  const undoEntry = (u) => {
+    if (!u) {
+      setToast({ msg: "Nothing to undo", at: Date.now(), ms: NOTE_MS });
+      return;
+    }
+    const i = history.current.indexOf(u);
+    if (i >= 0) history.current.splice(i, 1);
+    setToast({ msg: `Undone: ${u.msg}`, at: Date.now(), ms: 3000 });
+    u.undo();
+  };
+  useEffect(() => {
+    if (!toast || toast.paused) return;
+    const t = setTimeout(() => setToast(null), Math.max(1500, toast.ms - (Date.now() - toast.at)));
+    return () => clearTimeout(t);
+  }, [toast]);
+  useEffect(() => {
+    if (!note) return;
+    const t = setTimeout(() => setNote(null), note.bad ? 6000 : NOTE_MS);
+    return () => clearTimeout(t);
+  }, [note]);
+
+  // ---- Start: app info, connection, preferences, the main views, live events ----
   useEffect(() => {
     api.info().then(setInfo);
     api.connection().then((c) => {
       setConn(c);
-      if (!c.configured) setTab("settings");
+      if (!c.configured) {
+        setRoute({ screen: "settings", project: null });
+        setSettingsTab("connection");
+      }
     });
+    api.prefs().then((p) => {
+      setPrefs(p);
+      const opens = /** @type {Screen|undefined} */ (p.ui.opens);
+      if (opens && SCREENS.includes(opens)) setRoute((r) => (r.screen === "today" ? { ...r, screen: opens } : r));
+    }, () => {});
     api.formOptions().then(setOptions);
-    for (const v of ["today", "calendar", "inbox", "projects"]) load(v);
+    for (const v of ["today", "tasks", "inbox", "projects", "calendar", "review"]) load(v);
     const subs = [
       events.viewsChanged((names) => {
         for (const n of names) if (loaded.current.has(n)) api.peek(n).then(put);
       }),
       events.connectionChanged((c) => {
         setConn((old) => {
-          // Freshly paired: the lists for editing suggestions may be new.
           if (c.configured && (!old.configured || old.hub_url !== c.hub_url)) api.formOptions().then(setOptions);
           return c;
         });
       }),
       events.writeSettled((s) => {
-        const label = labels.current.get(s.id);
-        labels.current.delete(s.id);
-        if (!s.ok) show(`Not saved: ${s.error ?? "the hub refused the change"}`, true);
-        else if (label) show(label);
+        const entry = byWrite.current.get(s.id);
+        byWrite.current.delete(s.id);
+        if (s.created) {
+          if (entry) entry.created = s.created;
+          setFresh((f) => f.map((x) => (x.id === s.id ? { ...x, ref: s.created ?? undefined } : x)));
+        }
+        if (!s.ok) {
+          // Nothing to take back: the change was refused and is reverted.
+          if (entry) history.current = history.current.filter((e) => e !== entry);
+          setToast((t) => (t?.entry && t.entry === entry ? null : t));
+          setNote({ msg: `Not saved: ${s.error ?? "the hub refused the change"}`, bad: true });
+          if (s.target.startsWith("new:")) setFresh((f) => f.filter((x) => x.id !== s.id));
+        }
       }),
-      events.pairFailed((e) => show(`Pairing failed: ${e}`, true)),
+      events.pairFailed((e) => say(`Pairing failed: ${e}`, true)),
+      events.prefsChanged((p) => setPrefs(p)),
     ];
     return () => subs.forEach((p) => p.then((off) => off()));
   }, []);
 
+  // The theme: System, or pinned light or dark.
   useEffect(() => {
-    if (project) load(`project:${project}`);
-  }, [project]);
+    const t = prefs.ui.theme;
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    else delete document.documentElement.dataset.theme;
+  }, [prefs.ui.theme]);
 
-  // Phones: each pushed screen (a project, a task) is a history entry that
-  // remembers what it shows, so the back button restores the one below.
-  useEffect(() => {
-    const pop = (/** @type {PopStateEvent} */ e) => {
-      setSelected(e.state?.selected ?? null);
-      setProject(e.state?.project ?? null);
-    };
-    window.addEventListener("popstate", pop);
-    return () => window.removeEventListener("popstate", pop);
-  }, []);
-  /** @param {Selected|null} sel @param {string|null} proj */
-  const push = (sel, proj) => {
-    if (!wide) history.pushState({ depth: (history.state?.depth ?? 0) + 1, selected: sel, project: proj }, "");
-  };
-  const back = () => (wide ? (selected ? setSelected(null) : setProject(null)) : history.back());
-
-  const todayData = dataOf(/** @type {View|undefined} */ (views.today));
+  // ---- The data every screen derives from ----
+  const todayData = /** @type {TodayView|null} */ (dataOf(views.today));
+  const tasksData = /** @type {TasksView|null} */ (dataOf(views.tasks));
   const inboxData = /** @type {InboxView|null} */ (dataOf(views.inbox));
   const projectsData = /** @type {ProjectsView|null} */ (dataOf(views.projects));
-  const projectData = project ? /** @type {ProjectView|null} */ (dataOf(views[`project:${project}`])) : null;
   const calendarData = /** @type {CalendarView|null} */ (dataOf(views.calendar));
-  const today = /** @type {TodayView|null} */ (todayData)?.date ?? localToday();
+  const reviewData = /** @type {ReviewView|null} */ (dataOf(views.review));
+  const projectData = route.project ? /** @type {ProjectView|null} */ (dataOf(views[`project:${route.project}`])) : null;
+  const today = todayData?.date ?? localToday();
   const marks = Object.values(views)[0]?.pending ?? [];
+  const ui = prefs.ui;
+  const keepDone = ui.keepDone !== false;
+  for (const [ref, k] of kept.current) if (k.day !== today) kept.current.delete(ref);
 
   const people = useMemo(() => {
     const m = new Map();
@@ -152,243 +280,581 @@ function App() {
     for (const p of projectsData?.people ?? []) m.set(p.id, p.name);
     return m;
   }, [options, projectsData]);
-  const me = projectsData?.me ?? /** @type {TodayView|null} */ (todayData)?.me ?? options?.me ?? null;
+  const me = projectsData?.me ?? todayData?.me ?? options?.me ?? null;
+  const focus = useMemo(() => new Set(/** @type {string[]} */ (ui.focus ?? [])), [ui.focus]);
+  const projectViews = Object.entries(views).filter(([k]) => k.startsWith("project:")).map(([, v]) => /** @type {ProjectView|null} */ (dataOf(v))?.tasks);
+  const allTasks = mergeTasks([
+    keepDone ? [...kept.current.values()].map((k) => k.task) : [],
+    reviewData?.done,
+    reviewData?.flagged,
+    ...projectViews,
+    todayData?.tasks,
+    tasksData?.tasks,
+  ]);
+  const flags = useMemo(() => {
+    /** @type {Map<string, import("../types/views").TaskWarning[]>} */
+    const out = new Map();
+    // Overdue tasks are on Today; Review lists the rest.
+    for (const f of reviewData?.flagged ?? []) {
+      const w = f.warnings.filter((x) => x !== "overdue");
+      if (w.length) out.set(f.ref, w);
+    }
+    return out;
+  }, [reviewData]);
+  const projects = useMemo(() => projectsOf(projectsData?.projects ?? [], projectsData?.databases ?? [], prefs), [projectsData, prefs]);
+  const m = makeModel({ projects, groups: prefs.groups, me, today, tasks: allTasks, focus, mineRule: ui.mineRule !== false, people, flags });
 
-  /** @param {TaskItem} t @param {import("../types/views").UpdateTaskRequest} change */
-  const update = (t, change) => {
-    api.updateTask(t.ref, change).catch((e) => show(message(e), true));
+  // Calendar months for the Calendar screen.
+  const weekStart = weekOf(/** @type {any} */ ({ ui }), cal.week);
+  const months = useMemo(() => {
+    const span = cal.mode === "week" ? [weekStart, addDays(weekStart, 6)] : cal.mode === "month" ? [addDays(weekStart, 3), addDays(weekStart, 3)] : [weekStart, addDays(weekStart, 21)];
+    const out = new Set([span[0].slice(0, 7), span[1].slice(0, 7)]);
+    return [...out];
+  }, [cal.mode, weekStart]);
+  useEffect(() => {
+    if (route.screen === "calendar" || route.screen === "project") for (const mo of months) load(`month:${mo}`);
+  }, [route.screen, months.join()]);
+  const monthViews = months.map((mo) => /** @type {CalendarView|null} */ (dataOf(views[`month:${mo}`])));
+  /** @param {(MeetingItem[]|undefined)[]} lists */
+  const mergeMeetings = (lists) => {
+    const out = new Map();
+    for (const l of lists) for (const x of l ?? []) out.set(x.ref, x);
+    return [...out.values()];
   };
+  const calMeetings = mergeMeetings(monthViews.map((v) => v?.meetings));
+  const allMeetings = mergeMeetings([
+    todayData?.meetings,
+    calendarData?.meetings,
+    ...Object.entries(views).filter(([k]) => k.startsWith("month:")).map(([, v]) => /** @type {CalendarView|null} */ (dataOf(v))?.meetings),
+  ]);
 
-  /** @param {MeetingItem} m @param {import("../types/views").UpdateMeetingRequest} change */
-  const updateMeeting = (m, change) => {
-    api.updateMeeting(m.ref, change).catch((e) => show(message(e), true));
+  // ---- Navigation ----
+  const narrow = tier === "narrow";
+  /** Phones: each pushed screen is a history entry, so the back button restores the one below. @param {object} state */
+  const push = (state) => {
+    if (narrow) window.history.pushState({ ...state, depth: (window.history.state?.depth ?? 0) + 1 }, "");
   };
-  /** @param {MeetingItem} m */
-  const deleteMeeting = (m) => {
-    api.deleteMeeting(m.ref).then(
-      (id) => labels.current.set(id, `Deleted: ${m.title}`),
-      (e) => show(message(e), true),
-    );
-    if (selected?.kind === "meeting" && selected.ref === m.ref) back();
-  };
-
-  /** @type {Ctx} */
-  const ctx = {
-    today,
-    wide,
-    me,
-    person: (id) => (people.get(id) ?? id) + (id === me ? " (me)" : ""),
-    project: (id) => (id ? projectsData?.projects.find((p) => p.id === id) : undefined),
-    projects: () => projectsData?.projects ?? [],
-    peopleOf: (id) => {
-      const p = id ? projectsData?.projects.find((p) => p.id === id) : undefined;
-      return p?.people.length ? p.people : [...people.keys()];
-    },
-    mark: (target) => marks.find((m) => m.target === target),
-    selected,
-    select: (s) => {
-      if (s && !selected) push(s, project);
-      setSelected(s);
-    },
-    openProject: (id) => {
-      setTab("projects");
-      setSelected(null);
-      if (project !== id) push(null, id);
-      setProject(id);
-    },
-    go: (t) => {
-      // Back to the bottom of the stack, then switch.
-      const depth = wide ? 0 : (history.state?.depth ?? 0);
-      if (depth) history.go(-depth);
-      setTab(t);
-      setProject(null);
-      setSelected(null);
-    },
-    update,
-    updateMeeting,
-    deleteMeeting,
-    toast: show,
-  };
-
-  /** @param {Suggestion} s @param {TaskDraft} [draft] */
-  const accept = (s, draft) => {
-    const d = draft ?? draftOf(s);
-    if (!d.target) {
-      ctx.select({ kind: "suggestion", id: s.id });
-      show("Choose a database for this task first.", true);
+  useEffect(() => {
+    const pop = (/** @type {PopStateEvent} */ e) => {
+      const s = e.state ?? {};
+      setSel(s.sel ?? null);
+      setRoute({ screen: s.screen ?? live.current.route.screen, project: s.project ?? null });
+      setMenu(null);
+    };
+    addEventListener("popstate", pop);
+    return () => removeEventListener("popstate", pop);
+  }, []);
+  /** @param {Screen} screen */
+  const go = (screen) => {
+    if (screen === live.current.route.screen && screen !== "project") {
+      setSel(null);
       return;
     }
-    api.accept(s.id, d).then(
-      (id) => labels.current.set(id, `Task created: ${d.title}`),
-      (e) => show(message(e), true),
+    const depth = narrow ? (window.history.state?.depth ?? 0) : 0;
+    if (depth) window.history.go(-depth);
+    setRoute({ screen, project: null });
+    setSel(null);
+    setMenu(null);
+    setFresh([]);
+    if (screen === "review") load("review");
+  };
+  /** @param {Selected|null} s */
+  const select = (s) => {
+    if (s && !live.current.sel) push({ ...live.current.route, sel: s });
+    if (!s && narrow && live.current.sel && (window.history.state?.depth ?? 0) > 0) {
+      window.history.back();
+      return;
+    }
+    setSel(s);
+  };
+  const closePane = () => select(null);
+
+  // ---- Preferences ----
+  /** @param {Prefs} next @param {string} [msg] @param {boolean} [undo] */
+  const savePrefs = (next, msg, undo = true) => {
+    const before = live.current.prefs;
+    setPrefs(next);
+    api.savePrefs(next).then(setPrefs, (e) => {
+      setPrefs(before);
+      say(`Not saved: ${message(e)}`, true);
+    });
+    if (msg) {
+      act(msg, undo ? () => {
+        setPrefs(before);
+        api.savePrefs(before).then(setPrefs);
+      } : null);
+    }
+  };
+  /** @param {string} key @param {unknown} value */
+  const setUi = (key, value) => {
+    const p = live.current.prefs;
+    savePrefs({ ...p, ui: { ...p.ui, [key]: value } });
+  };
+
+  // ---- The project filter ----
+  /** @param {Set<string>} next */
+  const focusTo = (next) => setUi("focus", [...next]);
+  /** @param {"all"|"account"|"group"|"project"} kind @param {string} [id] @param {boolean} [only] */
+  const setFocus = (kind, id = "", only = false) => {
+    const prev = new Set(focus);
+    const everyId = m.live.map((p) => p.id);
+    const ids = kind === "all" ? [] : idsOf(m.tree, kind, id);
+    /** @type {Set<string>} */
+    let next;
+    if (kind === "all") next = new Set();
+    else if (only) next = new Set(ids);
+    else {
+      // No filter means all are shown, so the first untick takes one away from all of them.
+      next = new Set(prev.size ? prev : everyId);
+      if (ids.every((i) => next.has(i))) ids.forEach((i) => next.delete(i));
+      else ids.forEach((i) => next.add(i));
+      if (!next.size) {
+        say("One project at least stays ticked. “All projects” ticks every one.");
+        return;
+      }
+    }
+    if (next.size === everyId.length) next = new Set();
+    if (next.size === prev.size && [...next].every((x) => prev.has(x))) return;
+    focusTo(next);
+    act(`Showing ${next.size ? focusLabel(m.tree, next) : "all projects"}`, () => focusTo(prev));
+  };
+  /** After the filter, an archive or a calendar switch: leave a page or a pane no longer covered. */
+  useEffect(() => {
+    if (route.screen === "project" && route.project && !m.inFocus(route.project)) setRoute({ screen: "tasks", project: null });
+    if (sel?.kind === "task") {
+      const t = m.task(sel.ref);
+      if (t && !m.inFocus(t.project, t.account)) setSel(null);
+    }
+    if (sel?.kind === "meeting") {
+      const x = allMeetings.find((x) => x.ref === sel.ref);
+      if (x && (!m.meetingShown(x) || (/** @type {string[]} */ (ui.calOff ?? [])).includes(x.calendar))) setSel(null);
+    }
+  }, [focus, prefs.projects, ui.calOff]);
+
+  /** @param {string} id */
+  const openProject = (id) => {
+    const from = { ...route };
+    const prev = new Set(focus);
+    if (prev.size && !prev.has(id)) {
+      const next = new Set(prev);
+      next.add(id);
+      focusTo(next);
+      act(`${m.project(id).name} added to the project filter`, () => {
+        focusTo(prev);
+        setRoute(from);
+      });
+    }
+    push({ screen: "project", project: id });
+    setRoute({ screen: "project", project: id });
+    setLists((l) => ({ ...l, project: newList({ scope: "all", group: l.project.group, sort: l.project.sort, mode: l.project.mode }) }));
+    setSel(null);
+    setFresh([]);
+    load(`project:${id}`);
+    load("review");
+  };
+
+  // ---- Writes, each with its Undo ----
+  /** @param {TaskItem} t @param {UpdateTaskRequest} change @param {string} msg @param {UpdateTaskRequest|null} [inverse] */
+  const change = (t, change, msg, inverse) => {
+    if (!t.writable) {
+      say("This task's account is read-only in Atrium.", true);
+      return;
+    }
+    const inv = inverse === undefined ? inverseOf(t, change) : inverse;
+    const entry = act(inv ? msg : `${msg}${inverse === undefined && change.priority ? " (Atrium cannot clear a priority, so no Undo)" : ""}`, inv ? () => api.updateTask(t.ref, inv).catch((e) => say(message(e), true)) : null);
+    api.updateTask(t.ref, change).then(
+      (id) => entry && ((entry.write = id), byWrite.current.set(id, entry)),
+      (e) => say(message(e), true),
     );
-    if (selected?.kind === "suggestion" && selected.id === s.id) back();
+  };
+  /** @param {TaskItem} t */
+  const tick = (t) => {
+    if (isOpen(t.status)) {
+      const was = { was: t.status ?? "todo", option: t.status_option ?? null };
+      if (keepDone) kept.current.set(t.ref, { ...was, task: { ...t, status: "done", status_option: null, updated_at: new Date().toISOString() }, day: today });
+      bump((n) => n + 1);
+      change(t, { status: "done" }, `Done: ${short(t.title)}`, was.option ? { status_option: was.option } : { status: was.was });
+      const entry = history.current[history.current.length - 1];
+      if (entry) {
+        const undo = entry.undo;
+        entry.undo = () => {
+          kept.current.delete(t.ref);
+          bump((n) => n + 1);
+          undo();
+        };
+      }
+    } else {
+      // Reopening puts a task back where it was, not always in To do.
+      const k = kept.current.get(t.ref);
+      kept.current.delete(t.ref);
+      bump((n) => n + 1);
+      change(t, k?.option ? { status_option: k.option } : { status: k?.was ?? "todo" }, `Reopened: ${short(t.title)}`, { status: "done" });
+    }
+  };
+  /** @param {TaskItem} t */
+  const start = (t) => change(t, { status: "in_progress" }, `Started: ${short(t.title)}`);
+  /** @param {TaskItem} t */
+  const cur = (t) => (!isOpen(t.status) && keepDone && kept.current.has(t.ref) ? /** @type {Kept} */ (kept.current.get(t.ref)).was : t.status ?? "todo");
+
+  /** @param {MeetingItem} x @param {UpdateMeetingRequest} c @param {string} msg */
+  const updateMeeting = (x, c, msg) => {
+    /** @type {UpdateMeetingRequest|null} */
+    let inv = {};
+    if (c.title !== undefined) inv.title = x.title;
+    if (c.start !== undefined || c.end !== undefined || c.date !== undefined || c.end_date !== undefined) {
+      if (x.all_day) Object.assign(inv, { date: x.start_date, end_date: x.end_date });
+      else Object.assign(inv, { start: x.start, end: x.end });
+    }
+    if (c.kind !== undefined) inv = x.kind ? { ...inv, kind: x.kind } : null;
+    if (inv && (c.project !== undefined || c.clear_project)) Object.assign(inv, x.project ? { project: x.project } : { clear_project: true });
+    if (inv && (c.location !== undefined || c.clear_location)) Object.assign(inv, x.location ? { location: x.location } : { clear_location: true });
+    const back = inv;
+    const entry = act(msg, back ? () => api.updateMeeting(x.ref, back).catch((e) => say(message(e), true)) : null);
+    api.updateMeeting(x.ref, c).then((id) => entry && ((entry.write = id), byWrite.current.set(id, entry)), (e) => say(message(e), true));
+  };
+  /** @param {MeetingItem} x */
+  const deleteMeeting = (x) => {
+    /** @type {CreateMeetingRequest} */
+    const again = { title: x.title, calendar: x.calendar };
+    if (x.all_day) Object.assign(again, { date: x.start_date, end_date: x.end_date });
+    else Object.assign(again, { start: x.start, end: x.end });
+    if (x.kind) again.kind = x.kind;
+    if (x.project) again.project = x.project;
+    if (x.location) again.location = x.location;
+    if (sel?.kind === "meeting" && sel.ref === x.ref) closePane();
+    const entry = act(`Deleted: ${short(x.title)}`, () => api.createMeeting(again).catch((e) => say(message(e), true)));
+    api.deleteMeeting(x.ref).then((id) => entry && ((entry.write = id), byWrite.current.set(id, entry)), (e) => say(message(e), true));
+  };
+  /** @param {string} id @param {CreateMeetingRequest} req */
+  const meetingAdded = (id, req) => {
+    /** @type {UndoEntry|null} */
+    const entry = act(conn.reachable === false ? "Entry saved on this device; it goes to the hub when it is back" : `Entry added: ${short(req.title)}`, () => {
+      if (entry?.created) api.deleteMeeting(entry.created).catch((e) => say(message(e), true));
+      else say("Still being created; undo it from its pane in a moment.", true);
+    }, { write: id });
+  };
+
+  /** @param {Suggestion} s */
+  const accept = (s) => {
+    const d = drafts.get(s.id) ?? draftOf(s);
+    if (!d.target || !d.project) {
+      select({ kind: "suggestion", id: s.id });
+      say("Choose a project for this task first.", true);
+      return;
+    }
+    const next = nextSuggestion(s.id);
+    if (sel?.kind === "suggestion" && sel.id === s.id) setSel(next);
+    api.accept(s.id, { ...d, title: d.title.trim() }, UNDO_MS).then((id) => {
+      act(`Task created in ${m.project(d.project).name}`, () => api.cancel(id).then((ok) => !ok && say("Already sent to the hub: open the task to change it.", true)), { write: id });
+    }, (e) => say(message(e), true));
   };
   /** @param {Suggestion} s */
   const dismiss = (s) => {
-    api.dismiss(s.id).catch((e) => show(message(e), true));
-    if (selected?.kind === "suggestion" && selected.id === s.id) back();
-    show("Suggestion dismissed");
+    const next = nextSuggestion(s.id);
+    if (sel?.kind === "suggestion" && sel.id === s.id) setSel(next);
+    api.dismiss(s.id, UNDO_MS).then((id) => {
+      act("Suggestion dismissed", () => api.cancel(id).then((ok) => !ok && say("Too late: the suggestion was dismissed on the hub.", true)), { write: id });
+    }, (e) => say(message(e), true));
   };
-  const refresh = () => {
-    const names = [tab === "projects" && project ? `project:${project}` : tab, "today", "calendar", "inbox", "projects"];
-    for (const n of new Set(names)) {
-      if (n !== "settings") api.refresh(n).then(put, (e) => show(message(e), true));
-    }
+  /** @param {string} id @returns {Selected|null} */
+  const nextSuggestion = (id) => {
+    const l = inboxData?.suggestions ?? [];
+    const i = l.findIndex((x) => x.id === id);
+    const n = l[i + 1] ?? l[i - 1];
+    return n ? { kind: "suggestion", id: n.id } : null;
   };
 
-  // Keyboard on the desktop: ⌘N new task (a new entry on the Calendar),
-  // ⌘R refresh, Esc closes the pane.
+  /** @param {import("../types/views").CreateTaskRequest} req @param {string} project */
+  const createTask = async (req, project) => {
+    const id = await api.createTask(req);
+    setFresh((f) => [...f, { id }]);
+    /** @type {UndoEntry|null} */
+    const entry = act(conn.reachable === false ? `Saved on this device: ${short(req.title, 30)}` : `Created in ${m.project(project).name}: ${short(req.title, 30)}`, () => {
+      setFresh((f) => f.filter((x) => x.id !== id));
+      // Atrium cannot delete a task: the Undo marks it cancelled.
+      if (entry?.created) api.updateTask(entry.created, { status: "cancelled" }).catch((e) => say(message(e), true));
+      else say("Still being created; mark it cancelled from its pane in a moment.", true);
+    }, { write: id, open: id });
+  };
+
+  const refresh = () => {
+    const names = new Set(["today", "tasks", "inbox", "projects", "calendar", ...loaded.current]);
+    for (const n of names) api.refresh(n).then(put, () => {});
+    say("Reading everything from the hub again");
+  };
+
+  // ---- Fresh tasks: the placeholder until the hub answers, then the task ----
+  const freshRefs = fresh.map((f) => f.ref ?? marks.find((x) => x.id === f.id)?.target).filter((r) => !!r);
+
+  /** @type {Ctx & import("./inbox.js").InboxCtx} */
+  const ctx = {
+    m, tier, screen: route.screen, sel, select, openProject, go,
+    mark: (target) => marks.find((x) => x.target === target),
+    menu: (req) => setMenu(req),
+    closeMenu: () => setMenu(null),
+    change, tick, start, updateMeeting, deleteMeeting,
+    newTask: (preset) => {
+      setMenu(null);
+      setPalette(false);
+      const listScope = route.screen === "tasks" ? lists.tasks.scope : route.screen === "project" ? lists.project.scope : route.screen === "today" ? scopes.today : "mine";
+      setNewTask({ mine: preset?.who ? preset.who === me : listScope === "mine", ...preset });
+    },
+    newMeeting: (day) => setNewMeeting({ day }),
+    toast: say,
+    act: (msg, undo, o) => {
+      act(msg, undo ? () => { undo(); bump((n) => n + 1); } : null, o);
+      bump((n) => n + 1);
+    },
+    open: (url) => api.openUrl(url).catch((e) => say(message(e), true)),
+    kept: kept.current, cur, relevant,
+    ui, setUi,
+    collapsed, expanded,
+    toggle: (id) => setCollapsed((c) => { const n = new Set(c); n.has(id) ? n.delete(id) : n.add(id); return n; }),
+    expand: (id) => setExpanded((c) => new Set(c).add(id)),
+    prefs, savePrefs,
+    fresh: /** @type {string[]} */ (freshRefs),
+    offline: conn.reachable === false,
+    lists,
+    setList: (key, patch) => setLists((l) => ({ ...l, [key]: { ...l[key], ...patch } })),
+    setFocus,
+    drafts, edited,
+    setDraft: (id, d, field) => {
+      setDrafts((x) => new Map(x).set(id, d));
+      setEdited((x) => new Map(x).set(id, new Set([...(x.get(id) ?? []), field])));
+    },
+    accept, dismiss,
+  };
+
+  // ---- Keyboard: one cursor; keys act on the focused row, else the open task ----
   useEffect(() => {
     const key = (/** @type {KeyboardEvent} */ e) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "n") {
+      const k = e.key.toLowerCase();
+      const el = /** @type {HTMLElement} */ (e.target);
+      const typing = el.matches?.("input, textarea, select, [contenteditable=true]");
+      if (mod && k === "k") {
         e.preventDefault();
-        if (tab === "calendar") setMeetingSheet(true);
-        else setSheet(true);
-      } else if (mod && e.key.toLowerCase() === "r") {
+        setMenu(null);
+        setPalette((p) => !p);
+        return;
+      }
+      if (mod && k === "z" && !typing) {
+        e.preventDefault();
+        undoEntry(history.current[history.current.length - 1]);
+        return;
+      }
+      if (mod && k === "r") {
         e.preventDefault();
         refresh();
-      } else if (e.key === "Escape" && !sheet && !meetingSheet && nav.current.selected) setSelected(null);
+        return;
+      }
+      if (mod && k === "n") {
+        e.preventDefault();
+        ctx.newTask();
+        return;
+      }
+      if (k === "escape") {
+        if (menu) closeMenu();
+        else if (palette) setPalette(false);
+        else if (newTask) setNewTask(null);
+        else if (newMeeting) setNewMeeting(null);
+        else if (typing) el.blur();
+        else if (sel) closePane();
+        return;
+      }
+      if (typing || mod || e.altKey || menu || palette || newTask || newMeeting) return;
+      const row = el.closest?.("[data-row]");
+      const rowTask = row?.getAttribute("data-row")?.startsWith("task:") ? m.task(/** @type {string} */ (row.getAttribute("data-row")).slice(5)) : undefined;
+      const kt = rowTask ?? (sel?.kind === "task" ? m.task(sel.ref) : undefined);
+      // In the Inbox: Enter creates and E dismisses, but not while a button has the focus.
+      if (sel?.kind === "suggestion" && (k === "enter" || k === "e") && !el.closest("button")) {
+        const s = inboxData?.suggestions.find((x) => x.id === sel.id);
+        if (s) {
+          e.preventDefault();
+          k === "enter" ? accept(s) : dismiss(s);
+          return;
+        }
+      }
+      if ((k === "enter" || k === " ") && row && el === row) {
+        e.preventDefault();
+        row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        return;
+      }
+      if (k === "n") {
+        e.preventDefault();
+        ctx.newTask();
+      } else if (k === "f" && route.screen !== "settings") {
+        const at = document.getElementById("focus");
+        if (at) {
+          e.preventDefault();
+          setMenu({ kind: "focus", at });
+        }
+      } else if (kt && kt.writable && k.length === 1 && "xsdtpa".includes(k)) {
+        e.preventDefault();
+        if (k === "x") tick(kt);
+        else if (k === "t") change(kt, { due: today }, "Due today");
+        else if (k === "s" && kt.status === "todo") start(kt);
+        else rowMenu({ d: "t-due", p: "t-pri", a: "t-who", s: "t-status" }[k] ?? "t-status", kt);
+      } else if (k === "/") {
+        const q = document.getElementById(route.screen === "project" ? "q-project" : "q-tasks");
+        if (q) {
+          e.preventDefault();
+          q.focus();
+        }
+      } else if (k === "j" || k === "k") {
+        e.preventDefault();
+        const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.main [data-row^="task:"], .main [data-row^="sugg:"]')]);
+        let at = row ? rows.indexOf(/** @type {HTMLElement} */ (row)) : -1;
+        if (at < 0 && sel) at = rows.findIndex((r) => r.dataset.row === (sel.kind === "suggestion" ? `sugg:${sel.id}` : `${sel.kind}:${sel.ref}`));
+        const nx = rows[Math.max(0, Math.min(rows.length - 1, at + (k === "j" ? 1 : -1)))];
+        if (!nx) return;
+        nx.focus({ preventScroll: true });
+        nx.scrollIntoView({ block: "nearest" });
+        // A docked or open pane follows; an overlay waits for Enter.
+        const [type, id] = /** @type {string} */ (nx.dataset.row).split(/:(.*)/);
+        if (paneMode === "docked" || sel) setSel(type === "sugg" ? { kind: "suggestion", id } : { kind: "task", ref: id });
+      } else {
+        const v = /** @type {Record<string, Screen>} */ ({ 1: "today", 2: "inbox", 3: "tasks", 4: "calendar", 5: "review" })[k];
+        if (v) go(v);
+      }
     };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
   });
 
-  // ---- What is selected ----
-  const allTasks = [/** @type {TodayView|null} */ (todayData)?.tasks ?? [], projectData?.tasks ?? []].flat();
-  for (const [k, v] of Object.entries(views)) if (k.startsWith("project:") && v.data?.view === "project") allTasks.push(...v.data.tasks);
-  const selTask = selected?.kind === "task" ? allTasks.find((t) => t.ref === selected.ref) : undefined;
-  const selSugg = selected?.kind === "suggestion" ? inboxData?.suggestions.find((s) => s.id === selected.id) : undefined;
-  const allMeetings = [/** @type {TodayView|null} */ (todayData)?.meetings ?? [], calendarData?.meetings ?? []].flat();
-  const selMeeting = selected?.kind === "meeting" ? allMeetings.find((m) => m.ref === selected.ref) : undefined;
-  const open = (/** @type {string} */ url) => api.openUrl(url).catch((e) => show(message(e), true));
+  /** A task's menu from the keyboard or the palette, at its row or in its pane. @param {string} kind @param {TaskItem} t */
+  const rowMenu = (kind, t) => {
+    const at = /** @type {HTMLElement|null} */ (document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"] .rend`) ?? document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"]`) ?? document.querySelector(".detail .props"));
+    if (at) setMenu({ kind, at, ref: t.ref });
+  };
+  /** Closing a menu gives the focus back to what opened it. */
+  const closeMenu = () => {
+    const at = menu?.at;
+    const ref = menu?.ref;
+    setMenu(null);
+    setTimeout(() => {
+      if (at instanceof HTMLElement && at.isConnected) at.focus({ preventScroll: true });
+      else if (ref) /** @type {HTMLElement|null} */ (document.querySelector(`[data-row="task:${CSS.escape(ref)}"]`))?.focus({ preventScroll: true });
+    });
+  };
+  ctx.closeMenu = closeMenu;
+
+  // When the focused row leaves the list, the focus goes to the row that took its place.
+  const lastRow = useRef(-1);
+  useEffect(() => {
+    const f = (/** @type {FocusEvent} */ e) => {
+      const rows = [...document.querySelectorAll(".main [data-row]")];
+      lastRow.current = rows.indexOf(/** @type {Element} */ (e.target));
+    };
+    document.addEventListener("focusin", f);
+    return () => document.removeEventListener("focusin", f);
+  }, []);
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body && lastRow.current >= 0 && !menu && !palette && !newTask) {
+      const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(".main [data-row]")]);
+      const el = rows[Math.min(lastRow.current, rows.length - 1)];
+      el?.focus({ preventScroll: true });
+    }
+  });
+
+  // ---- The pane: docked from 1180 px (Today from where two columns still fit), else over the list ----
+  const selTask = sel?.kind === "task" ? m.task(sel.ref) : undefined;
+  const selMeeting = sel?.kind === "meeting" ? allMeetings.find((x) => x.ref === sel.ref) : undefined;
+  const selSugg = sel?.kind === "suggestion" ? inboxData?.suggestions.find((x) => x.id === sel.id) : undefined;
+  const paneMode = narrow ? "full" : route.screen === "calendar" ? "cal" : width >= 1180 && (route.screen !== "today" || width - sw - 400 >= 760) ? "docked" : "drawer";
+  const paneDay = selMeeting ? (selMeeting.all_day ? selMeeting.start_date : new Date(selMeeting.start).toISOString().slice(0, 10)) : selTask?.due;
+  const paneLeft = paneMode === "cal" && cal.mode !== "agenda" && paneDay ? (Math.round((Date.parse(paneDay) - Date.parse(weekStart)) / 864e5) % 7 + 7) % 7 >= 4 : false;
   const pane = selTask
-    ? html`<${TaskPane} key=${selTask.ref} task=${selTask} ctx=${ctx} onOpen=${open} />`
+    ? html`<${TaskPane} key=${selTask.ref} task=${selTask} ctx=${ctx} onClose=${closePane} />`
     : selMeeting
-      ? html`<${MeetingPane} key=${selMeeting.ref} m=${selMeeting} ctx=${ctx} calendars=${calendarData?.calendars ?? []} onOpen=${open} />`
-    : selSugg
-      ? html`<${SuggestionPane} key=${selSugg.id} s=${selSugg} ctx=${ctx} options=${options} onAccept=${accept} onDismiss=${dismiss} />`
-      : null;
+      ? html`<${MeetingPane} key=${selMeeting.ref} m=${selMeeting} ctx=${ctx} calendars=${calendarData?.calendars ?? []} onClose=${closePane} />`
+      : selSugg
+        ? html`<${SuggestionPane} key=${selSugg.id} s=${selSugg} ctx=${ctx} onClose=${closePane} />`
+        : null;
+  const paneCls = paneMode === "full" ? "full" : paneMode === "docked" ? "" : paneMode === "cal" ? `drawer cal${paneLeft ? " left" : ""}` : "drawer";
 
   // ---- The main column ----
-  const inboxCount = (inboxData?.suggestions.length ?? /** @type {TodayView|null} */ (todayData)?.inbox ?? 0);
-  const waiting = marks.filter((m) => m.text != null);
-  const proj = project ? ctx.project(project) : undefined;
-  /** @type {[string, string]} */
-  const [title, sub] =
-    tab === "today"
-      ? ["Today", longDate(today)]
-      : tab === "calendar"
-        ? ["Calendar", calendarData ? `${shortDate(calendarData.from)} – ${shortDate(calendarData.to)}` : "Next two weeks"]
-      : tab === "inbox"
-        ? ["Inbox", `${inboxCount} to review`]
-        : tab === "settings"
-          ? ["Connection", conn.hub_url ?? "Not connected"]
-          : proj
-            ? [proj.name, `${projectData?.tasks.length ?? 0} tasks${proj.account ? ` · ${proj.account}` : ""}`]
-            : ["Projects", `${projectsData?.projects.length ?? 0} projects`];
+  const inboxCount = inboxData ? inboxData.suggestions.filter((s) => !s.action.project || m.inFocus(s.action.project, s.action.target?.account ?? "")).length : todayData?.inbox ?? 0;
+  const waiting = marks.filter((x) => x.text != null);
+  const screen = route.screen;
   const body =
-    tab === "today"
-      ? html`<${Today} data=${todayData} ctx=${ctx} inbox=${inboxCount} />`
-      : tab === "calendar"
-        ? html`<${Calendar} data=${calendarData} ctx=${ctx} />`
-      : tab === "inbox"
-        ? html`<${Inbox} data=${inboxData} waiting=${waiting} ctx=${ctx} onAccept=${accept} onDismiss=${dismiss} />`
-        : tab === "settings"
-          ? html`<${Settings} conn=${conn} info=${info} onRefresh=${refresh} />`
-          : project
-            ? html`<${Project} data=${projectData} ctx=${ctx} />`
-            : html`<${Projects} data=${projectsData} ctx=${ctx} />`;
+    screen === "today"
+      ? html`<${Today} ctx=${ctx} scope=${scopes.today} setScope=${(/** @type {Scope} */ s) => setScopes({ ...scopes, today: s })}
+          meetings=${todayData?.meetings ?? []} later=${calendarData?.meetings ?? []} inbox=${inboxCount} loaded=${!!tasksData}
+          stack=${stack} calendar=${todayData?.calendar !== false} note=${todayData?.note} truncated=${!!tasksData?.truncated} />`
+      : screen === "tasks"
+        ? html`<${Tasks} ctx=${ctx} loaded=${!!tasksData} truncated=${!!tasksData?.truncated} />`
+        : screen === "calendar"
+          ? html`<${Calendar} ctx=${ctx} meetings=${calMeetings} loaded=${monthViews.every((v) => !!v)} available=${monthViews.every((v) => v?.available !== false)}
+              cal=${cal} setCal=${(/** @type {Partial<CalState>} */ c) => setCalState({ ...cal, ...c })} truncated=${monthViews.some((v) => v?.truncated)} />`
+          : screen === "inbox"
+            ? html`<${Inbox} data=${inboxData} waiting=${waiting} ctx=${ctx} />`
+            : screen === "review"
+              ? html`<${Review} ctx=${ctx} data=${reviewData} scope=${scopes.review} setScope=${(/** @type {Scope} */ s) => setScopes({ ...scopes, review: s })} />`
+              : screen === "settings"
+                ? html`<${Settings} ctx=${ctx} tab=${settingsTab} setTab=${setSettingsTab} conn=${conn} info=${info} calendars=${calendarData?.calendars ?? []} onRefresh=${refresh} />`
+                : screen === "project" && route.project
+                  ? html`<${Project} ctx=${ctx} id=${route.project} data=${projectData} meetings=${[...calMeetings, ...allMeetings]} />`
+                  : html`<${Projects} ctx=${ctx} />`;
 
   const status = statusLine(conn);
-  const banner =
-    tab === "settings"
-      ? null
-      : !conn.configured
-        ? html`<div class="banner"><b>Not connected.</b><span>Pair this device with your hub to see your tasks.</span><button class="link" onClick=${() => ctx.go("settings")}>Connect</button></div>`
-        : conn.reachable === false
-          ? html`<div class="banner"><b>Offline.</b><span>${status.detail}. Changes are kept and sent when the hub is back.</span></div>`
-          : null;
-  const toastEl = toast && html`<div class=${`toast${toast.bad ? " bad" : ""}`} role="status">${toast.text}</div>`;
-  const sheetEl = sheet && html`<${QuickAdd} offline=${conn.reachable === false} onClose=${() => setSheet(false)}
-    onAdded=${(/** @type {boolean} */ off) => {
-      show(off ? "Saved on this device; it goes to the hub when it is back." : "Added. The hub is guessing the fields.");
-      ctx.go("inbox");
-    }} />`;
-  const meetingSheetEl = meetingSheet && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx}
-    offline=${conn.reachable === false} onClose=${() => setMeetingSheet(false)}
-    onAdded=${(/** @type {boolean} */ off) => show(off ? "Saved on this device; it goes to the hub when it is back." : "Entry added.")} />`;
-  const newThing = () => (tab === "calendar" ? setMeetingSheet(true) : setSheet(true));
-
-  if (wide) {
-    /** @param {Tab} t @param {string} label @param {number|null} [n] @param {boolean} [hot] */
-    const navItem = (t, label, n, hot) => html`
-      <button class="nav" aria-current=${tab === t && !(t === "projects" && project)} onClick=${() => ctx.go(t)}>
-        ${ICON[t]}${label}${n ? html`<span class=${`n${hot ? " hot" : ""}`}>${n}</span>` : null}
-      </button>`;
-    const todayN = (/** @type {TodayView|null} */ (todayData)?.tasks ?? []).filter((t) => t.due && t.due <= today && t.status !== "done" && t.status !== "cancelled").length;
-    return html`
-      <div class="app wide">
-        <aside class="side">
-          ${navItem("today", "Today", todayN)}
-          ${navItem("calendar", "Calendar")}
-          ${navItem("inbox", "Inbox", inboxCount, true)}
-          ${navItem("projects", "Projects")}
-          ${projectsData?.projects.length ? html`<div class="label">Projects</div>` : null}
-          <div class="plist">
-            ${projectsData?.projects.map(
-              (p) => html`<button class="nav" key=${p.id} aria-current=${tab === "projects" && project === p.id} onClick=${() => ctx.openProject(p.id)}>
-                <${Dot} id=${p.id} />${p.name}<span class="n">${projectsData.counts.find((c) => c.project === p.id)?.open || ""}</span>
-              </button>`,
-            )}
-          </div>
-          <button class=${`conn ${status.cls}`} onClick=${() => ctx.go("settings")} aria-current=${tab === "settings"}>
-            <b><span class=${`sdot ${status.cls}`}></span>${status.title}</b><span>${status.detail}</span>
-          </button>
-        </aside>
-        <main class="main">
-          <header class="mhead">
-            <div class="grow">
-              ${project && tab === "projects" && html`<button class="back" onClick=${back}>‹ Projects</button>`}
-              <h2>${title}</h2><span class="sub">${sub}</span>
-            </div>
-            ${tab !== "settings" && html`<button class="btn icon" onClick=${refresh} title="Refresh (⌘R)" aria-label="Refresh">↻</button>`}
-            <button class="btn" onClick=${newThing}>${tab === "calendar" ? "New entry" : "New task"} <span class="hint">⌘N</span></button>
-          </header>
-          ${banner}
-          <div class="scroll">${body}</div>
-        </main>
-        <aside class="detail">
-          ${pane ?? html`<div class="empty"><b>Nothing selected</b><span>Pick a task or a suggestion to see and edit it here.</span></div>`}
-        </aside>
-        ${toastEl}${sheetEl}${meetingSheetEl}
-      </div>`;
-  }
-
-  /** @param {Tab} t @param {string} label @param {number} [badge] */
-  const tabBtn = (t, label, badge) => html`
-    <button class="tab" aria-current=${tab === t} onClick=${() => ctx.go(t)}>${ICON[t]}${label}${badge ? html`<span class="badge">${badge}</span>` : null}</button>`;
-  return html`
-    <div class="app narrow">
-      ${pane
-        ? html`<header class="phead"><div class="bar"><button class="back" onClick=${back}>${ICON.back}${proj && tab === "projects" ? proj.name : title}</button></div></header>
-            <div class="detailp">${pane}</div>`
-        : html`<header class="phead">
-              <div class="bar">
-                ${project && tab === "projects" ? html`<button class="back" onClick=${back}>${ICON.back}Projects</button>` : html`<span></span>`}
-                ${tab !== "settings" && html`<button class="btn icon" onClick=${refresh} aria-label="Refresh">↻</button>`}
-              </div>
-              <h2>${title}</h2><span class="sub">${sub}</span>
-            </header>
-            ${banner}
-            <div class="scroll">${body}</div>`}
-      ${!pane && tab !== "settings" && html`<button class="fab" onClick=${newThing} aria-label=${tab === "calendar" ? "New entry" : "New task"}>${ICON.add}</button>`}
-      <nav class="tabbar">
-        ${tabBtn("today", "Today")}${tabBtn("calendar", "Calendar")}${tabBtn("inbox", "Inbox", inboxCount)}${tabBtn("projects", "Projects")}${tabBtn("settings", "Connection")}
-      </nav>
-      ${toastEl}${sheetEl}${meetingSheetEl}
+  const banner = !conn.configured
+    ? html`<div class="banner"><b>Not connected.</b><span>Pair this device with your hub to see your tasks.</span>
+        <button class="lnk" onClick=${() => { go("settings"); setSettingsTab("connection"); }}>Connect</button></div>`
+    : conn.reachable === false
+      ? html`<div class="banner off"><b>Offline.</b><span>${status.detail}. Changes are kept on this device and sent when the hub is back.</span></div>`
+      : null;
+  const t = toast;
+  const toastEl =
+    t &&
+    html`<div class=${`toast${t.bad ? " bad" : ""}`} role="status"
+        onMouseEnter=${() => t.entry && !t.paused && setToast({ ...t, paused: Date.now() })}
+        onMouseLeave=${() => t.paused && setToast({ ...t, at: t.at + (Date.now() - t.paused), paused: undefined })}>
+      <span>${t.msg}</span>
+      ${t.open && freshOpen(t.open) && html`<button onClick=${() => { const r = freshOpen(t.open ?? ""); if (r) select({ kind: "task", ref: r }); }}>Open</button>`}
+      ${t.entry && html`<button onClick=${() => undoEntry(t.entry)}>Undo</button><i class="bar" style=${`--ms:${t.ms}ms;animation-delay:-${(t.paused ?? Date.now()) - t.at}ms;animation-play-state:${t.paused ? "paused" : "running"}`}></i>`}
     </div>`;
+  /** The task a "Just added" message opens, once it has a ref. @param {string} writeId */
+  function freshOpen(writeId) {
+    const f = fresh.find((x) => x.id === writeId);
+    return f?.ref ?? null;
+  }
+  const noteEl = note && html`<div class=${`toast note${note.bad ? " bad" : ""}`} role="status"><span>${note.msg}</span></div>`;
+  const overlays = html`
+    ${palette && html`<${Palette} ctx=${ctx} meetings=${allMeetings} onClose=${() => setPalette(false)}
+      theme=${() => setUi("theme", document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark")}
+      rowFor=${(/** @type {string} */ kind) => selTask && setTimeout(() => rowMenu(kind, selTask))} />`}
+    ${newTask && html`<${NewTask} ctx=${ctx} preset=${newTask} page=${route.screen === "project" ? route.project : null} onClose=${() => setNewTask(null)} onCreate=${createTask} />`}
+    ${newMeeting && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx} day=${newMeeting.day} onClose=${() => setNewMeeting(null)} onAdded=${meetingAdded} />`}
+    ${menu && html`<${Menu} key=${`${menu.kind}:${menu.ref ?? ""}`} req=${menu} ctx=${ctx} onClose=${closeMenu} />`}
+    ${noteEl}${toastEl}`;
+
+  return html`
+    <div class=${`app ${tier}`} onClickCapture=${(/** @type {Event} */ e) => {
+      // Not the click that ends a long press.
+      if (Date.now() - HELD.at < 450) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    }} onClick=${() => menu && closeMenu()}>
+      ${!narrow && html`<${Sidebar} ctx=${ctx} project=${route.project} inbox=${inboxCount} conn=${conn} />`}
+      <main class="main">
+        <${TopBar} ctx=${ctx} onSearch=${() => setPalette(true)} />
+        ${banner}
+        ${!projectsData && !tasksData && conn.configured && conn.reachable === false
+          ? html`<div class="vbody"><${Empty} title="Nothing loaded yet">The hub could not be reached and nothing is cached on this device yet.<//></div>`
+          : body}
+      </main>
+      ${pane && html`<aside class=${`detail ${paneCls}`} style=${paneMode === "cal" ? `top:${calTop()}px` : undefined}>${pane}</aside>`}
+      ${narrow && !pane && html`<${TabBar} ctx=${ctx} inbox=${inboxCount} />`}
+      ${overlays}
+    </div>`;
+}
+
+/** On Calendar the pane lies over the grid, below the toolbar. */
+function calTop() {
+  const vb = /** @type {HTMLElement|null} */ (document.querySelector(".main .vbody"));
+  return vb ? vb.offsetTop : 0;
 }
 
 const root = document.getElementById("app");

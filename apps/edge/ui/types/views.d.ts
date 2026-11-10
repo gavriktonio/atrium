@@ -10,6 +10,10 @@ export type TaskItem = S["TaskItem"];
 export type TaskStatus = S["TaskStatus"];
 export type Priority = S["Priority"];
 export type TaskDraft = S["TaskDraft"];
+export type TaskWarning = S["TaskWarning"];
+export type ReviewCounts = S["ReviewCounts"];
+export type PersonLoad = S["PersonLoad"];
+export type CreateTaskRequest = Partial<S["CreateTaskRequest"]> & { title: string };
 export type UpdateTaskRequest = Partial<S["UpdateTaskRequest"]>;
 export type TaskBody = S["TaskBody"];
 export type StatusOption = S["StatusOption"];
@@ -69,11 +73,30 @@ export type CalendarView = {
   truncated: boolean;
   calendars: CalendarInfo[];
   available: boolean;
+  /** The month's first day, for a `month:YYYY-MM` view. */
+  month?: string | null;
+};
+
+/** Every open task, everyone's. */
+export type TasksView = { view: "tasks"; tasks: TaskItem[]; truncated: boolean };
+
+export type FlaggedTask = TaskItem & { warnings: TaskWarning[] };
+
+/** tasks.review for every project. */
+export type ReviewView = {
+  view: "review";
+  date?: string | null;
+  idle_days: number;
+  stale_days: number;
+  done_days: number;
+  flagged: FlaggedTask[];
+  done: TaskItem[];
+  done_truncated: boolean;
+  projects: { project: string; counts: ReviewCounts; people: PersonLoad[] }[];
+  failed: string[];
 };
 
 export type InboxView = { view: "inbox"; suggestions: Suggestion[] };
-
-export type ProjectCount = { project: string; open: number; overdue: number };
 
 export type ProjectsView = {
   view: "projects";
@@ -81,8 +104,6 @@ export type ProjectsView = {
   databases: DatabaseInfo[];
   people: PersonOption[];
   me?: string | null;
-  counts: ProjectCount[];
-  truncated: boolean;
 };
 
 export type ProjectView = {
@@ -93,7 +114,7 @@ export type ProjectView = {
   background: SearchHit[];
 };
 
-export type ViewData = TodayView | InboxView | ProjectsView | ProjectView | CalendarView;
+export type ViewData = TodayView | InboxView | ProjectsView | ProjectView | CalendarView | TasksView | ReviewView;
 
 export type PendingState = "sending" | "waiting" | "saving";
 
@@ -123,6 +144,30 @@ export type Connection = {
   error?: string | null;
 };
 
-export type Settled = { id: string; target: string; ok: boolean; error?: string | null };
+export type Settled = {
+  id: string;
+  target: string;
+  ok: boolean;
+  error?: string | null;
+  /** What a create made: the new task's or entry's ref. */
+  created?: string | null;
+};
+
+/** How a project is shown (apps/edge/client/src/prefs.rs). */
+export type ProjectPrefs = {
+  alias?: string | null;
+  icon?: string | null;
+  color?: number | null;
+  group?: string | null;
+  archived?: boolean;
+};
+export type ProjectGroup = { id: string; name: string; account: string };
+export type Prefs = {
+  projects: Record<string, ProjectPrefs>;
+  groups: ProjectGroup[];
+  ui: Record<string, unknown>;
+  /** `device` or `hub`. */
+  kept: string;
+};
 
 export type AppInfo = { os: string; version: string; hotkey?: string | null };

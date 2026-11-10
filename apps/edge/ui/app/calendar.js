@@ -1,225 +1,508 @@
 // @ts-check
-// Calendar entries (ADR 0016): the agenda for the next two weeks, the
-// Schedule on Today, one entry's pane (edit, delete) and the New entry
-// sheet. Times are instants from the hub, shown in the device's time; new
-// times are sent with the device's offset and time zone. Notion calendars
-// keep their own zone (the hub converts).
+// Calendar entries (ADR 0016): the day as a timeline (Today), the
+// Calendar screen (Week with hours, Month as a grid, Agenda as a list),
+// one entry's pane (edit, delete) and the New entry sheet. Times are
+// instants from the hub, shown in the device's time; new times are sent
+// with the device's offset and time zone.
 
-import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { api, message } from "./bridge.js";
-import { addDays, ago, daysFrom, daysOf, deviceZone, isNow, isPast, KIND, localInput, longDate, shortDate, whenLabel, withOffset } from "./format.js";
-import { Dot, Empty, ICON, PendingTag } from "./parts.js";
+import {
+  addDays, ago, clock, daysFrom, daysOf, deviceZone, dnum, dom, dow, dur, hhmm, isOpen, isPast, KIND, localInput,
+  longDate, minutes, MO, MOL, mon, pl, shortDate, short, WD, weekNo, whenLabel, withOffset,
+} from "./format.js";
+import { Empty, Head, ICON, None, PendingTag, pcolor, PMark, StatusBox, TaskRow } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").MeetingItem} MeetingItem
- * @typedef {import("../types/views").CalendarView} CalendarView
  * @typedef {import("../types/views").CalendarInfo} CalendarInfo
  * @typedef {import("../types/views").EventKind} EventKind
  * @typedef {import("../types/views").CreateMeetingRequest} CreateMeetingRequest
  * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
+ * @typedef {import("../types/views").TaskItem} TaskItem
  * @typedef {import("./parts.js").Ctx} Ctx
+ * @typedef {{ mode: "week"|"month"|"agenda", week: string, day: string }} CalState
  */
 
 /** @type {EventKind[]} */
 const KINDS = ["meeting", "time_off", "deadline", "other"];
 
-/** "Today", "Tomorrow", "Thu 12 Nov". @param {string} day @param {string} today */
-const dayLabel = (day, today) => {
-  const n = daysFrom(day, today);
-  return n === 0 ? `Today · ${shortDate(day)}` : n === 1 ? `Tomorrow · ${shortDate(day)}` : longDate(day);
+/** Whether the setting draws this entry behind the others: a personal (Google) entry of six hours or more. @param {Ctx} ctx @param {MeetingItem} m */
+export const isBack = (ctx, m) =>
+  ctx.ui.longBack !== false && !m.all_day && m.ref.startsWith("google:") && (new Date(m.end).getTime() - new Date(m.start).getTime()) / 60000 >= 360;
+
+/** Entries the project filter and the calendar switches let through. @param {Ctx} ctx @param {MeetingItem[]} list */
+export const visible = (ctx, list) => {
+  const off = /** @type {string[]} */ (ctx.ui.calOff ?? []);
+  return list.filter((m) => !off.includes(m.calendar) && ctx.m.meetingShown(m));
 };
 
-/** One entry in a list. @param {{ m: MeetingItem, ctx: Ctx, day?: string }} p */
-export function MeetingRow({ m, ctx, day }) {
-  const project = ctx.project(m.project);
-  const sel = ctx.selected?.kind === "meeting" && ctx.selected.ref === m.ref;
-  const open = () => ctx.select({ kind: "meeting", ref: m.ref });
-  return html`
-    <div class=${`row mrow${sel ? " sel" : ""}${isPast(m) ? " past" : ""}${isNow(m) ? " now" : ""}`} role="button" tabindex="0"
-      onClick=${open} onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && open()}>
-      <span class=${`when${m.all_day ? " allday" : ""}`}>${whenLabel(m, day)}</span>
-      <div class="row-main">
-        <div class="row-title">${m.title}</div>
-        <div class="row-meta">
-          ${project ? html`<span><${Dot} id=${project.id} /> ${project.name}</span>` : m.project ? html`<span>${m.project}</span>` : null}
-          ${m.kind && m.kind !== "meeting" && html`<span class=${`chip kind ${m.kind}`}>${KIND[m.kind]}</span>`}
-          ${m.location && html`<span>${m.location}</span>`}
-          <span>${m.calendar_name ?? m.account}</span>
-        </div>
-      </div>
-      <div class="row-end">
-        <${PendingTag} mark=${ctx.mark(m.ref)} />
-        ${!m.writable && !m.ref.startsWith("new:") && ICON.lock}
-      </div>
-    </div>`;
+/** Entries on a device day, all-day first, then by start. @param {MeetingItem[]} list @param {string} day */
+export const meetingsOn = (list, day) =>
+  list.filter((m) => daysOf(m).includes(day)).sort((a, b) => Number(b.all_day) - Number(a.all_day) || (a.start < b.start ? -1 : 1));
+
+/** The first day of the week holding `iso`, by the week-start setting. @param {Ctx} ctx @param {string} iso */
+export const weekOf = (ctx, iso) => {
+  const start = { Sunday: 0, Saturday: 6 }[/** @type {string} */ (ctx.ui.weekStart)] ?? 1;
+  return addDays(iso, -((dow(iso) - start + 7) % 7));
+};
+
+/**
+ * Places timed entries side by side where they overlap; background ones
+ * span the column behind.
+ * @param {Ctx} ctx @param {MeetingItem[]} list @param {string} day
+ */
+function layout(ctx, list, day) {
+  const d0 = new Date(`${day}T00:00:00`).getTime();
+  const out = list
+    .filter((m) => !m.all_day)
+    .map((m) => {
+      const s = Math.max(0, (new Date(m.start).getTime() - d0) / 60000);
+      const e = Math.min(24 * 60, (new Date(m.end).getTime() - d0) / 60000);
+      return { m, sm: Math.round(s), em: Math.round(Math.max(e, s + 15)), back: isBack(ctx, m), col: 0, n: 1, hasBack: false };
+    });
+  /** @type {typeof out} */
+  let cluster = [];
+  /** @type {number[]} */
+  let ends = [];
+  let cend = -1;
+  const flush = () => {
+    const n = Math.max(...cluster.map((e) => e.col)) + 1;
+    for (const e of cluster) e.n = n;
+    cluster = [];
+    ends = [];
+  };
+  for (const e of out.filter((e) => !e.back).sort((a, b) => a.sm - b.sm || b.em - a.em)) {
+    if (cluster.length && e.sm >= cend) flush();
+    let c = 0;
+    while (ends[c] > e.sm) c++;
+    e.col = c;
+    ends[c] = e.em;
+    cluster.push(e);
+    cend = Math.max(cluster.length === 1 ? 0 : cend, e.em);
+  }
+  if (cluster.length) flush();
+  const hasBack = out.some((e) => e.back);
+  for (const e of out) e.hasBack = hasBack && !e.back;
+  return out;
 }
 
-/** Today's entries, on the Today view. @param {{ meetings: MeetingItem[], ctx: Ctx }} p */
-export const Schedule = ({ meetings, ctx }) =>
-  meetings.length
-    ? html`<div class="sec">Schedule <span class="n">${meetings.length}</span></div>
-        ${meetings.map((m) => html`<${MeetingRow} key=${m.ref} m=${m} ctx=${ctx} day=${ctx.today} />`)}`
-    : null;
+/** @typedef {ReturnType<typeof layout>[number]} Placed */
 
-/** The agenda: every day with entries, from today. @param {{ data: CalendarView|null, ctx: Ctx }} p */
-export function Calendar({ data, ctx }) {
-  if (!data) return html`<${Empty} title="Nothing loaded yet">Your calendars show up here once the hub has answered.<//>`;
-  if (!data.available) {
-    return html`<${Empty} title="Calendars are not shared with this device">
-      Give its token the calendar scopes on the hub: <code>atrium-hub token grant <name> --scope meetings:read --scope meetings:write</code><//>`;
+/** One timed entry in a column. @param {{ e: Placed, h0: number, hh: number, gutter: number, ctx: Ctx }} p */
+function Block({ e, h0, hh, gutter, ctx }) {
+  const { m } = e;
+  const top = ((e.sm - h0 * 60) / 60) * hh;
+  const h = Math.max(20, ((e.em - e.sm) / 60) * hh - 2);
+  const sel = ctx.sel?.kind === "meeting" && ctx.sel.ref === m.ref;
+  const pos = e.back
+    ? `left:${gutter}px;right:0`
+    : `left:calc(${gutter}px + (100% - ${gutter}px) * ${e.col / e.n} + ${e.hasBack ? 12 : 0}px);width:calc((100% - ${gutter}px) * ${1 / e.n} - ${e.hasBack ? 15 : 3}px)`;
+  return html`<button class=${`ev${h < 36 ? " short" : ""}${isPast(m) ? " past" : ""}${e.back ? " back" : ""}${sel ? " sel" : ""}`}
+      style=${`--c:${pcolor(ctx.m, m.project)};top:${top}px;height:${h}px;${pos};z-index:${e.back ? 1 : 2}`}
+      title=${m.title} onClick=${() => ctx.select({ kind: "meeting", ref: m.ref })}>
+    <b>${m.title}</b><span>${clock(m.start)} – ${clock(m.end)}${m.location && h >= 50 ? ` · ${m.location.split(",")[0]}` : ""}</span>
+  </button>`;
+}
+
+/** Today's timed entries as a timeline, with the time now. @param {{ ctx: Ctx, list: MeetingItem[], day: string }} p */
+export function Timeline({ ctx, list, day }) {
+  const evs = layout(ctx, list, day);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 60000);
+    return () => clearInterval(t);
+  }, []);
+  if (!evs.length) return html`<${None}>Nothing on the calendar.<//>`;
+  const hh = 40;
+  const h0 = Math.min(9, Math.floor(Math.min(...evs.map((e) => e.sm)) / 60));
+  const h1 = Math.max(18, Math.ceil(Math.max(...evs.map((e) => e.em)) / 60));
+  const now = minutes(new Date().toISOString());
+  const hrs = [];
+  for (let h = h0; h <= h1; h++) hrs.push(html`<div class="hr" key=${h} style=${`top:${(h - h0) * hh}px`}><span>${String(h).padStart(2, "0")}:00</span></div>`);
+  return html`<div class="tl" style=${`height:${(h1 - h0) * hh + 8}px`}>
+    ${hrs}
+    ${evs.map((e) => html`<${Block} key=${e.m.ref} e=${e} h0=${h0} hh=${hh} gutter=${44} ctx=${ctx} />`)}
+    ${day === ctx.m.today && now >= h0 * 60 && now <= h1 * 60 && html`<div class="now" style=${`top:${((now - h0 * 60) / 60) * hh}px`}><span>${hhmm(now)}</span></div>`}
+  </div>`;
+}
+
+/** An entry as one line of a day's list. @param {{ ctx: Ctx, m: MeetingItem, day: string, wide?: boolean }} p */
+export function AgendaRow({ ctx, m, day, wide }) {
+  const past = isPast(m) && !m.all_day;
+  return html`<button class=${`arow${past ? " past" : ""}`} style=${wide ? "grid-template-columns:118px minmax(0,1fr)" : undefined} data-row=${`meeting:${m.ref}`}
+      onClick=${() => ctx.select({ kind: "meeting", ref: m.ref })}>
+    <span class="w">${wide ? `${shortDate(m.all_day ? m.start_date : day)}${m.all_day ? "" : ` ${clock(m.start)}`}` : whenLabel(m, day)}</span>
+    <span class="t"><span class="sq" style=${`--c:${pcolor(ctx.m, m.project)}`}></span><span>${m.title}</span><${PendingTag} mark=${ctx.mark(m.ref)} />${!m.writable && !m.ref.startsWith("new:") && html`<span class="rolock" title="Read-only">${ICON.lock}</span>`}</span>
+  </button>`;
+}
+
+/** A day's entries as lines. @param {{ ctx: Ctx, list: MeetingItem[], day: string }} p */
+export const DayList = ({ ctx, list, day }) => meetingsOn(list, day).map((m) => html`<${AgendaRow} key=${m.ref} ctx=${ctx} m=${m} day=${day} />`);
+
+/** A task with a date in a grid: its box and title, draggable to another day. @param {{ t: TaskItem, ctx: Ctx, style?: string }} p */
+function TaskChip({ t, ctx, style }) {
+  return html`<div class=${`tchip${isOpen(t.status) ? "" : " done"}`} style=${`--c:${pcolor(ctx.m, t.project)};${style ?? ""}`} tabindex="0"
+      draggable=${t.writable} data-row=${`task:${t.ref}`} title=${t.title}
+      onDragStart=${(/** @type {DragEvent} */ e) => e.dataTransfer?.setData("text/x-atrium-task", t.ref)}
+      onClick=${() => ctx.select({ kind: "task", ref: t.ref })}>
+    <${StatusBox} s=${t.status ?? "todo"} onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.tick(t); }} disabled=${!t.writable} label="Mark done" />
+    <span>${t.title}</span>
+  </div>`;
+}
+
+/** Drop a dragged task here to move its date. @param {Ctx} ctx @param {string} day */
+function dropDay(ctx, day) {
+  return {
+    "data-drop": day,
+    onDragOver: (/** @type {DragEvent} */ e) => {
+      if (!e.dataTransfer?.types.includes("text/x-atrium-task")) return;
+      e.preventDefault();
+      /** @type {HTMLElement} */ (e.currentTarget).classList.add("over");
+    },
+    onDragLeave: (/** @type {DragEvent} */ e) => /** @type {HTMLElement} */ (e.currentTarget).classList.remove("over"),
+    onDrop: (/** @type {DragEvent} */ e) => {
+      /** @type {HTMLElement} */ (e.currentTarget).classList.remove("over");
+      const ref = e.dataTransfer?.getData("text/x-atrium-task");
+      const t = ref && ctx.m.task(ref);
+      if (!t || t.due === day) return;
+      e.preventDefault();
+      ctx.change(t, { due: day }, `Due ${shortDate(day)}: ${short(t.title, 28)}`);
+    },
+  };
+}
+
+/**
+ * The Calendar screen.
+ * @param {{ ctx: Ctx, meetings: MeetingItem[], loaded: boolean, available: boolean, cal: CalState, setCal: (c: Partial<CalState>) => void, truncated: boolean }} p
+ */
+export function Calendar({ ctx, meetings, loaded, available, cal, setCal, truncated }) {
+  const { m } = ctx;
+  const narrow = ctx.tier === "narrow";
+  const today = m.today;
+  const list = visible(ctx, meetings);
+  const mode = narrow ? (cal.mode === "month" ? "month" : "agenda") : cal.mode;
+  const unit = mode === "month" ? "month" : "week";
+  const wk = weekOf(ctx, cal.week);
+  const days = [0, 1, 2, 3, 4, 5, 6].map((n) => addDays(wk, n));
+  const last = days[6];
+  // Your tasks with a date sit in the grids, by the setting.
+  const due = ctx.ui.calTasks === false ? [] : m.shown.filter((t) => t.due && m.isMine(t));
+  /** @param {number} n */
+  const move = (n) => {
+    if (!n) return setCal({ week: weekOf(ctx, today), day: today });
+    if (mode !== "month") return setCal({ week: addDays(cal.week, 7 * n) });
+    const mid = addDays(wk, 3);
+    const first = new Date(Date.UTC(+mid.slice(0, 4), mon(mid) + n, 1)).toISOString().slice(0, 10);
+    const here = first.slice(0, 7) === today.slice(0, 7);
+    setCal({ week: weekOf(ctx, here ? today : addDays(first, 6)), day: here ? today : first });
+  };
+  /** @param {string} d */
+  const openWeek = (d) => setCal({ week: weekOf(ctx, d), mode: "week", day: d });
+  const modes = /** @type {[CalState["mode"], string][]} */ (narrow ? [["agenda", "Agenda"], ["month", "Month"]] : [["week", "Week"], ["month", "Month"], ["agenda", "Agenda"]]);
+  const tools = html`
+    <div class="calnav">
+      <button class="ib" onClick=${() => move(-1)} title=${`Previous ${unit}`} aria-label=${`Previous ${unit}`}>${ICON.left}</button>
+      <button class="btn quiet" onClick=${() => move(0)}>Today</button>
+      <button class="ib" onClick=${() => move(1)} title=${`Next ${unit}`} aria-label=${`Next ${unit}`}>${ICON.right}</button>
+    </div>
+    <div class="seg">${modes.map(([v, l]) => html`<button key=${v} class=${mode === v ? "on" : ""} aria-pressed=${mode === v} onClick=${() => setCal({ mode: v })}>${l}</button>`)}</div>
+    ${!narrow && html`<button class="btn" onClick=${() => ctx.newMeeting(cal.day)}>${ICON.plus}New entry</button>`}`;
+  if (!available) {
+    return html`<${Head} title="Calendar" tools=${tools} /><div class="vbody"><${Empty} title="Calendars are not shared with this device">
+      Give its token the calendar scopes on the hub: <code>atrium-hub token grant <name> --scope meetings:read --scope meetings:write:<account></code><//></div>`;
   }
-  /** @type {Map<string, MeetingItem[]>} */
-  const byDay = new Map();
-  for (const m of data.meetings) {
-    for (const d of daysOf(m)) {
-      if (d < data.from || d > data.to) continue;
-      const list = byDay.get(d) ?? [];
-      list.push(m);
-      byDay.set(d, list);
+  const from = wk <= today && today <= last ? today : wk;
+  let title = "Calendar";
+  /** @type {unknown} */
+  let lede = `Three weeks from ${shortDate(from)}, with your deadlines.`;
+  /** @type {unknown} */
+  let body;
+  if (mode === "week") {
+    const hh = 38;
+    const h0 = 7;
+    const h1 = 22;
+    const allday = list.filter((x) => x.all_day && x.start_date <= last && x.end_date >= wk);
+    const nEv = list.filter((x) => daysOf(x).some((d) => d >= wk && d <= last)).length;
+    const nDue = due.filter((t) => /** @type {string} */ (t.due) >= wk && /** @type {string} */ (t.due) <= last && isOpen(t.status)).length;
+    const now = minutes(new Date().toISOString());
+    title = mon(wk) === mon(last) ? `${dom(wk)} – ${dom(last)} ${MOL[mon(last)]}` : `${dom(wk)} ${MO[mon(wk)]} – ${dom(last)} ${MO[mon(last)]}`;
+    lede = `Week ${weekNo(addDays(wk, 3))} · ${nEv} ${pl(nEv, "entry", "entries")}${nDue ? `, ${nDue} ${pl(nDue, "task")} due` : ""}.`;
+    const hrs = [];
+    for (let h = h0 + 1; h < h1; h++) hrs.push(html`<span key=${h} style=${`top:${(h - h0) * hh}px`}>${String(h).padStart(2, "0")}:00</span>`);
+    body = html`<div class="wk">
+        <div class="wkh"><span></span>${days.map((d) => html`<div key=${d} class=${`d${d === today ? " today" : ""}`} ...${dropDay(ctx, d)}><span class="caps">${WD[dow(d)]}</span><b>${dom(d)}</b></div>`)}</div>
+        <div class="wka"><span class="lab">all day</span>
+          ${allday.map((x) => {
+            const a = Math.max(0, dnum(x.start_date) - dnum(wk));
+            const b = Math.min(6, dnum(x.end_date) - dnum(wk));
+            return html`<button key=${x.ref} class="adchip" style=${`--c:${pcolor(m, x.project)};grid-column:${a + 2} / span ${b - a + 1}`} onClick=${() => ctx.select({ kind: "meeting", ref: x.ref })}>${x.title}</button>`;
+          })}
+          ${days.map((d, i) => due.filter((t) => t.due === d).map((t) => html`<${TaskChip} key=${t.ref} t=${t} ctx=${ctx} style=${`grid-column:${i + 2}`} />`))}
+        </div>
+        <div class="wkb" style=${`--hh:${hh}px;height:${(h1 - h0) * hh}px`}>
+          <div class="hrs">${hrs}</div>
+          ${days.map((d) => html`<div key=${d} class=${`wkc${d === today ? " today" : ""}`} ...${dropDay(ctx, d)}>
+            ${layout(ctx, meetingsOn(list, d), d).map((e) => html`<${Block} key=${e.m.ref} e=${e} h0=${h0} hh=${hh} gutter=${0} ctx=${ctx} />`)}
+            ${d === today && now >= h0 * 60 && now <= h1 * 60 && html`<div class="nowl" style=${`top:${((now - h0 * 60) / 60) * hh}px`}></div>`}
+          </div>`)}
+        </div>
+      </div>
+      <p class="none" style="margin-top:10px">${ctx.ui.calTasks === false ? "" : "Your tasks with a due date sit in the all-day row. Drag one to another day to move its date."}</p>`;
+  } else if (mode === "month") {
+    const mid = addDays(wk, 3);
+    const y = +mid.slice(0, 4);
+    const mo = mon(mid);
+    const first = `${mid.slice(0, 7)}-01`;
+    const end = new Date(Date.UTC(y, mo + 1, 0)).toISOString().slice(0, 10);
+    const g0 = weekOf(ctx, first);
+    const weeks = Math.ceil((dnum(end) - dnum(g0) + 1) / 7);
+    const nEv = list.filter((x) => x.start_date <= end && x.end_date >= first).length;
+    const nDue = due.filter((t) => /** @type {string} */ (t.due) >= first && /** @type {string} */ (t.due) <= end && isOpen(t.status)).length;
+    const picked = cal.day >= first && cal.day <= end ? cal.day : first;
+    /** @param {string} d */
+    const cell = (d) => {
+      const cls = `moc${d === today ? " today" : ""}${d < first || d > end ? " out" : ""}`;
+      const ms = meetingsOn(list, d);
+      const ts = due.filter((t) => t.due === d);
+      if (narrow) {
+        const dots = [
+          ...ms.filter((x) => !isBack(ctx, x)).map((x) => html`<i style=${`--c:${pcolor(m, x.project)}`}></i>`),
+          ...ts.filter((t) => isOpen(t.status)).map((t) => html`<i class="t" style=${`--c:${pcolor(m, t.project)}`}></i>`),
+        ].slice(0, 4);
+        return html`<div key=${d} class=${`${cls}${d === picked ? " picked" : ""}`} role="button" tabindex="0"
+            aria-label=${`${longDate(d)}: ${ms.length} ${pl(ms.length, "entry", "entries")}, ${ts.length} ${pl(ts.length, "task")}`}
+            onClick=${() => setCal({ day: d })} onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && setCal({ day: d })}>
+          <span class="mod">${dom(d)}</span><span class="dots">${dots}</span></div>`;
+      }
+      const items = [
+        ...ms.map((x) => html`<button key=${x.ref} class=${`moe${x.all_day ? " ad" : ""}${isBack(ctx, x) ? " back" : ""}${isPast(x) ? " past" : ""}${ctx.sel?.kind === "meeting" && ctx.sel.ref === x.ref ? " sel" : ""}`}
+            style=${`--c:${pcolor(m, x.project)}`} title=${`${x.title}${x.all_day ? "" : `, ${clock(x.start)} – ${clock(x.end)}`}`}
+            onClick=${() => ctx.select({ kind: "meeting", ref: x.ref })}>${x.all_day ? null : html`<time>${clock(x.start)}</time>`}<span>${x.title}</span></button>`),
+        ...ts.map((t) => html`<${TaskChip} key=${t.ref} t=${t} ctx=${ctx} />`),
+      ];
+      const room = 4;
+      const more = items.length - room;
+      return html`<div key=${d} class=${cls} ...${dropDay(ctx, d)}>
+        <button class="mod" onClick=${() => openWeek(d)} title=${`Open the week of ${shortDate(d)}`}>${dom(d) === 1 || d === g0 ? `${dom(d)} ${MO[mon(d)]}` : dom(d)}</button>
+        ${items.slice(0, more > 0 ? room - 1 : room)}
+        ${more > 0 && html`<button class="momore" onClick=${() => openWeek(d)}>${more + 1} more</button>`}
+      </div>`;
+    };
+    const rows = [];
+    for (let w = 0; w < weeks; w++) {
+      const r0 = addDays(g0, w * 7);
+      rows.push(html`<div class="mow" key=${r0}>
+        ${!narrow && html`<button class="mown" onClick=${() => openWeek(r0)} title=${`Open week ${weekNo(addDays(r0, 3))}`}>${weekNo(addDays(r0, 3))}</button>`}
+        ${[0, 1, 2, 3, 4, 5, 6].map((n) => cell(addDays(r0, n)))}
+      </div>`);
     }
+    const pts = due.filter((t) => t.due === picked);
+    const pms = meetingsOn(list, picked);
+    title = `${MOL[mo]} ${y}`;
+    lede = `${nEv} ${pl(nEv, "entry", "entries")}${nDue ? `, ${nDue} ${pl(nDue, "task")} due` : ""}.`;
+    const d0 = dow(g0);
+    body = html`<div class=${`mo${narrow ? " small" : ""}`}>
+        <div class="moh">${!narrow && html`<span></span>`}${[0, 1, 2, 3, 4, 5, 6].map((n) => html`<span key=${n} class="caps">${WD[(d0 + n) % 7]}</span>`)}</div>
+        ${rows}
+      </div>
+      ${narrow
+        ? html`<div class="agd" style="margin-top:16px">
+            <div class="gh caps">${picked === today ? "Today · " : ""}${longDate(picked)}<span class="rule"></span></div>
+            ${pms.map((x) => html`<${AgendaRow} key=${x.ref} ctx=${ctx} m=${x} day=${picked} />`)}
+            ${pts.length > 0 && html`<div class="sheet" style="margin-top:6px">${pts.map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} hideMe />`)}</div>`}
+            ${!pms.length && !pts.length && html`<${None}>Nothing on this day.<//>`}
+          </div>`
+        : html`<p class="none" style="margin-top:10px">Drag a task to another day to move its date. A day's number, or a week's number on the left, opens that week.</p>`}`;
+  } else {
+    const out = [];
+    for (let d = from; d <= addDays(from, 20); d = addDays(d, 1)) {
+      const ms = meetingsOn(list, d);
+      const ts = due.filter((t) => t.due === d && isOpen(t.status));
+      if (!ms.length && !ts.length) continue;
+      const n = daysFrom(d, today);
+      out.push(html`<div class="agd" key=${d}>
+        <div class="gh caps">${n === 0 ? "Today · " : n === 1 ? "Tomorrow · " : ""}${longDate(d)}<span class="rule"></span></div>
+        ${ms.map((x) => html`<${AgendaRow} key=${x.ref} ctx=${ctx} m=${x} day=${d} />`)}
+        ${ts.length > 0 && html`<div class=${`sheet${ctx.ui.rows === "compact" && !narrow ? " compact" : ""}`} style="margin-top:6px">${ts.map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} hideMe />`)}</div>`}
+      </div>`);
+    }
+    body = out.length ? out : html`<${None}>Nothing in these three weeks.<//>`;
   }
-  const days = [...byDay.keys()].sort();
-  return html`
-    ${days.map(
-      (d) => html`<div class=${`sec dayhead${d === ctx.today ? " today" : ""}`} key=${d}>${dayLabel(d, ctx.today)} <span class="n">${byDay.get(d)?.length}</span></div>
-        ${(byDay.get(d) ?? []).map((m) => html`<${MeetingRow} key=${`${d}:${m.ref}`} m=${m} ctx=${ctx} day=${d} />`)}`,
-    )}
-    ${!days.length && html`<${Empty} title="Nothing scheduled">No calendar entries in the next two weeks.<//>`}
-    ${data.truncated && html`<div class="note">Only the first 500 entries are shown.</div>`}`;
+  return html`<${Head} title=${title} lede=${lede} tools=${tools} />
+    <div class="vbody" data-sc=${`cal:${mode}`}>
+      ${!loaded && html`<p class="none">Reading the calendars…</p>`}
+      ${body}
+      ${truncated && html`<p class="note">The hub listed only the first 500 entries of this month.</p>`}
+    </div>`;
 }
 
 /** The parts of a local datetime value. @param {string} local */
 const split = (local) => ({ date: local.slice(0, 10), time: local.slice(11, 16) });
 
-/** Date and time fields for an entry's time; calls `onChange` with a change. @param {{ m: MeetingItem, ro: boolean, onChange: (c: UpdateMeetingRequest) => void }} p */
+/** Date and time fields for an entry; `onChange` gets a change. @param {{ m: MeetingItem, ro: boolean, onChange: (c: UpdateMeetingRequest, msg: string) => void }} p */
 function WhenFields({ m, ro, onChange }) {
   const start = split(localInput(m.start));
   const end = split(localInput(m.end));
   const zone = deviceZone();
   /** @param {string} date @param {string} time */
   const at = (date, time) => withOffset(`${date}T${time}`);
+  if (ro) {
+    return m.all_day
+      ? html`${shortDate(m.start_date)}${m.end_date !== m.start_date ? ` – ${shortDate(m.end_date)}` : ""} · all day`
+      : html`${shortDate(start.date)} · ${start.time} – ${end.time} <span class="faint">${dur(Math.round((Date.parse(m.end) - Date.parse(m.start)) / 60000))}</span>`;
+  }
   if (m.all_day) {
     return html`
-      <input type="date" id="meeting-date" value=${m.start_date} disabled=${ro}
-        onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ date: e.currentTarget.value })} />
-      <span class="hint">to</span>
-      <input type="date" id="meeting-end-date" value=${m.end_date} min=${m.start_date} disabled=${ro}
-        onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ end_date: e.currentTarget.value })} />
-      <button class="mini" disabled=${ro} onClick=${() => onChange({ start: at(m.start_date, "09:00"), end: at(m.start_date, "10:00"), timezone: zone })}>Set a time</button>`;
+      <input type="date" class="field" id="meeting-date" value=${m.start_date}
+        onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ date: e.currentTarget.value }, `Moved to ${shortDate(e.currentTarget.value)}`)} />
+      <span class="faint">to</span>
+      <input type="date" class="field" id="meeting-end-date" value=${m.end_date} min=${m.start_date}
+        onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ end_date: e.currentTarget.value }, `Now ends ${shortDate(e.currentTarget.value)}`)} />
+      <button class="mini" onClick=${() => onChange({ start: at(m.start_date, "09:00"), end: at(m.start_date, "10:00"), timezone: zone }, "Now 09:00 – 10:00")}>Set a time</button>`;
   }
+  const length = Math.round((Date.parse(m.end) - Date.parse(m.start)) / 60000);
   return html`
-    <input type="date" id="meeting-date" value=${start.date} disabled=${ro}
-      onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ start: at(e.currentTarget.value, start.time), timezone: zone })} />
-    <input type="time" id="meeting-start" value=${start.time} disabled=${ro}
-      onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ start: at(start.date, e.currentTarget.value), timezone: zone })} />
-    <span class="hint">–</span>
-    <input type="time" id="meeting-end" value=${end.time} disabled=${ro}
+    <input type="date" class="field" id="meeting-date" value=${start.date}
+      onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ start: at(e.currentTarget.value, start.time), timezone: zone }, `Moved to ${shortDate(e.currentTarget.value)}`)} />
+    <input type="time" class="field" id="meeting-start" value=${start.time}
+      onChange=${(/** @type {any} */ e) => e.currentTarget.value && onChange({ start: at(start.date, e.currentTarget.value), timezone: zone }, `Now starts at ${e.currentTarget.value}`)} />
+    <span class="faint">–</span>
+    <input type="time" class="field" id="meeting-end" value=${end.time}
       onChange=${(/** @type {any} */ e) => {
         const v = e.currentTarget.value;
         if (!v) return;
         // An end before the start means the next day.
         const day = v <= start.time ? addDays(start.date, 1) : start.date;
-        onChange({ end: at(day, v), timezone: zone });
+        onChange({ end: at(day, v), timezone: zone }, `Now ends at ${v}`);
       }} />
-    <button class="mini" disabled=${ro} onClick=${() => onChange({ date: start.date })}>All day</button>`;
+    <span class="faint">${dur(length)}</span>
+    <button class="mini" onClick=${() => onChange({ date: start.date }, "Now all day")}>All day</button>`;
 }
 
-/** One entry, editable when it is writable. @param {{ m: MeetingItem, ctx: Ctx, calendars: CalendarInfo[], onOpen: (url: string) => void }} p */
-export function MeetingPane({ m, ctx, calendars, onOpen }) {
-  const [title, setTitle] = useState(m.title);
-  const [location, setLocation] = useState(m.location ?? "");
+/**
+ * One entry, editable when it is writable; its tasks due that day below.
+ * @param {{ m: MeetingItem, ctx: Ctx, calendars: CalendarInfo[], onClose: () => void }} p
+ */
+export function MeetingPane({ m, ctx, calendars, onClose }) {
   const [confirm, setConfirm] = useState(false);
-  useEffect(() => setTitle(m.title), [m.ref, m.title]);
+  const [location, setLocation] = useState(m.location ?? "");
   useEffect(() => setLocation(m.location ?? ""), [m.ref, m.location]);
+  useEffect(() => setConfirm(false), [m.ref]);
   const ro = !m.writable;
   const cal = calendars.find((c) => c.ref === m.calendar);
   const fields = cal?.fields ?? [];
-  const project = ctx.project(m.project);
+  const P = m.project ? ctx.m.project(m.project) : null;
   const google = m.ref.startsWith("google:");
-  /** @param {UpdateMeetingRequest} change */
-  const update = (change) => ctx.updateMeeting(m, change);
-  const saveTitle = () => {
-    const v = title.trim();
-    if (v && v !== m.title) update({ title: v });
-    else setTitle(m.title);
-  };
+  const narrow = ctx.tier === "narrow";
+  /** @param {UpdateMeetingRequest} change @param {string} msg */
+  const update = (change, msg) => ctx.updateMeeting(m, change, msg);
+  const day = m.all_day ? m.start_date : localInput(m.start).slice(0, 10);
+  const due = ctx.m.shown.filter((t) => isOpen(t.status) && t.due === day && (!P || t.project === P.id));
   const saveLocation = () => {
     const v = location.trim();
     if (v === (m.location ?? "")) return;
-    update(v ? { location: v } : { clear_location: true });
+    update(v ? { location: v } : { clear_location: true }, v ? "Place changed" : "Place removed");
   };
   const why = m.ref.startsWith("new:")
     ? "Being created…"
     : google
-      ? "Atrium can't change this event: it repeats, someone else organises it, or its calendar is read-only."
+      ? "Atrium can't change this entry: it repeats, someone else organises it, or its calendar is read-only."
       : "This calendar is read-only in Atrium. Change the entry in Notion.";
   return html`
-    <div class="dscroll">
-      <div class="dtop">
-        <span class="chip acct">${m.account}</span>
-        <span class="grow">${m.calendar_name ?? m.calendar}</span>
-        ${m.url && html`<button class="link" onClick=${() => m.url && onOpen(m.url)}>Open in ${google ? "Google" : "Notion"} ↗</button>`}
-      </div>
-      ${ro && html`<div class="ro">${ICON.lock}<span>${why}</span></div>`}
-      <textarea class="title" id="meeting-title" rows="2" disabled=${ro} value=${title}
-        onInput=${(/** @type {any} */ e) => setTitle(e.currentTarget.value)}
-        onBlur=${saveTitle}
-        onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            /** @type {HTMLElement} */ (e.currentTarget).blur();
-          }
-        }}></textarea>
+    <div class="dbar">
+      ${narrow && html`<button class="ib" onClick=${onClose} aria-label="Back">${ICON.back}</button>`}
+      <span class="sq" style=${`--c:${pcolor(ctx.m, m.project)}`}></span><span class="grow ell">${m.calendar_name ?? "Calendar"} · ${m.account}</span>
+      <${PendingTag} mark=${ctx.mark(m.ref)} />
+      ${m.url && html`<button class="ib" title=${`Open in ${google ? "Google Calendar" : "Notion"}`} aria-label=${`Open in ${google ? "Google Calendar" : "Notion"}`} onClick=${() => m.url && ctx.open(m.url)}>${ICON.ext}</button>`}
+      ${!narrow && html`<button class="ib" onClick=${onClose} title="Close (Esc)" aria-label="Close">${ICON.x}</button>`}
+    </div>
+    <div class="dscroll" data-sc=${`pane:${m.ref}`}>
+      ${ro && html`<div class="callout ro">${ICON.lock}<span>${why}</span></div>`}
+      <${Editable} value=${m.title} ro=${ro} id="meeting-title" onSave=${(/** @type {string} */ v) => update({ title: v }, "Entry renamed")} />
       <dl class="props">
-        <dt>When</dt>
+        <dt class="caps">When</dt>
         <dd class="whenrow"><${WhenFields} m=${m} ro=${ro} onChange=${update} /></dd>
-        ${(m.kind || fields.includes("kind")) &&
-        html`<dt>Kind</dt>
+        ${(m.kind || (fields.includes("kind") && !ro)) &&
+        html`<dt class="caps">Kind</dt>
           <dd>${fields.includes("kind") && !ro
-            ? html`<select id="meeting-kind" onChange=${(/** @type {any} */ e) => update({ kind: /** @type {EventKind} */ (e.currentTarget.value) })}>
+            ? html`<select class="field" id="meeting-kind" onChange=${(/** @type {any} */ e) => update({ kind: e.currentTarget.value }, `Kind: ${KIND[/** @type {EventKind} */ (e.currentTarget.value)]}`)}>
                 ${!m.kind && html`<option value="" selected>None</option>`}
                 ${KINDS.map((k) => html`<option value=${k} selected=${m.kind === k}>${KIND[k]}</option>`)}
               </select>`
             : m.kind ? KIND[m.kind] : "None"}</dd>`}
-        ${(m.project || fields.includes("project")) &&
-        html`<dt>Project</dt>
+        ${(P || (fields.includes("project") && !ro)) &&
+        html`<dt class="caps">Project</dt>
           <dd>${fields.includes("project") && !ro
-            ? html`<select id="meeting-project" onChange=${(/** @type {any} */ e) => update(e.currentTarget.value ? { project: e.currentTarget.value } : { clear_project: true })}>
+            ? html`<select class="field" id="meeting-project" onChange=${(/** @type {any} */ e) => update(e.currentTarget.value ? { project: e.currentTarget.value } : { clear_project: true }, "Project changed")}>
                 <option value="" selected=${!m.project}>None</option>
-                ${ctx.projects().map((p) => html`<option value=${p.id} selected=${m.project === p.id}>${p.name}</option>`)}
+                ${ctx.m.live.map((p) => html`<option value=${p.id} selected=${m.project === p.id}>${p.name}</option>`)}
               </select>`
-            : project ? html`<${Dot} id=${project.id} /> ${project.name}` : m.project ?? "None"}</dd>`}
-        ${(m.location || fields.includes("location")) &&
-        html`<dt>Where</dt>
+            : P && html`<button class="lnk" onClick=${() => ctx.openProject(P.id)}>${P.name}</button>`}</dd>`}
+        ${(m.location || (fields.includes("location") && !ro)) &&
+        html`<dt class="caps">Where</dt>
           <dd>${fields.includes("location") && !ro
-            ? html`<input type="text" id="meeting-location" value=${location} placeholder="Room, address or link"
+            ? html`<input type="text" class="field" id="meeting-location" value=${location} placeholder="Room, address or link"
                 onInput=${(/** @type {any} */ e) => setLocation(e.currentTarget.value)} onBlur=${saveLocation}
                 onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && /** @type {HTMLElement} */ (e.currentTarget).blur()} />`
             : m.location}</dd>`}
         ${m.attendees?.length
-          ? html`<dt>With</dt><dd>${m.attendees.map((a) => html`<span class="person ro" key=${a}>${a.startsWith("email:") ? a.slice(6) : ctx.person(a)}</span>`)}</dd>`
+          ? html`<dt class="caps">With</dt><dd>${m.attendees.map((a) => html`<span class="person" key=${a}>${a.startsWith("email:") ? a.slice(6) : ctx.m.person(a)}${a === ctx.m.me ? " (me)" : ""}</span>`)}</dd>`
           : null}
       </dl>
-      <div><${PendingTag} mark=${ctx.mark(m.ref)} /></div>
+      ${due.length > 0 &&
+      html`<section><h4 class="caps" style="margin:0 0 8px">Due that day${P ? " in this project" : ""}</h4>
+        <div class="sheet">${due.map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} noProject=${!!P} />`)}</div></section>`}
       ${!ro &&
       html`<div class="actions">
         ${confirm
           ? html`<button class="btn danger" id="meeting-delete-confirm" onClick=${() => ctx.deleteMeeting(m)}>Delete ${google ? "from Google" : "(to Notion's trash)"}</button>
-              <button class="btn" onClick=${() => setConfirm(false)}>Keep it</button>`
-          : html`<button class="btn" id="meeting-delete" onClick=${() => setConfirm(true)}>Delete…</button>`}
+              <button class="btn quiet" onClick=${() => setConfirm(false)}>Keep it</button>`
+          : html`<button class="btn quiet" id="meeting-delete" onClick=${() => setConfirm(true)}>Delete…</button>`}
       </div>`}
     </div>
-    <div class="dfoot"><span>Edited ${ago(m.updated_at)}</span><code title="The entry's ref">${m.ref}</code></div>`;
+    <div class="dfoot"><span>${google ? "Google Calendar" : "Notion calendar"}</span><span class="grow">Edited ${ago(m.updated_at)}</span></div>`;
 }
 
-/** The New entry sheet. @param {{ calendars: CalendarInfo[], ctx: Ctx, day?: string, offline: boolean, onClose: () => void, onAdded: (offline: boolean) => void }} p */
-export function NewMeeting({ calendars, ctx, day, offline, onClose, onAdded }) {
+/**
+ * A title that edits in place, saved on blur or Enter.
+ * @param {{ value: string, ro: boolean, id: string, onSave: (v: string) => void }} p
+ */
+export function Editable({ value, ro, id, onSave }) {
+  const ref = useRef(/** @type {HTMLDivElement|null} */ (null));
+  // The text is set here, not rendered, so typing never fights a re-render.
+  useLayoutEffect(() => {
+    if (ref.current && document.activeElement !== ref.current) ref.current.textContent = value;
+  }, [value]);
+  return html`<div class="dtitle" id=${id} ref=${ref} contenteditable=${ro ? "false" : "true"} spellcheck=${false} role="textbox" aria-label="Title"
+    onBlur=${(/** @type {any} */ e) => {
+      const v = (e.currentTarget.textContent ?? "").trim();
+      if (v && v !== value) onSave(v);
+      else e.currentTarget.textContent = value;
+    }}
+    onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        /** @type {HTMLElement} */ (e.currentTarget).blur();
+      } else if (e.key === "Escape") {
+        /** @type {HTMLElement} */ (e.currentTarget).textContent = value;
+        /** @type {HTMLElement} */ (e.currentTarget).blur();
+      }
+    }}></div>`;
+}
+
+/**
+ * The New entry sheet.
+ * @param {{ calendars: CalendarInfo[], ctx: Ctx, day?: string, onClose: () => void, onAdded: (id: string, req: CreateMeetingRequest) => void }} p
+ */
+export function NewMeeting({ calendars, ctx, day, onClose, onAdded }) {
   const writable = calendars.filter((c) => c.writable);
+  const preferred = writable.find((c) => c.ref === ctx.ui.calNew) ?? writable[0];
   const [title, setTitle] = useState("");
-  const [calendar, setCalendar] = useState(writable[0]?.ref ?? "");
+  const [calendar, setCalendar] = useState(preferred?.ref ?? "");
   const [allDay, setAllDay] = useState(false);
-  const [date, setDate] = useState(day ?? ctx.today);
-  const [endDate, setEndDate] = useState(day ?? ctx.today);
+  const [date, setDate] = useState(day ?? ctx.m.today);
+  const [endDate, setEndDate] = useState(day ?? ctx.m.today);
   const [start, setStart] = useState("10:00");
   const [end, setEnd] = useState("11:00");
   const [kind, setKind] = useState(/** @type {EventKind|""} */ (""));
@@ -232,20 +515,19 @@ export function NewMeeting({ calendars, ctx, day, offline, onClose, onAdded }) {
   const fields = cal?.fields ?? [];
   /** @param {string} v */
   const moveStart = (v) => {
-    // Keep the length when the start moves.
     const [sh, sm] = start.split(":").map(Number);
     const [eh, em] = end.split(":").map(Number);
     const [nh, nm] = v.split(":").map(Number);
     const len = Math.max(15, eh * 60 + em - (sh * 60 + sm));
-    const t = Math.min(23 * 60 + 59, nh * 60 + nm + len);
     setStart(v);
-    setEnd(`${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`);
+    setEnd(hhmm(Math.min(23 * 60 + 59, nh * 60 + nm + len)));
   };
   /** @param {Event} e */
   const submit = async (e) => {
     e.preventDefault();
     /** @type {CreateMeetingRequest} */
     const req = { title: title.trim(), calendar };
+    if (!req.title) return;
     if (allDay) {
       req.date = date;
       if (endDate > date) req.end_date = endDate;
@@ -259,37 +541,35 @@ export function NewMeeting({ calendars, ctx, day, offline, onClose, onAdded }) {
     if (project && fields.includes("project")) req.project = project;
     if (location.trim() && fields.includes("location")) req.location = location.trim();
     try {
-      await api.createMeeting(req);
-      onAdded(offline);
+      const id = await api.createMeeting(req);
+      onAdded(id, req);
       onClose();
     } catch (err) {
       setError(message(err));
     }
   };
   if (!writable.length) {
-    return html`
-      <div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
-        <div class="sheet">
-          <h3>New entry</h3>
-          <span class="hint">None of your calendars can take new entries from this device: a calendar must be writable on the hub, and this device's token needs <code>meetings:write</code> for its account.</span>
-          <div class="actions"><button class="btn" onClick=${onClose}>Close</button></div>
-        </div>
-      </div>`;
+    return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
+      <div class="sheetbox">
+        <h3 class="sh">New entry</h3>
+        <span class="hint">None of your calendars can take new entries from this device: a calendar must be writable on the hub, and this device's token needs <code>meetings:write</code> for its account.</span>
+        <div class="actions"><button class="btn" onClick=${onClose}>Close</button></div>
+      </div>
+    </div>`;
   }
   return html`
     <div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
-      <form class="sheet newmeeting" onSubmit=${submit} onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Escape" && onClose()}>
-        <h3>${ICON.calendar}New entry</h3>
-        <input type="text" id="new-meeting-title" ref=${ref} required placeholder="What is it?" value=${title}
+      <form class="sheetbox" onSubmit=${submit} onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Escape" && (e.stopPropagation(), onClose())}>
+        <input class="ttl" id="new-meeting-title" ref=${ref} required placeholder="What is it?" value=${title} autocomplete="off"
           onInput=${(/** @type {any} */ e) => setTitle(e.currentTarget.value)} />
         <dl class="props">
-          <dt>Calendar</dt>
-          <dd><select id="new-meeting-calendar" onChange=${(/** @type {any} */ e) => setCalendar(e.currentTarget.value)}>
+          <dt class="caps">Calendar</dt>
+          <dd><select class="field" id="new-meeting-calendar" onChange=${(/** @type {any} */ e) => setCalendar(e.currentTarget.value)}>
             ${writable.map((c) => html`<option value=${c.ref} selected=${c.ref === calendar}>${c.name} · ${c.account}</option>`)}
           </select></dd>
-          <dt>When</dt>
+          <dt class="caps">When</dt>
           <dd class="whenrow">
-            <input type="date" id="new-meeting-date" value=${date}
+            <input type="date" class="field" id="new-meeting-date" value=${date}
               onChange=${(/** @type {any} */ e) => {
                 const v = e.currentTarget.value;
                 if (!v) return;
@@ -297,30 +577,30 @@ export function NewMeeting({ calendars, ctx, day, offline, onClose, onAdded }) {
                 if (endDate < v) setEndDate(v);
               }} />
             ${allDay
-              ? html`<span class="hint">to</span>
-                  <input type="date" id="new-meeting-end-date" value=${endDate} min=${date}
+              ? html`<span class="faint">to</span>
+                  <input type="date" class="field" id="new-meeting-end-date" value=${endDate} min=${date}
                     onChange=${(/** @type {any} */ e) => e.currentTarget.value && setEndDate(e.currentTarget.value)} />`
-              : html`<input type="time" id="new-meeting-start" value=${start} onChange=${(/** @type {any} */ e) => e.currentTarget.value && moveStart(e.currentTarget.value)} />
-                  <span class="hint">–</span>
-                  <input type="time" id="new-meeting-end" value=${end} onChange=${(/** @type {any} */ e) => e.currentTarget.value && setEnd(e.currentTarget.value)} />`}
-            <label class="check-label"><input type="checkbox" id="new-meeting-all-day" checked=${allDay}
+              : html`<input type="time" class="field" id="new-meeting-start" value=${start} onChange=${(/** @type {any} */ e) => e.currentTarget.value && moveStart(e.currentTarget.value)} />
+                  <span class="faint">–</span>
+                  <input type="time" class="field" id="new-meeting-end" value=${end} onChange=${(/** @type {any} */ e) => e.currentTarget.value && setEnd(e.currentTarget.value)} />`}
+            <label class="checkl"><input type="checkbox" id="new-meeting-all-day" checked=${allDay}
               onChange=${(/** @type {any} */ e) => setAllDay(e.currentTarget.checked)} /> All day</label>
           </dd>
           ${fields.includes("kind") &&
-          html`<dt>Kind</dt>
-            <dd><select id="new-meeting-kind" onChange=${(/** @type {any} */ e) => setKind(e.currentTarget.value)}>
+          html`<dt class="caps">Kind</dt>
+            <dd><select class="field" id="new-meeting-kind" onChange=${(/** @type {any} */ e) => setKind(e.currentTarget.value)}>
               <option value="" selected=${!kind}>Default</option>
               ${KINDS.map((k) => html`<option value=${k} selected=${kind === k}>${KIND[k]}</option>`)}
             </select></dd>`}
           ${fields.includes("project") &&
-          html`<dt>Project</dt>
-            <dd><select id="new-meeting-project" onChange=${(/** @type {any} */ e) => setProject(e.currentTarget.value)}>
+          html`<dt class="caps">Project</dt>
+            <dd><select class="field" id="new-meeting-project" onChange=${(/** @type {any} */ e) => setProject(e.currentTarget.value)}>
               <option value="" selected=${!project}>${cal?.project ? "The calendar's" : "None"}</option>
-              ${ctx.projects().map((p) => html`<option value=${p.id} selected=${project === p.id}>${p.name}</option>`)}
+              ${ctx.m.live.map((p) => html`<option value=${p.id} selected=${project === p.id}>${p.name}</option>`)}
             </select></dd>`}
           ${fields.includes("location") &&
-          html`<dt>Where</dt>
-            <dd><input type="text" id="new-meeting-location" value=${location} placeholder="Room, address or link"
+          html`<dt class="caps">Where</dt>
+            <dd><input type="text" class="field" id="new-meeting-location" value=${location} placeholder="Room, address or link"
               onInput=${(/** @type {any} */ e) => setLocation(e.currentTarget.value)} /></dd>`}
         </dl>
         <span class="hint">${cal?.connector === "notion"
@@ -328,9 +608,12 @@ export function NewMeeting({ calendars, ctx, day, offline, onClose, onAdded }) {
           : "Written to your Google calendar. Nobody is invited."}</span>
         ${error && html`<div class="err" role="alert">${error}</div>`}
         <div class="actions">
-          <button type="button" class="btn" onClick=${onClose}>Cancel</button>
-          <button class="btn primary" type="submit" disabled=${!title.trim() || !calendar}>Add</button>
+          <span class="hint khint" style="margin:0 auto 0 0">↵ add · esc close</span>
+          <button type="button" class="btn quiet" onClick=${onClose}>Cancel</button>
+          <button class="btn primary" type="submit" disabled=${!title.trim() || !calendar}>Add entry</button>
         </div>
       </form>
     </div>`;
 }
+
+export { PMark };

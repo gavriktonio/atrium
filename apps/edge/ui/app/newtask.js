@@ -1,0 +1,131 @@
+// @ts-check
+// New task: one typed line fills the fields as you type (`by fri`, `+3d`,
+// `!high`, `@ana`, `#project`); a field set by hand keeps its word in the
+// title. The task is created at once (tasks.create, through the hub's
+// outbox) and pinned under "Just added".
+
+import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { dueLabel, parseQuick, PRIORITY } from "./format.js";
+import { Avatars, ICON, PMark, PriBars } from "./parts.js";
+
+/**
+ * @typedef {import("../types/views").TaskStatus} TaskStatus
+ * @typedef {import("../types/views").Priority} Priority
+ * @typedef {import("../types/views").CreateTaskRequest} CreateTaskRequest
+ * @typedef {import("./parts.js").Ctx} Ctx
+ * @typedef {import("./menu.js").Draft} Draft
+ * @typedef {{ status?: TaskStatus, project?: string, who?: string, priority?: Priority, due?: string, mine?: boolean }} Preset
+ */
+
+/**
+ * The project a new task goes to when nothing says: the one in Settings,
+ * unless the project filter leaves it out; then the first one it shows.
+ * @param {Ctx} ctx @param {Preset} preset @param {string|null} page
+ */
+export function defaultProject(ctx, preset, page) {
+  const { m } = ctx;
+  const can = m.live.filter((p) => p.writable);
+  if (preset.project && can.some((p) => p.id === preset.project)) return preset.project;
+  if (page && can.some((p) => p.id === page)) return page;
+  const set = /** @type {string} */ (ctx.ui.newTo ?? "");
+  if (set && can.some((p) => p.id === set) && m.inFocus(set)) return set;
+  return (can.find((p) => m.inFocus(p.id)) ?? can[0])?.id ?? null;
+}
+
+/**
+ * @param {{ ctx: Ctx, preset: Preset, page: string|null, onClose: () => void, onCreate: (req: CreateTaskRequest, project: string) => Promise<void> }} p
+ */
+export function NewTask({ ctx, preset, page, onClose, onCreate }) {
+  const { m } = ctx;
+  const ref = useRef(/** @type {HTMLInputElement|null} */ (null));
+  const [raw, setRaw] = useState("");
+  const [edited, setEdited] = useState(/** @type {Set<string>} */ (new Set()));
+  const [hand, setHand] = useState(/** @type {Partial<Draft>} */ ({}));
+  const [error, setError] = useState(/** @type {string|null} */ (null));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => ref.current?.focus(), []);
+  const baseProject = defaultProject(ctx, preset, page);
+  const q = parseQuick(raw, m.today, {
+    projects: m.live.filter((p) => p.writable).map((p) => ({ id: p.id, name: p.name })),
+    people: [...new Set(m.live.flatMap((p) => p.people))].map((id) => ({ id, name: m.person(id) })),
+    skip: new Set([...edited].map((f) => ({ project: "pr", due: "d", priority: "p", assignees: "a" })[f] ?? f)),
+  });
+  const project = hand.project ?? q.pr ?? baseProject;
+  const P = m.project(project);
+  // Made from a list of your own tasks, a task in a project with people is yours.
+  const mineList = preset.mine !== false;
+  const baseWho = preset.who && preset.who !== "-" ? [preset.who] : mineList && m.me && P.people.includes(m.me) ? [m.me] : [];
+  /** @type {Draft} */
+  const d = {
+    project,
+    due: hand.due !== undefined ? hand.due : q.d ?? preset.due ?? null,
+    priority: hand.priority !== undefined ? hand.priority : q.p ?? preset.priority ?? null,
+    assignees: (hand.assignees ?? (q.a ? q.a : baseWho)).filter((a) => P.people.includes(a)),
+  };
+  const draft = {
+    value: d,
+    /** @param {Partial<Draft>} c */
+    set: (c) => {
+      setHand({ ...hand, ...c });
+      setEdited(new Set([...edited, ...Object.keys(c)]));
+    },
+  };
+  const title = q.t;
+  const read = raw.trim() && title !== raw.trim();
+  /** @param {string} kind */
+  const menu = (kind) => (/** @type {Event} */ e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), draft, noClear: false });
+  const create = async () => {
+    if (!title.trim() || !project || busy) return;
+    setBusy(true);
+    try {
+      /** @type {CreateTaskRequest} */
+      const req = { title: title.trim(), project, assignees: d.assignees };
+      if (d.due) req.due = d.due;
+      if (d.priority) req.priority = d.priority;
+      if (preset.status && preset.status !== "todo") req.status = preset.status;
+      await onCreate(req, project);
+      onClose();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  };
+  return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
+    <div class="sheetbox" role="dialog" aria-label="New task"
+      onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onClose();
+        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          create();
+        }
+      }}>
+      <input class="ttl" id="nt-title" ref=${ref} placeholder="What needs doing?" value=${raw} autocomplete="off" spellcheck=${false}
+        onInput=${(/** @type {any} */ e) => setRaw(e.currentTarget.value)}
+        onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            create();
+          }
+        }} />
+      <div class="actions">
+        <button class="pill" onClick=${menu("t-pr")}><${PMark} m=${m} id=${project} />${project ? P.name : "Choose a project"}${ICON.down}</button>
+        <button class=${`pill${d.due ? "" : " ghost"}`} onClick=${menu("t-due")}>${d.due ? dueLabel(d.due, m.today) : "No date"}${ICON.down}</button>
+        <button class=${`pill${d.priority ? "" : " ghost"}`} onClick=${menu("t-pri")}><${PriBars} p=${d.priority} />${PRIORITY[d.priority ?? "none"]}${ICON.down}</button>
+        ${P.people.length > 0 &&
+        html`<button class=${`pill${d.assignees.length ? "" : " ghost"}`} onClick=${menu("t-who")}>
+          ${d.assignees.length ? html`<${Avatars} ids=${d.assignees} m=${m} />${d.assignees.map(m.first).join(", ")}` : "Assign"}${ICON.down}</button>`}
+      </div>
+      <div class="hint">${read
+        ? html`Title: <b>${title}</b>. The rest filled the fields above.`
+        : html`Write it in one line: <code>by fri</code> <code>tomorrow</code> <code>+3d</code> <code>!high</code> <code>@${m.first(P.people.find((x) => x !== m.me) ?? m.me ?? "name").toLowerCase()}</code> <code>#${(P.name || "project").split(/\s+/)[0].toLowerCase()}</code> fill the fields as you type.`}</div>
+      ${error && html`<div class="err" role="alert">${error}</div>`}
+      <div class="actions">
+        <span class="hint khint" style="margin:0 auto 0 0">↵ create · esc close</span>
+        <button class="btn quiet" onClick=${onClose}>Cancel</button>
+        <button class="btn primary" disabled=${!title.trim() || !project || busy} onClick=${create}>Create task</button>
+      </div>
+    </div>
+  </div>`;
+}

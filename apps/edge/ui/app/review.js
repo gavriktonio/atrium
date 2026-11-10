@@ -1,0 +1,76 @@
+// @ts-check
+// Review (tasks.review for every project): open tasks that are blocked,
+// quiet while in progress, high priority but untouched, without anyone on
+// them, or stale; then what was finished in the last 14 days. "Still
+// relevant" clears a flag for this session (the hub cannot keep it yet).
+
+import { html } from "../vendor/preact-htm.js";
+import { isOpen, pl, word } from "./format.js";
+import { focusLabel, SORT } from "./model.js";
+import { Head, ICON, None, ScopeSeg, TaskRow } from "./parts.js";
+
+/**
+ * @typedef {import("../types/views").ReviewView} ReviewView
+ * @typedef {import("../types/views").TaskWarning} TaskWarning
+ * @typedef {import("./parts.js").Ctx} Ctx
+ * @typedef {import("./model.js").Scope} Scope
+ */
+
+/** @type {[TaskWarning, string, string][]} */
+export const BUCKETS = [
+  ["blocked", "Blocked", "Waiting on something. Is it still?"],
+  ["idle_in_progress", "In progress, but quiet", "Marked in progress and not edited in 14 days."],
+  ["idle_priority", "High priority, untouched", "Urgent or high, and not edited in 14 days."],
+  ["unassigned", "Nobody on it", "Open, with no assignee, in a database that has one."],
+  ["stale", "Stale", "Not edited in 30 days. Still worth keeping?"],
+];
+
+/** @param {{ ctx: Ctx, data: ReviewView|null, scope: Scope, setScope: (s: Scope) => void }} p */
+export function Review({ ctx, data, scope, setScope }) {
+  const { m } = ctx;
+  const flagged = m.shown.filter((t) => isOpen(t.status) && m.flags.has(t.ref) && !ctx.relevant.has(t.ref) && m.scopeOk(t, scope));
+  /** @param {TaskWarning} b */
+  const of = (b) => flagged.filter((t) => (m.flags.get(t.ref) ?? []).includes(b)).sort(SORT.pri);
+  const done = (data?.done ?? []).filter((t) => m.inFocus(t.project, t.account) && m.scopeOk(t, scope)).sort(SORT.upd);
+  const here = flagged.filter((t) => BUCKETS.some(([b]) => (m.flags.get(t.ref) ?? []).includes(b)));
+  const compact = ctx.ui.rows === "compact" && ctx.tier !== "narrow";
+  const lede = !data
+    ? "Reading every project's review…"
+    : `${word(here.length)} open ${pl(here.length, "task")} ${here.length === 1 ? "needs" : "need"} a look${m.focus.size ? ` in ${focusLabel(m.tree, m.focus)}` : ""}.`;
+  /** @param {string} id */
+  const jumpTo = (id) => document.getElementById(id)?.scrollIntoView({ block: "start", behavior: "smooth" });
+  return html`<${Head} title="Review" lede=${lede} tools=${html`<${ScopeSeg} value=${scope} onChange=${setScope} />`} />
+    <div class="vbody" data-sc="review">
+      <div class="strip even" style="--n:5">
+        ${BUCKETS.map(([b, label]) => html`<button key=${b} class="cell" onClick=${() => jumpTo(`rv-${b}`)} title="Go to this list">
+          <span class="caps">${label}</span><span class="num">${of(b).length}</span></button>`)}
+      </div>
+      <p class="none" style="margin:8px 0 0">A task with two flags is in two lists. Overdue tasks are on Today.</p>
+      <div class=${compact ? "compact" : ""}>
+        ${BUCKETS.map(([b, label, why]) => {
+          const ts = of(b);
+          if (!ts.length) return null;
+          const id = `rv:${b}`;
+          const max = ctx.expanded.has(id) ? 1e9 : 6;
+          return html`<div class="bucket" id=${`rv-${b}`} key=${b}>
+            <div class="h2">${label} <small>${ts.length}</small></div><p>${why}</p>
+            <div class="sheet">
+              ${ts.slice(0, max).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} review section=${b === "blocked" ? "blocked" : undefined} />`)}
+              ${ts.length > max && html`<button class="more" onClick=${() => ctx.expand(id)}>Show ${ts.length - max} more</button>`}
+            </div>
+          </div>`;
+        })}
+        ${done.length > 0 &&
+        html`<div class="bucket">
+          <div class="h2">Recently done <small>${done.length} in the last ${data?.done_days ?? 14} days</small></div>
+          <p>The last edit of each, most recent first.${data?.done_truncated ? " The hub lists at most 50 per project." : ""}</p>
+          <div class="sheet">
+            ${done.slice(0, ctx.expanded.has("rv:done") ? 1e9 : 8).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} />`)}
+            ${done.length > 8 && !ctx.expanded.has("rv:done") && html`<button class="more" onClick=${() => ctx.expand("rv:done")}>Show ${done.length - 8} more</button>`}
+          </div>
+        </div>`}
+        ${data && !here.length && html`<${None}>Nothing is flagged here.<//>`}
+        ${data && data.failed.length > 0 && html`<p class="note">${ICON.warn} The hub did not review ${data.failed.map((id) => m.project(id).name).join(", ")}.</p>`}
+      </div>
+    </div>`;
+}

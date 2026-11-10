@@ -1,116 +1,333 @@
 // @ts-check
-// Pieces every view uses: the task row, avatars, project dots, the pending
-// marks, and the context object the views get from main.js.
+// Pieces every screen uses: icons, a project's mark, avatars, priority
+// bars, the status box, the pending marks, the task row and the list
+// section headings, and the context object (Ctx) the screens get from
+// main.js.
 
 import { html } from "../vendor/preact-htm.js";
-import { dueClass, dueLabel, hue, initials, isOpen } from "./format.js";
+import { dueLabel, initials, isOpen, PRIORITY, STATUS } from "./format.js";
+import { dueCls } from "./model.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
- * @typedef {import("../types/views").ProjectInfo} ProjectInfo
  * @typedef {import("../types/views").Mark} Mark
  * @typedef {import("../types/views").UpdateTaskRequest} UpdateTaskRequest
  * @typedef {import("../types/views").MeetingItem} MeetingItem
  * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
- * @typedef {"today"|"calendar"|"inbox"|"projects"|"settings"} Tab
+ * @typedef {import("../types/views").Prefs} Prefs
+ * @typedef {import("./model.js").Model} Model
+ * @typedef {import("./model.js").Scope} Scope
+ * @typedef {"today"|"inbox"|"tasks"|"calendar"|"review"|"project"|"projects"|"settings"} Screen
  * @typedef {{ kind: "task", ref: string } | { kind: "suggestion", id: string } | { kind: "meeting", ref: string }} Selected
+ * @typedef {{ was: import("../types/views").TaskStatus, option?: string|null, task: TaskItem, day: string }} Kept
+ * @typedef {{ kind: string, at: HTMLElement|{ x: number, y: number }, ref?: string, [k: string]: unknown }} MenuReq
  * @typedef {{
- *   today: string,
- *   wide: boolean,
- *   me: string|null,
- *   person: (id: string) => string,
- *   project: (id: string|null|undefined) => ProjectInfo|undefined,
- *   projects: () => ProjectInfo[],
- *   peopleOf: (project: string|null|undefined) => string[],
- *   mark: (target: string) => Mark|undefined,
- *   selected: Selected|null,
+ *   m: Model,
+ *   tier: "wide"|"mid"|"narrow",
+ *   screen: Screen,
+ *   sel: Selected|null,
  *   select: (s: Selected|null) => void,
  *   openProject: (id: string) => void,
- *   go: (tab: Tab) => void,
- *   update: (task: TaskItem, change: UpdateTaskRequest) => void,
- *   updateMeeting: (m: MeetingItem, change: UpdateMeetingRequest) => void,
+ *   go: (screen: Screen) => void,
+ *   mark: (target: string) => Mark|undefined,
+ *   menu: (req: MenuReq) => void,
+ *   change: (t: TaskItem, change: UpdateTaskRequest, msg: string, inverse?: UpdateTaskRequest|null) => void,
+ *   tick: (t: TaskItem) => void,
+ *   start: (t: TaskItem) => void,
+ *   updateMeeting: (m: MeetingItem, change: UpdateMeetingRequest, msg: string) => void,
  *   deleteMeeting: (m: MeetingItem) => void,
+ *   newTask: (preset?: import("./newtask.js").Preset) => void,
+ *   newMeeting: (day?: string) => void,
  *   toast: (text: string, bad?: boolean) => void,
+ *   act: (msg: string, undo: (() => void)|null, opts?: { open?: string, write?: string }) => void,
+ *   open: (url: string) => void,
+ *   kept: Map<string, Kept>,
+ *   cur: (t: TaskItem) => import("../types/views").TaskStatus,
+ *   relevant: Set<string>,
+ *   ui: Record<string, any>,
+ *   setUi: (key: string, value: unknown) => void,
+ *   collapsed: Set<string>,
+ *   expanded: Set<string>,
+ *   toggle: (id: string) => void,
+ *   expand: (id: string) => void,
+ *   prefs: Prefs,
+ *   savePrefs: (p: Prefs, msg: string, undo?: boolean) => void,
+ *   fresh: string[],
+ *   offline: boolean,
+ *   lists: Record<string, ListState>,
+ *   setList: (key: string, patch: Partial<ListState>) => void,
+ *   setFocus: (kind: "all"|"account"|"group"|"project", id?: string, only?: boolean) => void,
+ *   closeMenu: () => void,
  * }} Ctx
+ * @typedef {{ who: Set<string>, s: Set<string>, p: Set<string>, due: Set<string>, q: string, d14: boolean,
+ *   group: string, sort: string, mode: "list"|"board", scope: Scope }} ListState
  */
 
-export const ICON = {
-  today: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><circle cx="12" cy="14.5" r="1.6" fill="currentColor"/></svg>`,
-  calendar: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4M7.5 13h3M13.5 13h3M7.5 16.5h3"/></svg>`,
-  inbox: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 13.5 6.5 5h11l2.5 8.5V19H4z"/><path d="M4 13.5h4.5l1.2 2.2h4.6l1.2-2.2H20"/></svg>`,
-  projects: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3.5 7.5V18a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9A1.5 1.5 0 0 0 19 7.5h-7L10 5H5a1.5 1.5 0 0 0-1.5 1.5z"/></svg>`,
-  settings: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><path d="M12 13.5V19"/></svg>`,
-  add: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
-  lock: html`<svg class="lock" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-label="Read-only"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`,
-  back: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>`,
+/** @param {string} d @param {string} [cls] */
+const svg = (d, cls = "") =>
+  html`<svg class=${cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" dangerouslySetInnerHTML=${{ __html: d }}></svg>`;
+
+const PATHS = {
+  today: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>',
+  inbox: '<path d="M4 13.5 6.5 5h11l2.5 8.5V19H4z"/><path d="M4 13.5h4.5l1.2 2.2h4.6l1.2-2.2H20"/>',
+  tasks: '<path d="M4 6.5l1.6 1.6L8.5 5M4 12.5l1.6 1.6 2.9-3.1M4 18.5l1.6 1.6 2.9-3.1M12 7h8M12 13h8M12 19h8"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/>',
+  review: '<path d="M5 21V4M5 4.5h11l-2 4 2 4H5"/>',
+  projects: '<path d="M3.5 7.5V18a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9A1.5 1.5 0 0 0 19 7.5h-7L10 5H5a1.5 1.5 0 0 0-1.5 1.5z"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  ext: '<path d="M14 5h5v5M19 5l-8 8M11 6H6.5A1.5 1.5 0 0 0 5 7.5v10A1.5 1.5 0 0 0 6.5 19h10a1.5 1.5 0 0 0 1.5-1.5V13"/>',
+  down: '<path d="M6 9l6 6 6-6" stroke-width="2.2"/>',
+  right: '<path d="M9 6l6 6-6 6" stroke-width="2.4"/>',
+  left: '<path d="M15 6l-6 6 6 6" stroke-width="2.2"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  board: '<rect x="4" y="4" width="6" height="16" rx="1.5"/><rect x="14" y="4" width="6" height="10" rx="1.5"/>',
+  dense: '<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5" stroke-width="2.4"/>',
+  warn: '<path d="M12 4l9 15.5H3z"/><path d="M12 10v4.5M12 17.2v.1"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  capture: '<path d="M5 4h4M5 20h4M7 4v16M13 8h6M13 12h6M13 16h4"/>',
+  meeting: '<circle cx="9" cy="9" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 6.5a3 3 0 0 1 0 5.5M17.5 14.5A5 5 0 0 1 20.5 19"/>',
+  agent: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 16l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
+  back: '<path d="M15 5l-7 7 7 7" stroke-width="2.2"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5z"/>',
+  person: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5a7 7 0 0 1 14 0"/>',
+  settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  dots: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
+  pen: '<path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19z"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/>',
+  mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>',
 };
 
-/** @param {{ id: string|null|undefined, size?: number }} p */
-export const Dot = ({ id, size }) =>
-  html`<span class="pdot" style=${`--c: var(--c${id ? hue(id) : 0})${size ? `; width: ${size}px; height: ${size}px` : ""}`}></span>`;
+/** @type {Record<keyof typeof PATHS, import("../vendor/preact-htm.js").VNode>} */
+export const ICON = /** @type {any} */ (Object.fromEntries(Object.entries(PATHS).map(([k, d]) => [k, svg(d)])));
 
-/** @param {{ ids: string[], ctx: Ctx }} p */
-export const Avatars = ({ ids, ctx }) =>
+/** The icons a project can take in Settings. */
+export const PROJECT_ICONS = {
+  home: '<path d="M4 11l8-7 8 7v8.5h-6V14h-4v5.5H4z"/>',
+  briefcase: '<rect x="3.5" y="7.5" width="17" height="12" rx="2"/><path d="M9 7.5V5.5h6v2M3.5 13h17"/>',
+  wallet: '<rect x="3.5" y="6.5" width="17" height="12" rx="2"/><path d="M15.5 12.5h5M3.5 10h13"/>',
+  spark: '<path d="M12 3.5l2 6.5 6.5 2-6.5 2-2 6.5-2-6.5-6.5-2 6.5-2z"/>',
+  arch: '<path d="M5 20V11a7 7 0 0 1 14 0v9M9.5 20v-8.5a2.5 2.5 0 0 1 5 0V20M3.5 20h17"/>',
+  bowl: '<path d="M4 12h16a8 8 0 0 1-16 0zM9 4.5c0 1.5 1.5 1.5 1.5 3M13.5 4.5c0 1.5 1.5 1.5 1.5 3"/>',
+  headset: '<rect x="3.5" y="8" width="17" height="9" rx="3"/><path d="M9.5 17l1.2-2h2.6l1.2 2M7.5 8V6.5h9V8"/>',
+  music: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
+  flask: '<path d="M9.5 3.5h5M10.5 3.5v6L5 19.5h14L13.5 9.5v-6"/>',
+  code: '<path d="M8.5 7l-5 5 5 5M15.5 7l5 5-5 5"/>',
+  book: '<path d="M5 4.5h11a2.5 2.5 0 0 1 2.5 2.5v12.5h-11A2.5 2.5 0 0 1 5 17zM5 17a2.5 2.5 0 0 1 2.5-2.5h11"/>',
+  heart: '<path d="M12 19.5s-7.5-4.6-7.5-10a4.2 4.2 0 0 1 7.5-2.6 4.2 4.2 0 0 1 7.5 2.6c0 5.4-7.5 10-7.5 10z"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3 3 3 14 0 17M12 3.5c-3 3-3 14 0 17"/>',
+  leaf: '<path d="M5 19c0-9 5-14 14-14 0 9-5 14-14 14zM5 19l8-8"/>',
+  star: '<path d="M12 4l2.4 5.2 5.6.6-4.2 3.8 1.2 5.6L12 16.4 7 19.2l1.2-5.6L4 9.8l5.6-.6z"/>',
+  folder: PATHS.projects,
+  pen: PATHS.pen,
+};
+
+/** A project's colour as a CSS value. @param {Model} m @param {string|null|undefined} id */
+export const pcolor = (m, id) => (id ? `var(--p${m.project(id).color})` : "var(--pcal)");
+
+/** A project's mark: its icon in its colour, or a colour square. @param {{ m: Model, id: string|null|undefined }} p */
+export function PMark({ m, id }) {
+  const P = m.project(id);
+  const icon = P.icon && /** @type {Record<string, string>} */ (PROJECT_ICONS)[P.icon];
+  return icon
+    ? html`<span class="pic" style=${`--c:var(--p${P.color})`}>${svg(icon)}</span>`
+    : html`<span class="sq" style=${`--c:${id ? `var(--p${P.color})` : "var(--pcal)"}`}></span>`;
+}
+
+/** @param {{ ids: string[], m: Model, lg?: boolean }} p */
+export const Avatars = ({ ids, m, lg }) =>
   ids.length
-    ? html`<span class="av">${ids.map(
-        (id) => html`<i class=${id === ctx.me ? "me" : ""} title=${ctx.person(id)}>${initials(ctx.person(id))}</i>`,
-      )}</span>`
+    ? html`<span class=${`av${lg ? " lg" : ""}`}>${ids.slice(0, 3).map(
+        (id) => html`<i key=${id} class=${id === m.me ? "me" : ""} title=${m.person(id)}>${initials(m.person(id))}</i>`,
+      )}${ids.length > 3 ? html`<i>+${ids.length - 3}</i>` : null}</span>`
     : null;
+
+/** @param {{ p: string|null|undefined }} props */
+export const PriBars = ({ p }) =>
+  html`<span class=${`pri ${p ?? ""}`} title=${PRIORITY[/** @type {keyof typeof PRIORITY} */ (p || "none")]}><b></b><b></b><b></b></span>`;
+
+/** The status box; a button when `onClick` is given. @param {{ s: string, sm?: boolean, onClick?: (e: Event) => void, disabled?: boolean, label?: string }} p */
+export const StatusBox = ({ s, sm, onClick, disabled, label }) =>
+  onClick
+    ? html`<button class=${`st ${s}${sm ? " sm" : ""}`} onClick=${onClick} disabled=${disabled} aria-label=${label} title=${label}></button>`
+    : html`<span class=${`st ${s}${sm ? " sm" : ""}`}></span>`;
 
 /** The "Saving" / "Waiting" mark of a pending write. @param {{ mark: Mark|undefined }} p */
 export function PendingTag({ mark }) {
   if (!mark) return null;
-  if (mark.state === "waiting") return html`<span class="state waiting" title="Sends when the hub is back">◷ Waiting</span>`;
-  return html`<span class="state" title=${mark.state === "saving" ? "The hub is writing it to Notion" : "Sending"}><span class="spin"></span>Saving</span>`;
+  if (mark.state === "waiting") return html`<span class="saving waiting" title="Kept on this device; sent when the hub is back">◷ Waiting</span>`;
+  return html`<span class="saving" title=${mark.state === "saving" ? "The hub is writing it to Notion" : "Sending"}><i></i>Saving</span>`;
 }
 
-/** @param {{ priority: string|null|undefined }} p */
-export const PriorityChip = ({ priority }) =>
-  priority === "urgent"
-    ? html`<span class="chip urgent">Urgent</span>`
-    : priority === "high"
-      ? html`<span class="chip high">High</span>`
-      : null;
+/** Stops a click from reaching the row. @param {(e: Event) => void} fn */
+export const own = (fn) => (/** @type {Event} */ e) => {
+  e.stopPropagation();
+  fn(e);
+};
 
-/** @param {{ task: TaskItem, ctx: Ctx, showProject?: boolean }} p */
-export function TaskRow({ task: t, ctx, showProject = true }) {
-  const project = ctx.project(t.project);
-  const done = !isOpen(t.status);
-  const sel = ctx.selected?.kind === "task" && ctx.selected.ref === t.ref;
-  /** @param {Event} e */
-  const tick = (e) => {
-    e.stopPropagation();
-    ctx.update(t, { status: done ? "todo" : "done" });
-  };
+/**
+ * One task. Click opens it; the box finishes it; the date, priority and
+ * people open their menus; right-click (or a long press) opens its menu.
+ * @param {{ t: TaskItem, ctx: Ctx, noProject?: boolean, section?: string, review?: boolean, hideMe?: boolean }} p
+ */
+export function TaskRow({ t, ctx, noProject, section, review, hideMe }) {
+  const { m } = ctx;
+  const open = isOpen(t.status);
+  const sel = ctx.sel?.kind === "task" && ctx.sel.ref === t.ref;
+  const placeholder = t.ref.startsWith("new:");
+  const ro = !t.writable;
+  const who = hideMe ? (t.assignees ?? []).filter((a) => a !== m.me) : t.assignees ?? [];
+  const P = m.project(t.project);
+  const cur = ctx.cur(t);
+  const option = optionShown(m, t);
+  const showProject = !noProject && m.focus.size !== 1;
+  /** @param {string} kind */
+  const menu = (kind) => own((e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), ref: t.ref }));
+  const pri =
+    t.priority === "urgent"
+      ? html`<button class="tagp urgent" onClick=${menu("t-pri")} disabled=${ro} title="Priority: urgent (P)">Urgent</button>`
+      : html`<button class=${`prib${t.priority === "high" ? "" : " quiet"}`} onClick=${menu("t-pri")} disabled=${ro}
+          title=${`Priority: ${PRIORITY[t.priority ?? "none"].toLowerCase()} (P)`}><${PriBars} p=${t.priority} /></button>`;
+  const hov =
+    open && !ro && !placeholder
+      ? html`<span class="rhov">
+          ${review && html`<button class="ib" onClick=${own(() => ctx.act(`Still relevant: ${t.title.slice(0, 30)}`, flagOk(ctx, t.ref)))} title="Still relevant: clear the flag for now">${ICON.check}</button>`}
+          ${t.status === "todo" && html`<button class="ib" onClick=${own(() => ctx.start(t))} title="Start (S)">${ICON.play}</button>`}
+          ${!t.due && html`<button class="ib" onClick=${menu("t-due")} title="Set a date (D)">${ICON.calendar}</button>`}
+          ${!who.length && !(t.assignees ?? []).length && P.people.length > 0 && html`<button class="ib" onClick=${menu("t-who")} title="Assign (A)">${ICON.person}</button>`}
+        </span>`
+      : null;
   return html`
-    <div class=${`row${sel ? " sel" : ""}${done ? " done" : ""}`} role="button" tabindex="0"
-      onClick=${() => ctx.select({ kind: "task", ref: t.ref })}
-      onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && ctx.select({ kind: "task", ref: t.ref })}>
-      <button class=${`check ${t.status ?? "todo"}`} onClick=${tick} disabled=${!t.writable}
-        aria-label=${done ? "Mark not done" : "Mark done"}></button>
-      <div class="row-main">
-        <div class="row-title">${t.title}</div>
-        <div class="row-meta">
-          ${showProject && (project ? html`<span><${Dot} id=${project.id} /> ${project.name}</span>` : t.project ? html`<span>${t.project}</span>` : null)}
-          ${t.due && html`<span class=${`due ${dueClass(t.due, ctx.today)}`}>${dueLabel(t.due, ctx.today)}</span>`}
-          ${t.status === "blocked" && html`<span class="due over">Blocked</span>`}
-          <${Avatars} ids=${t.assignees ?? []} ctx=${ctx} />
+    <div class=${`row${sel ? " sel" : ""}${open ? "" : " done"}`} style=${`--c:${pcolor(m, t.project)}`} tabindex="0"
+      data-row=${`task:${t.ref}`} role="button"
+      onClick=${() => !placeholder && ctx.select({ kind: "task", ref: t.ref })}
+      onContextMenu=${(/** @type {MouseEvent} */ e) => {
+        if (placeholder) return;
+        e.preventDefault();
+        ctx.menu({ kind: "ctx", at: { x: e.clientX, y: e.clientY }, ref: t.ref });
+      }}
+      ...${longPress(() => !placeholder && ctx.menu({ kind: "ctx", at: { x: innerWidth / 2, y: innerHeight - 40 }, ref: t.ref }))}>
+      <${StatusBox} s=${t.status ?? "todo"} onClick=${own(() => ctx.tick(t))} disabled=${ro || placeholder}
+        label=${ro ? "Read-only" : open ? "Mark done (X)" : "Reopen"} />
+      <div class="rmain">
+        <div class="rtitle">${t.title || "Untitled"}</div>
+        <div class="rmeta">
+          ${showProject && html`<span class="pj">${P.name}</span>`}
+          ${t.due && html`<button class=${`due ${dueCls(t, m.today)}`} onClick=${menu("t-due")} disabled=${ro} title="Change the date (D)">${dueLabel(t.due, m.today)}</button>`}
+          ${cur === "blocked" && section !== "blocked" && open && html`<span class="due over">Blocked</span>`}
+          ${option && html`<span>${option}</span>`}
+          ${ro && html`<span class="rolock" title="Read-only in Atrium">${ICON.lock}</span>`}
         </div>
       </div>
-      <div class="row-end">
+      <div class="rend">
         <${PendingTag} mark=${ctx.mark(t.ref)} />
-        ${!t.writable && ICON.lock}
-        <${PriorityChip} priority=${t.priority} />
+        ${hov}
+        ${who.length > 0 && html`<button class="avb" onClick=${menu("t-who")} disabled=${ro} title=${`Assigned to ${(t.assignees ?? []).map(m.first).join(", ")} (A)`}><${Avatars} ids=${who} m=${m} /></button>`}
+        ${pri}
+        ${ctx.tier === "narrow" && !placeholder && html`<button class="ib more-b" onClick=${menu("ctx")} aria-label="More actions">${ICON.dots}</button>`}
       </div>
     </div>`;
 }
 
-/** A list section with a count. @param {{ title: string, tasks: TaskItem[], ctx: Ctx, bad?: boolean, showProject?: boolean }} p */
-export const Section = ({ title, tasks, ctx, bad, showProject }) =>
-  tasks.length
-    ? html`<div class=${`sec${bad ? " bad" : ""}`}>${title} <span class="n">${tasks.length}</span></div>
-        ${tasks.map((t) => html`<${TaskRow} key=${t.ref} task=${t} ctx=${ctx} showProject=${showProject} />`)}`
-    : null;
+/**
+ * The database's own name for an open task's status, when it says more
+ * than the status box: not the plain name, and not the first to-do option
+ * (`Not started`, `Backlog`).
+ * @param {Model} m @param {TaskItem} t
+ */
+export function optionShown(m, t) {
+  const o = t.status_option;
+  if (!o || !isOpen(t.status)) return null;
+  const s = t.status ?? "todo";
+  if (o.toLowerCase() === STATUS[s].toLowerCase()) return null;
+  if (s === "todo" && m.project(t.project).statuses.find((x) => x.status === "todo")?.name === o) return null;
+  return o;
+}
 
-/** @param {{ title: string, children?: unknown }} p */
+/** Clears a Review flag for this session; the Undo puts it back. @param {Ctx} ctx @param {string} ref */
+export function flagOk(ctx, ref) {
+  ctx.relevant.add(ref);
+  return () => ctx.relevant.delete(ref);
+}
+
+/** Touch: a long press calls `fn` (the row's menu). @param {() => void} fn */
+export function longPress(fn) {
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let t;
+  const stop = () => clearTimeout(t);
+  return {
+    onTouchStart: () => {
+      stop();
+      t = setTimeout(() => {
+        HELD.at = Date.now();
+        fn();
+      }, 520);
+    },
+    onTouchEnd: stop,
+    onTouchMove: stop,
+    onTouchCancel: stop,
+  };
+}
+/** When a long press last fired, so the click that ends it is ignored. */
+export const HELD = { at: 0 };
+
+/**
+ * A section heading: a caps label with a count and a rule, folding when
+ * `id` is given.
+ * @param {{ label: unknown, n: unknown, ctx?: Ctx, id?: string, closed?: boolean, bad?: boolean, add?: unknown }} p
+ */
+export function GroupHead({ label, n, ctx, id, closed, bad, add }) {
+  const fold = id && ctx;
+  return html`<div class=${`gh caps${bad ? " bad" : ""}`} role=${fold ? "button" : undefined} tabindex=${fold ? 0 : undefined}
+      aria-expanded=${fold ? !closed : undefined}
+      onClick=${fold ? () => ctx.toggle(/** @type {string} */ (id)) : undefined}
+      onKeyDown=${fold ? (/** @type {KeyboardEvent} */ e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), ctx.toggle(/** @type {string} */ (id))) : undefined}>
+    ${fold && html`<span class=${`chev${closed ? "" : " open"}`}>${ICON.right}</span>`}${label} <span class="n">${n}</span><span class="rule"></span>${add}
+  </div>`;
+}
+
+/**
+ * A list section of tasks: heading, then a sheet of rows (at most `lim`
+ * until expanded). The count is of what is still to do.
+ * @param {{ id: string, label: string, tasks: TaskItem[], ctx: Ctx, lim?: number, closed?: boolean, bad?: boolean, section?: string, hideMe?: boolean, noProject?: boolean, review?: boolean, add?: unknown }} p
+ */
+export function Section({ id, label, tasks, ctx, lim = 1e9, closed: closedByDefault, bad, section, hideMe, noProject, review, add }) {
+  if (!tasks.length) return null;
+  const closed = ctx.collapsed.has(id) !== !!closedByDefault;
+  const max = ctx.expanded.has(id) ? 1e9 : lim;
+  const open = tasks.filter((t) => isOpen(t.status)).length;
+  const n = closedByDefault || open === tasks.length ? String(tasks.length) : `${open} · ${tasks.length - open} done`;
+  return html`<${GroupHead} label=${label} n=${n} ctx=${ctx} id=${id} closed=${closed} bad=${bad} add=${add} />
+    ${!closed &&
+    html`<div class="sheet">
+      ${tasks.slice(0, max).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} section=${section} hideMe=${hideMe} noProject=${noProject} review=${review} />`)}
+      ${tasks.length > max && html`<button class="more" onClick=${() => ctx.expand(id)}>Show ${tasks.length - max} more</button>`}
+    </div>`}`;
+}
+
+/** @param {{ children?: unknown }} p */
+export const None = ({ children }) => html`<p class="none">${children}</p>`;
+
+/**
+ * A view's heading: serif title, an italic lede, tools on the right.
+ * @param {{ title: string, lede?: unknown, tools?: unknown, crumb?: unknown }} p
+ */
+export const Head = ({ title, lede, tools, crumb }) =>
+  html`<header class="vhead"><div class="grow">${crumb}<h1>${title}</h1>${lede ? html`<p class="lede">${lede}</p>` : null}</div><div class="vtools">${tools}</div></header>`;
+
+/**
+ * Mine / Others / Everyone, with counts of open tasks when given.
+ * @param {{ value: Scope|"", onChange: (s: Scope) => void, counts?: Record<Scope, number> }} p
+ */
+export const ScopeSeg = ({ value, onChange, counts }) =>
+  html`<div class="seg" role="group" aria-label="Whose tasks">
+    ${/** @type {[Scope, string][]} */ ([["mine", "Mine"], ["others", "Others"], ["all", "Everyone"]]).map(
+      ([v, l]) => html`<button key=${v} class=${value === v ? "on" : ""} aria-pressed=${value === v} onClick=${() => onChange(v)}>${l}${counts ? html`<em>${counts[v]}</em>` : null}</button>`,
+    )}
+  </div>`;
+
+/** A loading or empty screen. @param {{ title: string, children?: unknown }} p */
 export const Empty = ({ title, children }) => html`<div class="placeholder"><b>${title}</b><span>${children}</span></div>`;

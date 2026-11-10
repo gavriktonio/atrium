@@ -1,31 +1,55 @@
-/* The app's colours, shared by the dashboard and the capture form. */
+/* The app's colours and type, shared by the dashboard, the capture form,
+   the chat popup and the probe ("Atrium": warm stone, green accent, serif
+   headings; ADR 0018). The dashboard can pin light or dark with
+   <html data-theme>; everything else follows the system. */
 :root {
-  --bg: #f4f6f9;
-  --surface: #ffffff;
-  --fg: #16202c;
-  --muted: #5a6778;
-  --line: #d9dfe7;
-  --accent: #2650c0;
+  --bg: #f4f0e8;
+  --side: #ebe5d9;
+  --surface: #fffdf8;
+  --fg: #25221d;
+  --muted: #594f44;
+  --faint: #6e6558;
+  --line: #dcd3c3;
+  --line2: #e9e2d5;
+  --rule: #25221d;
+  --accent: #2c6652;
   --accent-fg: #ffffff;
-  --good: #1d7a4c;
-  --warn: #a35f00;
-  --bad: #b3261e;
-  --mark: rgba(38, 80, 192, 0.16);
+  --sel: rgba(44, 102, 82, 0.11);
+  --hover: rgba(37, 34, 29, 0.05);
+  --good: #2c6652;
+  --warn: #96610f;
+  --bad: #b3452c;
+  --mark: rgba(150, 97, 15, 0.2);
+  --avbg: #e4dccb;
+  --shadow: 0 1px 2px rgba(50, 40, 20, 0.08), 0 14px 40px rgba(50, 40, 20, 0.18);
+  --veil: rgba(24, 18, 8, 0.38);
+  /* Project colours, picked per project in Settings. */
+  --p1: #3f6f8f; --p2: #b3791f; --p3: #2c6652; --p4: #8a4f6d;
+  --p5: #b3542f; --p6: #6b7a2a; --p7: #4b5a9e; --p8: #8c7f6a; --pcal: #8c7f6a;
+  --serif: ui-serif, "New York", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e131a;
-    --surface: #151c25;
-    --fg: #e5eaf1;
-    --muted: #93a0b0;
-    --line: #26313e;
-    --accent: #85a6ff;
-    --accent-fg: #0e131a;
-    --good: #5cc58f;
-    --warn: #e5a743;
-    --bad: #ff8a80;
-    --mark: rgba(133, 166, 255, 0.2);
+  :root:not([data-theme="light"]) {
+    --bg: #181715; --side: #121110; --surface: #211f1b; --fg: #ece6da; --muted: #a59c8c; --faint: #978e7d;
+    --line: #37322b; --line2: #2b2823; --rule: #cfc8ba; --accent: #7fbfa5; --accent-fg: #0f201a;
+    --sel: rgba(127, 191, 165, 0.15); --hover: rgba(236, 230, 218, 0.055); --good: #7fbfa5; --warn: #d9a54e;
+    --bad: #e58d73; --mark: rgba(217, 165, 78, 0.24); --avbg: #3a352d;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 14px 40px rgba(0, 0, 0, 0.55); --veil: rgba(0, 0, 0, 0.5);
+    --p1: #7fa9c9; --p2: #d9a650; --p3: #7fbfa5; --p4: #c58aaa; --p5: #e08a66; --p6: #a9b866; --p7: #929ee2;
+    --p8: #a59c8c; --pcal: #a59c8c;
     color-scheme: dark;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #181715; --side: #121110; --surface: #211f1b; --fg: #ece6da; --muted: #a59c8c; --faint: #978e7d;
+  --line: #37322b; --line2: #2b2823; --rule: #cfc8ba; --accent: #7fbfa5; --accent-fg: #0f201a;
+  --sel: rgba(127, 191, 165, 0.15); --hover: rgba(236, 230, 218, 0.055); --good: #7fbfa5; --warn: #d9a54e;
+  --bad: #e58d73; --mark: rgba(217, 165, 78, 0.24); --avbg: #3a352d;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 14px 40px rgba(0, 0, 0, 0.55); --veil: rgba(0, 0, 0, 0.5);
+  --p1: #7fa9c9; --p2: #d9a650; --p3: #7fbfa5; --p4: #c58aaa; --p5: #e08a66; --p6: #a9b866; --p7: #929ee2;
+  --p8: #a59c8c; --pcal: #a59c8c;
+  color-scheme: dark;
 }

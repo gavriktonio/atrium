@@ -1,0 +1,409 @@
+// @ts-check
+// Menus: a popover next to what opened it, or a bottom sheet with a title
+// and Cancel on the phone. One component draws every menu; `build` says
+// what is in each (a task's row menu, its status, date, priority and
+// people, the list's Filter and Display, the project filter, a project's
+// icon and group, and plain choices). The arrows walk a menu, Enter picks,
+// Esc closes it and gives the focus back to what opened it.
+
+import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { addDays, dow, isOpen, parseDate, PRIORITY, shortDate, STATUS } from "./format.js";
+import { DUE, focusLabel, idsOf } from "./model.js";
+import { Avatars, flagOk, ICON, PMark, PriBars, PROJECT_ICONS, StatusBox } from "./parts.js";
+
+/**
+ * @typedef {import("./parts.js").Ctx} Ctx
+ * @typedef {import("./parts.js").MenuReq} MenuReq
+ * @typedef {import("../types/views").TaskItem} TaskItem
+ * @typedef {import("../types/views").Priority} Priority
+ * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string }} Item
+ * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown }} Built
+ * @typedef {{ project: string|null, due: string|null, priority: Priority|null, assignees: string[] }} Draft
+ */
+
+/** @type {Priority[]} */
+const PRIS = ["urgent", "high", "medium", "low"];
+
+/** Shortcut dates, for a task's date menu. @param {string} today */
+export function datePresets(today) {
+  const fri = addDays(today, (5 - dow(today) + 7) % 7 || 7);
+  const monday = addDays(today, (8 - dow(today)) % 7 || 7);
+  return [
+    [today, "Today"],
+    [addDays(today, 1), "Tomorrow"],
+    [fri, "This Friday"],
+    [monday, "Next Monday"],
+    [addDays(today, 14), "In two weeks"],
+  ];
+}
+
+/**
+ * What a menu holds.
+ * @param {MenuReq} req @param {Ctx} ctx
+ * @returns {Built}
+ */
+export function build(req, ctx) {
+  const { m } = ctx;
+  const t = req.ref ? m.task(req.ref) : undefined;
+  const draft = /** @type {{ value: Draft, set: (c: Partial<Draft>) => void }|undefined} */ (req.draft);
+  /** The thing a field menu edits: a task (written at once, with Undo) or a draft. */
+  const o = draft ? draft.value : t ? { project: t.project ?? null, due: t.due ?? null, priority: t.priority ?? null, assignees: t.assignees ?? [] } : null;
+  switch (req.kind) {
+    case "ctx": {
+      if (!t) return { items: [] };
+      const open = isOpen(t.status);
+      const ro = !t.writable;
+      const flagged = m.flags.has(t.ref) && !ctx.relevant.has(t.ref) && open;
+      /** @type {Item[]} */
+      const items = [
+        { v: "open", l: "Open", n: "↵", run: () => ctx.select({ kind: "task", ref: t.ref }) },
+      ];
+      if (!ro) {
+        items.push({ v: "done", l: open ? "Mark done" : "Reopen", n: "X", run: () => ctx.tick(t) });
+        if (open && t.status === "todo") items.push({ v: "start", l: "Start", n: "S", run: () => ctx.start(t) });
+        if (flagged) items.push({ v: "ok", l: "Still relevant", run: () => ctx.act(`Still relevant: ${t.title.slice(0, 30)}`, flagOk(ctx, t.ref)) });
+        items.push(
+          { head: "Change" },
+          { v: "t-status", l: "Status…", n: t.status === "todo" ? "" : "S", run: () => ctx.menu({ ...req, kind: "t-status" }) },
+          { v: "t-due", l: "Date…", n: "D", run: () => ctx.menu({ ...req, kind: "t-due" }) },
+          { v: "today", l: "Due today", n: "T", run: () => ctx.change(t, { due: m.today }, "Due today") },
+          { v: "t-pri", l: "Priority…", n: "P", run: () => ctx.menu({ ...req, kind: "t-pri" }) },
+        );
+        if (m.project(t.project).people.length) items.push({ v: "t-who", l: "Assign…", n: "A", run: () => ctx.menu({ ...req, kind: "t-who" }) });
+      }
+      if (t.url) items.push({ v: "notion", l: "Open in Notion", run: () => t.url && ctx.open(t.url) });
+      return { items, single: true, title: t.title };
+    }
+    case "t-status": {
+      if (!t) return { items: [] };
+      const st = m.project(t.project).statuses;
+      if (!st.length) {
+        return {
+          single: true,
+          title: t.title,
+          items: /** @type {import("../types/views").TaskStatus[]} */ (["todo", "in_progress", "blocked", "done", "cancelled"]).map((s) => ({
+            v: s, l: STATUS[s], ic: html`<${StatusBox} s=${s} sm />`, on: t.status === s,
+            run: () => t.status !== s && ctx.change(t, { status: s }, `Status: ${STATUS[s]}`),
+          })),
+        };
+      }
+      /** @type {Item[]} */
+      const items = [];
+      let g = /** @type {string|null|undefined} */ (undefined);
+      for (const s of st) {
+        if (s.group !== g) {
+          g = s.group;
+          if (g) items.push({ head: g });
+        }
+        items.push({
+          v: s.name, l: s.name, ic: html`<${StatusBox} s=${s.status ?? "todo"} sm />`,
+          on: t.status_option ? t.status_option === s.name : false,
+          run: () => t.status_option !== s.name && ctx.change(t, { status_option: s.name }, `Status: ${s.name}`),
+        });
+      }
+      return { items, single: true, title: t.title, note: "This database's own statuses, from Notion" };
+    }
+    case "t-pri": {
+      if (!o) return { items: [] };
+      /** @param {Priority} p */
+      const pick = (p) => () => {
+        if (draft) draft.set({ priority: p });
+        else if (t && t.priority !== p) ctx.change(t, { priority: p }, `Priority: ${PRIORITY[p].toLowerCase()}`);
+      };
+      /** @type {Item[]} */
+      const items = PRIS.map((p) => ({ v: p, l: PRIORITY[p], ic: html`<${PriBars} p=${p} />`, on: o.priority === p, run: pick(p) }));
+      if (draft) items.push({ v: "none", l: PRIORITY.none, ic: html`<${PriBars} p=${null} />`, on: !o.priority, run: () => draft.set({ priority: null }) });
+      return { items, single: true, title: t?.title, note: draft || o.priority ? null : "Atrium cannot clear a priority yet." };
+    }
+    case "t-due": {
+      if (!o) return { items: [] };
+      /** @param {string|null} d */
+      const pick = (d) => {
+        if (draft) draft.set({ due: d });
+        else if (t && (t.due ?? null) !== d) ctx.change(t, d ? { due: d } : { clear_due: true }, d ? `Due ${dueWord(d, m.today)}` : "Date removed");
+      };
+      /** @type {Item[]} */
+      const items = datePresets(m.today).map(([v, l]) => ({ v, l, n: shortDate(v), on: o.due === v, run: () => pick(v) }));
+      if (!req.noClear) items.push({ v: "", l: "No date", on: !o.due, run: () => pick(null) });
+      return { items, single: true, title: t?.title, date: pick };
+    }
+    case "t-who": {
+      if (!o) return { items: [] };
+      const ids = m.project(o.project).people;
+      if (!ids.length) return { items: [], title: t?.title, note: "This database has no people field. Its tasks are yours." };
+      /** @param {string} id */
+      const toggle = (id) => () => {
+        const now = draft ? draft.value.assignees : t?.assignees ?? [];
+        const has = now.includes(id);
+        const next = has ? now.filter((x) => x !== id) : [...now, id];
+        if (draft) draft.set({ assignees: next });
+        else if (t) ctx.change(t, { assignees: next }, has ? `${m.first(id)} taken off the task` : `Assigned to ${m.first(id)}`);
+      };
+      return {
+        title: t?.title,
+        items: ids.map((id) => ({ v: id, l: m.person(id) + (id === m.me ? " (me)" : ""), ic: html`<${Avatars} ids=${[id]} m=${m} />`, on: o.assignees.includes(id), run: toggle(id) })),
+      };
+    }
+    case "t-pr": {
+      if (!draft) return { items: [] };
+      return {
+        single: true,
+        items: m.live.filter((p) => p.writable).map((p) => ({ v: p.id, l: p.name, ic: html`<${PMark} m=${m} id=${p.id} />`, on: draft.value.project === p.id, run: () => draft.set({ project: p.id }) })),
+      };
+    }
+    case "filter":
+      return filterMenu(req, ctx);
+    case "display": {
+      const key = /** @type {string} */ (req.list);
+      const L = ctx.lists[key];
+      /** @param {string} head @param {[string, string][]} opts @param {string} cur @param {(v: string) => void} set @returns {Item[]} */
+      const one = (head, opts, cur, set) => [{ head }, ...opts.map(([v, l]) => ({ v, l, on: cur === v, run: () => set(v) }))];
+      return {
+        items: [
+          ...one("Group by", /** @type {[string, string][]} */ ([["status", "Status"], ["project", "Project"], ["priority", "Priority"], ["person", "Person"], ["due", "Due"]]).filter(([v]) => key !== "project" || v !== "project"), L.group, (v) => ctx.setList(key, { group: v })),
+          ...one("Sort by", [["pri", "Priority"], ["upd", "Last edited"], ["due", "Due date"], ["title", "Title"]], L.sort, (v) => ctx.setList(key, { sort: v })),
+          ...one("Rows", [["roomy", "Roomy"], ["compact", "Compact"]], ctx.ui.rows ?? "roomy", (v) => ctx.setUi("rows", v)),
+        ],
+      };
+    }
+    case "choice": {
+      const opts = /** @type {[string, string][]} */ (req.options);
+      const set = /** @type {(v: string) => void} */ (req.set);
+      return { single: true, items: opts.map(([v, l]) => ({ v, l, on: req.value === v, run: () => set(v) })) };
+    }
+    case "focus":
+      return focusMenu(ctx);
+    case "p-icon":
+      return { items: [], custom: html`<${IconPicker} ctx=${ctx} id=${/** @type {string} */ (req.project)} />` };
+    case "p-group": {
+      const P = m.project(/** @type {string} */ (req.project));
+      /** @param {string} g */
+      const move = (g) => () => {
+        if (g === P.group) return;
+        const prefs = structuredClone(ctx.prefs);
+        let name = ctx.prefs.groups.find((x) => x.id === g)?.name;
+        if (g === "__new") {
+          g = `g${Date.now().toString(36)}`;
+          name = "New group";
+          prefs.groups.push({ id: g, name, account: P.account });
+        }
+        prefs.projects[P.id] = { ...prefs.projects[P.id], group: g || null };
+        ctx.savePrefs(prefs, g ? `${P.name} moved to ${name}` : `${P.name} taken out of its group`);
+      };
+      return {
+        single: true,
+        items: [
+          ...ctx.prefs.groups.filter((g) => g.account === P.account).map((g) => ({ v: g.id, l: g.name, on: P.group === g.id, run: move(g.id) })),
+          { v: "", l: "No group", on: !P.group, run: move("") },
+          { v: "__new", l: "New group…", run: move("__new") },
+        ],
+      };
+    }
+  }
+  return { items: [] };
+}
+
+/** "today", "tomorrow", "friday", "on mon 23 nov". @param {string} d @param {string} today */
+export function dueWord(d, today) {
+  const n = Math.round((Date.parse(d) - Date.parse(today)) / 864e5);
+  if (n === 0) return "today";
+  if (n === 1) return "tomorrow";
+  if (n > 1 && n < 7) return ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"][dow(d)];
+  return `on ${shortDate(d)}`;
+}
+
+/** The list's Filter: person, status, priority and due, in two columns. @param {MenuReq} req @param {Ctx} ctx @returns {Built} */
+function filterMenu(req, ctx) {
+  const { m } = ctx;
+  const key = /** @type {string} */ (req.list);
+  const L = ctx.lists[key];
+  const base = /** @type {TaskItem[]} */ (req.base);
+  /** @param {"who"|"s"|"p"|"due"} f @param {string} v */
+  const flip = (f, v) => () => {
+    const set = new Set(L[f]);
+    set.has(v) ? set.delete(v) : set.add(v);
+    ctx.setList(key, { [f]: set });
+  };
+  const ids = [...new Set(base.flatMap((t) => t.assignees ?? []))].sort((a, b) => (a === m.me ? -1 : b === m.me ? 1 : m.first(a).localeCompare(m.first(b))));
+  if (m.me && !ids.includes(m.me)) ids.unshift(m.me);
+  /** @type {Item[]} */
+  const items = [{ head: "Person" }];
+  for (const id of ids) {
+    const n = base.filter((t) => (id === m.me ? m.isMine(t) : (t.assignees ?? []).includes(id))).length;
+    items.push({ v: id, l: m.person(id) + (id === m.me ? " (me)" : ""), ic: html`<${Avatars} ids=${[id]} m=${m} />`, n, on: L.who.has(id), run: flip("who", id) });
+  }
+  const loose = base.filter((t) => !(t.assignees ?? []).length && !m.isMine(t)).length;
+  items.push({ v: "-", l: "Unassigned", ic: html`<span class="av"><i>?</i></span>`, n: loose, on: L.who.has("-"), run: flip("who", "-") });
+  items.push({ head: "Status" });
+  for (const s of /** @type {import("../types/views").TaskStatus[]} */ (["in_progress", "todo", "blocked", "done"])) {
+    items.push({ v: s, l: STATUS[s], ic: html`<${StatusBox} s=${s} sm />`, on: L.s.has(s), run: flip("s", s) });
+  }
+  items.push({ head: "Priority" });
+  for (const p of [...PRIS, "none"]) {
+    const n = base.filter((t) => (t.priority ?? "none") === p).length;
+    items.push({ v: p, l: PRIORITY[/** @type {Priority|"none"} */ (p)], ic: html`<${PriBars} p=${p === "none" ? null : p} />`, n, on: L.p.has(p), run: flip("p", p) });
+  }
+  items.push({ head: "Due" });
+  for (const [v, l] of Object.entries(DUE)) {
+    items.push({ v, l, n: base.filter((t) => bucketOf(t, m.today) === v).length, on: L.due.has(v), run: flip("due", v) });
+  }
+  return { items, cols: true };
+}
+
+/** @param {TaskItem} t @param {string} today */
+const bucketOf = (t, today) => (!t.due ? "none" : t.due < today ? "overdue" : t.due === today ? "today" : t.due <= addDays(today, 7) ? "week" : "later");
+
+/** The project filter: a tick means shown; "Only" leaves just that line. @param {Ctx} ctx @returns {Built} */
+function focusMenu(ctx) {
+  const { m } = ctx;
+  const has = (/** @type {string} */ i) => !m.focus.size || m.focus.has(i);
+  /** @param {string[]} ids @returns {boolean|"mixed"} */
+  const mark = (ids) => (ids.every(has) ? true : ids.some(has) ? "mixed" : false);
+  /** @type {Item[]} */
+  const items = [{ v: "all", l: html`<b>All projects</b>`, n: m.openIn(m.live.map((p) => p.id)), on: !m.focus.size, run: () => ctx.setFocus("all") }];
+  for (const a of m.tree) {
+    const ids = idsOf(m.tree, "account", a.account);
+    if (!ids.length) continue;
+    items.push({ v: `a:${a.account}`, l: html`<span class="caps">${a.account}</span>`, n: m.openIn(ids), on: mark(ids), cls: "mhead",
+      run: () => ctx.setFocus("account", a.account), only: () => ctx.setFocus("account", a.account, true), title: a.account });
+    for (const g of a.groups.filter((g) => g.projects.length)) {
+      const gids = g.projects.map((p) => p.id);
+      items.push({ v: `g:${g.id}`, l: html`<b>${g.name}</b>`, ic: ICON.projects, n: m.openIn(gids), on: mark(gids), ind: 1,
+        run: () => ctx.setFocus("group", g.id), only: () => ctx.setFocus("group", g.id, true), title: g.name });
+      for (const p of g.projects) {
+        items.push({ v: p.id, l: p.name, ic: html`<${PMark} m=${m} id=${p.id} />`, n: m.openIn([p.id]), on: mark([p.id]), ind: 2,
+          run: () => ctx.setFocus("project", p.id), only: () => ctx.setFocus("project", p.id, true), title: p.name });
+      }
+    }
+    for (const p of a.projects) {
+      items.push({ v: p.id, l: p.name, ic: html`<${PMark} m=${m} id=${p.id} />`, n: m.openIn([p.id]), on: mark([p.id]), ind: 1,
+        run: () => ctx.setFocus("project", p.id), only: () => ctx.setFocus("project", p.id, true), title: p.name });
+    }
+  }
+  return {
+    items,
+    title: focusLabel(m.tree, m.focus),
+    note: html`Tick what to show. “Only” shows just that line. Names, groups and archiving are in <button class="lnk" onClick=${() => { ctx.closeMenu(); ctx.go("settings"); }}>Settings</button>`,
+  };
+}
+
+/** A project's icon and colour. @param {{ ctx: Ctx, id: string }} p */
+function IconPicker({ ctx, id }) {
+  const P = ctx.m.project(id);
+  /** @param {"icon"|"color"} f @param {string|number|null} v */
+  const set = (f, v) => {
+    if ((f === "icon" ? P.icon || null : P.color) === v) return;
+    const prefs = structuredClone(ctx.prefs);
+    prefs.projects[id] = { ...prefs.projects[id], [f]: v };
+    ctx.savePrefs(prefs, `${P.name}: ${f === "color" ? "colour" : "icon"} changed`);
+  };
+  const c = `--c:var(--p${P.color})`;
+  return html`<span class="caps">Icon</span>
+    <div class="igrid">
+      <button class=${P.icon ? "" : "on"} onClick=${() => set("icon", null)} title="No icon"><span class="sq" style=${c}></span></button>
+      ${Object.entries(PROJECT_ICONS).map(
+        ([k, d]) => html`<button key=${k} class=${P.icon === k ? "on" : ""} onClick=${() => set("icon", k)} title=${k} aria-label=${k}>
+          <span class="pic" style=${c}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" dangerouslySetInnerHTML=${{ __html: d }}></svg></span></button>`,
+      )}
+    </div>
+    <span class="caps">Colour</span>
+    <div class="swatches">
+      ${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => html`<button key=${n} class=${P.color === n ? "on" : ""} style=${`--c:var(--p${n})`} onClick=${() => set("color", n)} aria-label=${`Colour ${n}`}></button>`)}
+    </div>`;
+}
+
+/**
+ * The open menu.
+ * @param {{ req: MenuReq, ctx: Ctx, onClose: () => void }} p
+ */
+export function Menu({ req, ctx, onClose }) {
+  const built = build(req, ctx);
+  const narrow = ctx.tier === "narrow";
+  const ref = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const [q, setQ] = useState("");
+  const [pos, setPos] = useState(/** @type {{ left: number, top: number }|null} */ (null));
+  const at = req.at;
+  // Where it goes: under what opened it, inside the window.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || narrow) return;
+    const r = at instanceof HTMLElement ? at.getBoundingClientRect() : { left: at.x, bottom: at.y, top: at.y };
+    let left = r.left;
+    let top = r.bottom + 4;
+    if (left + el.offsetWidth > innerWidth - 8) left = Math.max(8, innerWidth - el.offsetWidth - 8);
+    if (top + el.offsetHeight > innerHeight - 8) top = Math.max(8, Math.min(r.top - el.offsetHeight - 4, innerHeight - el.offsetHeight - 8));
+    setPos({ left, top });
+  }, [req.kind, req.ref]);
+  useEffect(() => {
+    if (narrow) return;
+    const first = ref.current?.querySelector("input, button.mi");
+    /** @type {HTMLElement|null|undefined} */ (first)?.focus({ preventScroll: true });
+  }, [req.kind, req.ref]);
+  const got = built.date && q.trim() ? parseDate(q, ctx.m.today) : null;
+  /** @param {Item} it */
+  const pick = (it) => {
+    if (!("run" in it)) return;
+    it.run();
+    if (built.single) onClose();
+  };
+  /** @param {KeyboardEvent} e */
+  const keys = (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const all = [...(ref.current?.querySelectorAll("input, button.mi, button.only") ?? [])];
+      const i = all.indexOf(/** @type {Element} */ (document.activeElement));
+      const next = all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length];
+      /** @type {HTMLElement|undefined} */ (next)?.focus();
+    }
+  };
+  let secs = 0;
+  /** @type {unknown[]} */
+  const out = [];
+  /** @type {unknown[]} */
+  let cur = [];
+  const flush = () => {
+    if (cur.length) out.push(built.cols ? html`<div class="psec" key=${secs++}>${cur}</div>` : cur);
+    cur = [];
+  };
+  for (const it of built.items) {
+    if ("head" in it) {
+      flush();
+      cur.push(html`<span class="caps" key=${`h${it.head}`}>${it.head}</span>`);
+      continue;
+    }
+    const tick = it.on === true ? "✓" : it.on === "mixed" ? "–" : "";
+    const line = html`<button key=${it.v} class=${`mi${it.cls ? ` ${it.cls}` : ""}`} role=${built.single ? "menuitemradio" : "menuitemcheckbox"}
+        aria-checked=${it.on === "mixed" ? "mixed" : !!it.on} style=${it.ind ? `padding-left:${8 + it.ind * 14}px` : undefined}
+        onClick=${() => pick(it)}>
+      <span class="tick">${tick}</span>${it.ic}<span class="l">${it.l}</span>${it.n !== undefined && it.n !== "" && !(narrow && req.kind === "ctx") ? html`<em>${it.n}</em>` : null}
+    </button>`;
+    cur.push(it.only ? html`<div class="mrow" key=${`r${it.v}`}>${line}<button class="only" onClick=${it.only} aria-label=${`Show only ${it.title ?? ""}`}>Only</button></div>` : line);
+  }
+  flush();
+  const style = narrow ? undefined : pos ? `left:${pos.left}px;top:${pos.top}px` : "visibility:hidden;left:0;top:0";
+  return html`
+    ${narrow && html`<div class="scrim" onClick=${onClose}></div>`}
+    <div class=${`pop${built.cols ? " cols" : ""}`} ref=${ref} style=${style} role="menu" onKeyDown=${keys}
+      onClick=${(/** @type {Event} */ e) => e.stopPropagation()}>
+      ${narrow && built.title && html`<div class="shead">${built.title}</div>`}
+      ${built.date &&
+      html`<div class="pin">
+        <input value=${q} placeholder="Type a date: fri, 21 nov, +3d" aria-label="Type a date" autocomplete="off"
+          onInput=${(/** @type {any} */ e) => setQ(e.currentTarget.value)}
+          onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+            if (e.key === "Enter" && got && built.date) {
+              e.preventDefault();
+              built.date(got);
+              onClose();
+            }
+          }} />
+        <span class=${got ? "" : "no"}>${q.trim() ? (got ? `↵ ${shortDate(got)}` : "not a date") : ""}</span>
+      </div>`}
+      ${built.custom}
+      ${out}
+      ${built.note && html`<span class="pnote">${built.note}</span>`}
+      ${narrow && html`<button class="mi cancel" onClick=${onClose}>Cancel</button>`}
+    </div>`;
+}
+
+export { focusLabel };

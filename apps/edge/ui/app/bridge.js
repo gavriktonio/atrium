@@ -14,6 +14,8 @@
  * @typedef {import("../types/views").CreateMeetingRequest} CreateMeetingRequest
  * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
  * @typedef {import("../types/views").TaskDetails} TaskDetails
+ * @typedef {import("../types/views").CreateTaskRequest} CreateTaskRequest
+ * @typedef {import("../types/views").Prefs} Prefs
  */
 
 // @ts-ignore: injected by Tauri (app.withGlobalTauri).
@@ -36,16 +38,20 @@ export const api = {
   taskDetails: (task_ref) => call("dash_task_details", { task_ref }),
   /** @param {string} task_ref @param {UpdateTaskRequest} change @returns {Promise<string>} */
   updateTask: (task_ref, change) => call("dash_update_task", { task_ref, change }),
+  /** @param {CreateTaskRequest} request @returns {Promise<string>} */
+  createTask: (request) => call("dash_create_task", { request }),
+  /** Takes back a held write before it is sent; false when it went already. @param {string} id @returns {Promise<boolean>} */
+  cancel: (id) => call("dash_cancel", { id }),
   /** @param {CreateMeetingRequest} request @returns {Promise<string>} */
   createMeeting: (request) => call("dash_create_meeting", { request }),
   /** @param {string} meeting_ref @param {UpdateMeetingRequest} change @returns {Promise<string>} */
   updateMeeting: (meeting_ref, change) => call("dash_update_meeting", { meeting_ref, change }),
   /** @param {string} meeting_ref @returns {Promise<string>} */
   deleteMeeting: (meeting_ref) => call("dash_delete_meeting", { meeting_ref }),
-  /** @param {string} suggestion @param {TaskDraft} draft @returns {Promise<string>} */
-  accept: (suggestion, draft) => call("dash_accept", { suggestion, draft }),
-  /** @param {string} suggestion @returns {Promise<string>} */
-  dismiss: (suggestion) => call("dash_dismiss", { suggestion }),
+  /** Sent after `hold_ms` (its Undo) unless cancelled. @param {string} suggestion @param {TaskDraft} draft @param {number} [hold_ms] @returns {Promise<string>} */
+  accept: (suggestion, draft, hold_ms) => call("dash_accept", { suggestion, draft, hold_ms }),
+  /** @param {string} suggestion @param {number} [hold_ms] @returns {Promise<string>} */
+  dismiss: (suggestion, hold_ms) => call("dash_dismiss", { suggestion, hold_ms }),
   /** @param {string} text @returns {Promise<string>} */
   quickAdd: (text) => call("dash_quick_add", { text }),
   /** @returns {Promise<Connection>} */
@@ -58,6 +64,10 @@ export const api = {
   pair: (link) => call("dash_pair", { link }),
   /** @param {string} url @returns {Promise<void>} */
   openUrl: (url) => call("dash_open_url", { url }),
+  /** How projects are shown and the display settings. @returns {Promise<Prefs>} */
+  prefs: () => call("dash_prefs"),
+  /** @param {Prefs} prefs @returns {Promise<Prefs>} */
+  savePrefs: (prefs) => call("dash_save_prefs", { prefs }),
 };
 
 export const events = {
@@ -69,6 +79,8 @@ export const events = {
   connectionChanged: (fn) => on("connection:changed", fn),
   /** @param {(error: string) => void} fn */
   pairFailed: (fn) => on("pair:failed", fn),
+  /** @param {(p: Prefs) => void} fn */
+  prefsChanged: (fn) => on("prefs:changed", fn),
 };
 
 /** Tauri rejects a command with the error's message. @param {unknown} e */
