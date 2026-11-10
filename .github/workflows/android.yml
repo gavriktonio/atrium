@@ -75,9 +75,7 @@ jobs:
           cache-provider: basic
       - name: Build
         working-directory: apps/edge/app
-        # TEMPORARY: -v makes cargo print why each unit is dirty, to find out
-        # why a full cache hit still recompiles ~300 crates. Remove before merge.
-        run: cargo tauri android build --ci --apk --target aarch64 -v
+        run: cargo tauri android build --ci --apk --target aarch64
       - name: Sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
