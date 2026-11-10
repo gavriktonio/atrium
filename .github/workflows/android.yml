@@ -42,11 +42,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      # Caches the Gradle distribution and dependencies (~2 min per build).
-      # "basic" is the open-source cache; the default one is commercial.
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
       - uses: android-actions/setup-android@v3
         with:
           # The default ("tools platform-tools") fails: Google no longer
@@ -72,6 +67,12 @@ jobs:
         working-directory: apps/edge/app
         # gen/android is generated from tauri.conf.json unless it is committed.
         run: test -d gen/android || cargo tauri android init --ci
+      # Caches the Gradle distribution and dependencies (~2 min per build).
+      # After the project step: its cache key hashes the files in gen/android.
+      # "basic" is the open-source cache; the default one is commercial.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
       - name: Build
         working-directory: apps/edge/app
         # TEMPORARY: logs why cargo considers each unit stale, to find out
