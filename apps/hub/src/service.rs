@@ -463,17 +463,23 @@ fn review_of<'a>(
 }
 
 /// The Notion page id in a page URL, or a bare page id with or without
-/// dashes, in the cache's form (`8-4-4-4-12`, lowercase).
+/// dashes, in the cache's form (`8-4-4-4-12`, lowercase). A database view
+/// link names the open page in its `p` parameter; its path is the database.
 fn page_id(s: &str) -> Option<String> {
     let url = s.starts_with("https://") || s.starts_with("http://");
-    let id = if url {
-        s.split(['?', '#'])
+    let opened = s
+        .split_once('?')
+        .and_then(|(_, q)| q.split(['&', '#']).find_map(|kv| kv.strip_prefix("p=")))
+        .filter(|p| !p.is_empty());
+    let id = match opened {
+        Some(p) if url => p,
+        _ if url => s
+            .split(['?', '#'])
             .next()?
             .trim_end_matches('/')
             .rsplit('/')
-            .next()?
-    } else {
-        s
+            .next()?,
+        _ => s,
     };
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     let hex = if url {

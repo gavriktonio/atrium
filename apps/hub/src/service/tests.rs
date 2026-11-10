@@ -860,6 +860,14 @@ fn keys_page_ids_and_near_misses_parse() {
             .as_deref(),
         Some(id)
     );
+    assert_eq!(
+        page_id(
+            "https://www.notion.so/ws/77ade4f1450f82a08ce20712ef4f3d7e?v=1&p=c00000000000400080000000000000b1&pm=s"
+        )
+        .as_deref(),
+        Some(id),
+        "a database view link names the page in p="
+    );
     assert_eq!(page_id("c0000000"), None);
     assert_eq!(page_id("https://www.notion.so/short-abc"), None);
     assert!(one_edit("VOP", "VPO") && one_edit("VOP", "VO") && one_edit("VOP", "VOPS"));

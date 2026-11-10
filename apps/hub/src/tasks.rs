@@ -1909,6 +1909,12 @@ pub(crate) mod tests {
             .map(|k| k.prefix)
             .collect();
         assert_eq!(aliases, ["VP", "VOP"]);
+        // Going back to an alias is not "taken": it becomes primary again.
+        let problems = cache
+            .ensure_prefixes(&[want(&a, "Renamed", Some("VOP"))])
+            .unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(primary(&a).as_deref(), Some("VOP"));
         let problems = cache
             .ensure_prefixes(&[want(&b, "x", Some("VOP"))])
             .unwrap();
