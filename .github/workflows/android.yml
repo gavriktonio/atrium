@@ -60,6 +60,12 @@ jobs:
         working-directory: apps/edge/app
         # gen/android is generated from tauri.conf.json unless it is committed.
         run: test -d gen/android || cargo tauri android init --ci
+      # TEMPORARY: the pristine generated project, to commit it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gen-android
+          path: apps/edge/app/gen/android
+          include-hidden-files: true
       # Caches the Gradle distribution and dependencies (~2 min per build).
       # After the project step: its cache key hashes the files in gen/android.
       # "basic" is the open-source cache; the default one is commercial.
