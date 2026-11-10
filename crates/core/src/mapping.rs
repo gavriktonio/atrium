@@ -19,6 +19,10 @@ pub struct Mapping {
     /// Source properties kept as-is in `extra` and shown in the UI.
     #[serde(default)]
     pub passthrough: Vec<String>,
+    /// The prefix of this database's task keys (`VOP` in `VOP-42`): 1–6
+    /// ASCII letters. Derived from the database's name when absent.
+    #[serde(default)]
+    pub key_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

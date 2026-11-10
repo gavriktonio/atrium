@@ -27,7 +27,8 @@ use atrium_core::model::{
 };
 use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
 use atrium_store::outbox::Enqueued;
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
+use chrono_tz::Tz;
 use uuid::Uuid;
 
 use crate::api::Api;
@@ -36,7 +37,7 @@ use crate::knowledge::SearchFilter;
 use crate::notion::Write;
 use crate::registry::{Registry, Target};
 use crate::suggestions::GuessMeta;
-use crate::tasks::{SyncStatus, TaskFilter};
+use crate::tasks::{Cache, KeyPrefix, SyncStatus, TaskFilter, valid_prefix};
 use crate::tokens::{Forbidden, Principal, Scope};
 
 /// Tasks returned by [`list_tasks`] without a `limit`, and at most.
@@ -145,6 +146,30 @@ fn item(api: &Api, t: &Task) -> TaskItem {
     TaskItem::new(t, api.hub.is_writable(&t.source.container.account))
 }
 
+/// Tasks as the API returns them, each with its key.
+fn items<'a>(api: &Api, tasks: impl IntoIterator<Item = &'a Task>) -> Result<Vec<TaskItem>> {
+    let tasks: Vec<&Task> = tasks.into_iter().collect();
+    let keys = api.tasks.keys_of(tasks.iter().map(|t| &t.source))?;
+    Ok(tasks
+        .into_iter()
+        .map(|t| TaskItem {
+            key: keys.get(&t.source).cloned(),
+            ..item(api, t)
+        })
+        .collect())
+}
+
+/// `item`'s key, looked up off the async runtime.
+async fn with_key(api: &Api, mut item: TaskItem) -> Result<TaskItem> {
+    let Some(source) = parse_task_ref(&item.task_ref) else {
+        return Ok(item);
+    };
+    let tasks = api.tasks.clone();
+    let keys = db::blocking(move || tasks.keys_of([&source])).await?;
+    item.key = keys.into_values().next();
+    Ok(item)
+}
+
 fn me(api: &Api, reg: &Registry) -> Option<PersonId> {
     api.me.as_deref().and_then(|m| reg.resolve_me(m))
 }
@@ -214,7 +239,7 @@ pub fn today(api: &Api, p: &Principal) -> Result<TodayResponse> {
                 .to_owned()
         }),
         me,
-        tasks: tasks.iter().map(|t| item(api, t)).collect(),
+        tasks: items(api, &tasks)?,
     })
 }
 
@@ -262,7 +287,7 @@ pub fn list_tasks(api: &Api, p: &Principal, q: TaskListQuery) -> Result<TaskList
     let truncated = tasks.len() > limit;
     tasks.truncate(limit);
     Ok(TaskList {
-        tasks: tasks.iter().map(|t| item(api, t)).collect(),
+        tasks: items(api, &tasks)?,
         truncated,
     })
 }
@@ -308,59 +333,113 @@ pub fn review_tasks(api: &Api, p: &Principal, q: TaskReviewQuery) -> Result<Task
         .filter(|s| s.maps_assignee == Some(false))
         .map(|s| s.container)
         .collect();
+    let limits = ReviewLimits {
+        stale_days,
+        idle_days,
+        done_days,
+    };
+    let r = review_of(&tasks, date, api.timezone, &no_assignee_field, limits);
+    let flagged_items = items(api, r.flagged.iter().map(|(t, _)| *t))?;
+    Ok(TaskReview {
+        project,
+        date,
+        stale_days,
+        idle_days,
+        done_days,
+        counts: r.counts,
+        people: r.people,
+        flagged: flagged_items
+            .into_iter()
+            .zip(r.flagged)
+            .map(|(task, (_, warnings))| ReviewedTask { task, warnings })
+            .collect(),
+        recently_done: items(api, r.done)?,
+        recently_done_truncated: r.done_truncated,
+    })
+}
+
+/// The day limits of a review.
+#[derive(Clone, Copy)]
+struct ReviewLimits {
+    stale_days: u32,
+    idle_days: u32,
+    done_days: u32,
+}
+
+/// [`review_tasks`] before its tasks become [`TaskItem`]s.
+struct Review<'a> {
+    counts: ReviewCounts,
+    people: Vec<PersonLoad>,
+    flagged: Vec<(&'a Task, Vec<TaskWarning>)>,
+    done: Vec<&'a Task>,
+    done_truncated: bool,
+}
+
+/// Reviews one project's `tasks` (done ones included) on `date`. A task's
+/// age is the number of calendar days in `tz` since its last edit.
+fn review_of<'a>(
+    tasks: &'a [Task],
+    date: NaiveDate,
+    tz: Tz,
+    no_assignee_field: &[ContainerRef],
+    limits: ReviewLimits,
+) -> Review<'a> {
     let age = |t: &Task| {
-        (date - t.updated_at.with_timezone(&api.timezone).date_naive())
+        (date - t.updated_at.with_timezone(&tz).date_naive())
             .num_days()
             .max(0)
     };
-
-    let mut counts = ReviewCounts::default();
-    let mut people: Vec<PersonLoad> = Vec::new();
-    let mut flagged = Vec::new();
-    let mut done = Vec::new();
-    for t in &tasks {
+    let mut r = Review {
+        counts: ReviewCounts::default(),
+        people: Vec::new(),
+        flagged: Vec::new(),
+        done: Vec::new(),
+        done_truncated: false,
+    };
+    for t in tasks {
         if matches!(t.status, Some(TaskStatus::Done | TaskStatus::Cancelled)) {
-            if age(t) <= i64::from(done_days) {
-                done.push(t);
+            if age(t) <= i64::from(limits.done_days) {
+                r.done.push(t);
             }
             continue;
         }
-        counts.open += 1;
+        let c = &mut r.counts;
+        c.open += 1;
         match t.status {
-            Some(TaskStatus::Todo) => counts.todo += 1,
-            Some(TaskStatus::InProgress) => counts.in_progress += 1,
-            Some(TaskStatus::Blocked) => counts.blocked += 1,
-            _ => counts.no_status += 1,
+            Some(TaskStatus::Todo) => c.todo += 1,
+            Some(TaskStatus::InProgress) => c.in_progress += 1,
+            Some(TaskStatus::Blocked) => c.blocked += 1,
+            _ => c.no_status += 1,
         }
         if t.due.is_none() {
-            counts.no_due += 1;
+            c.no_due += 1;
         }
         for a in &t.assignees {
-            let load = match people.iter_mut().find(|l| &l.person == a) {
-                Some(l) => l,
+            let load = match r.people.iter_mut().position(|l| &l.person == a) {
+                Some(i) => &mut r.people[i],
                 None => {
-                    people.push(PersonLoad {
+                    r.people.push(PersonLoad {
                         person: a.clone(),
                         open: 0,
                         in_progress: 0,
                     });
-                    people.last_mut().expect("just pushed")
+                    r.people.last_mut().expect("just pushed")
                 }
             };
             load.open += 1;
             load.in_progress += usize::from(t.status == Some(TaskStatus::InProgress));
         }
-        let idle = age(t) >= i64::from(idle_days);
+        let idle = age(t) >= i64::from(limits.idle_days);
         let mut warnings = Vec::new();
         if t.due.is_some_and(|d| d < date) {
             warnings.push(TaskWarning::Overdue);
         }
-        if age(t) >= i64::from(stale_days) {
+        if age(t) >= i64::from(limits.stale_days) {
             warnings.push(TaskWarning::Stale);
         }
         if t.assignees.is_empty() && !no_assignee_field.contains(&t.source.container) {
             warnings.push(TaskWarning::Unassigned);
-            counts.unassigned += 1;
+            r.counts.unassigned += 1;
         }
         if idle && matches!(t.priority, Some(Priority::Urgent | Priority::High)) {
             warnings.push(TaskWarning::IdlePriority);
@@ -372,43 +451,169 @@ pub fn review_tasks(api: &Api, p: &Principal, q: TaskReviewQuery) -> Result<Task
             warnings.push(TaskWarning::Blocked);
         }
         if !warnings.is_empty() {
-            flagged.push(ReviewedTask {
-                task: item(api, t),
-                warnings,
-            });
+            r.flagged.push((t, warnings));
         }
     }
-    people.sort_by(|a, b| b.open.cmp(&a.open).then_with(|| a.person.cmp(&b.person)));
-    done.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
-    let recently_done_truncated = done.len() > DEFAULT_LIMIT;
-    done.truncate(DEFAULT_LIMIT);
-    Ok(TaskReview {
-        project,
-        date,
-        stale_days,
-        idle_days,
-        done_days,
-        counts,
-        people,
-        flagged,
-        recently_done: done.into_iter().map(|t| item(api, t)).collect(),
-        recently_done_truncated,
-    })
+    r.people
+        .sort_by(|a, b| b.open.cmp(&a.open).then_with(|| a.person.cmp(&b.person)));
+    r.done.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+    r.done_truncated = r.done.len() > DEFAULT_LIMIT;
+    r.done.truncate(DEFAULT_LIMIT);
+    r
 }
 
-fn source_of(r: &str) -> Result<SourceRef> {
-    parse_task_ref(r).ok_or_else(|| {
-        Error::BadInput(format!(
-            "{r:?} is not a task ref (connector:account:database:id, as returned by today and list_tasks)"
-        ))
-    })
+/// The Notion page id in a page URL, or a bare page id with or without
+/// dashes, in the cache's form (`8-4-4-4-12`, lowercase). A database view
+/// link names the open page in its `p` parameter; its path is the database.
+fn page_id(s: &str) -> Option<String> {
+    let url = s.starts_with("https://") || s.starts_with("http://");
+    let opened = s
+        .split_once('?')
+        .and_then(|(_, q)| q.split(['&', '#']).find_map(|kv| kv.strip_prefix("p=")))
+        .filter(|p| !p.is_empty());
+    let id = match opened {
+        Some(p) if url => p,
+        _ if url => s
+            .split(['?', '#'])
+            .next()?
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()?,
+        _ => s,
+    };
+    let hex: String = id.chars().filter(|c| *c != '-').collect();
+    let hex = if url {
+        hex.get(hex.len().checked_sub(32)?..)?
+    } else if hex.len() == 32 {
+        &hex
+    } else {
+        return None;
+    };
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let h = hex.to_ascii_lowercase();
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
+
+/// A task key: `VOP-42`, any case, an optional `-` and leading `#`.
+/// Returns the prefix (uppercase) and the number.
+fn parse_key(s: &str) -> Option<(String, i64)> {
+    let s = s.strip_prefix('#').unwrap_or(s);
+    let prefix: String = s.chars().take_while(char::is_ascii_alphabetic).collect();
+    let rest = &s[prefix.len()..];
+    let digits = rest.strip_prefix('-').unwrap_or(rest);
+    let ok = valid_prefix(&prefix)
+        && (1..=7).contains(&digits.len())
+        && digits.chars().all(|c| c.is_ascii_digit());
+    ok.then(|| Some((prefix.to_ascii_uppercase(), digits.parse().ok()?)))
+        .flatten()
+}
+
+/// Whether `a` and `b` are one edit apart (a changed, added, removed or
+/// swapped letter).
+fn one_edit(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a == b {
+        return false;
+    }
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (x, y) = (&a[start..], &b[start..]);
+    match x.len().abs_diff(y.len()) {
+        0 => x[1..] == y[1..] || (x.len() >= 2 && x[0] == y[1] && x[1] == y[0] && x[2..] == y[2..]),
+        1 => x.get(1..) == Some(y) || y.get(1..) == Some(x),
+        _ => false,
+    }
+}
+
+/// The task a `{ref}` argument names: a task ref, a key (`VOP-42`), a
+/// Notion page URL or a bare page id. Keys, URLs and page ids only find
+/// tasks in `accounts`; one elsewhere answers like an unknown one.
+pub fn resolve(cache: &Cache, accounts: &[String], r: &str) -> Result<SourceRef> {
+    let s = r.trim();
+    if let Some(source) = parse_task_ref(s) {
+        return Ok(source);
+    }
+    if let Some(id) = page_id(s) {
+        let mut found: Vec<SourceRef> = cache
+            .find_external(&id)?
+            .into_iter()
+            .filter(|f| accounts.contains(&f.container.account))
+            .collect();
+        return match found.len() {
+            0 => Err(Error::NotFound(format!("no task with page id {id}"))),
+            1 => Ok(found.remove(0)),
+            _ => bad(format!(
+                "page {id} is in several databases; pass the task's key or ref"
+            )),
+        };
+    }
+    if let Some((prefix, n)) = parse_key(s) {
+        let key = format!("{prefix}-{n}");
+        let prefixes: Vec<KeyPrefix> = cache
+            .prefixes()?
+            .into_iter()
+            .filter(|k| accounts.contains(&k.container.account))
+            .collect();
+        let Some(kp) = prefixes
+            .iter()
+            .find(|k| k.prefix.eq_ignore_ascii_case(&prefix))
+        else {
+            let primary: Vec<&str> = prefixes
+                .iter()
+                .filter(|k| k.primary)
+                .map(|k| k.prefix.as_str())
+                .collect();
+            let hint = primary
+                .iter()
+                .find(|p| one_edit(p, &prefix))
+                .map(|p| format!(" (did you mean {p}?)"))
+                .unwrap_or_default();
+            return bad(format!(
+                "no key prefix {prefix}{hint}; the prefixes are {}",
+                primary.join(", ")
+            ));
+        };
+        return match cache.keyed(&kp.container, n)? {
+            Some(k) if k.live => Ok(k.source),
+            Some(k) => Err(Error::NotFound(format!(
+                "{key} ({:?}) is no longer in Notion",
+                k.title
+            ))),
+            None => Err(Error::NotFound(format!("no task {key}"))),
+        };
+    }
+    bad(format!(
+        "{r:?} is not a task key (VOP-42), ref, Notion page URL or page id"
+    ))
+}
+
+/// The accounts a caller may name tasks in: those it may read or write.
+fn reachable(api: &Api, p: &Principal) -> Vec<String> {
+    api.hub
+        .accounts()
+        .iter()
+        .map(|a| a.id.clone())
+        .filter(|a| {
+            p.allows(&Scope::TasksRead(Some(a.clone())))
+                || p.allows(&Scope::TasksWrite(Some(a.clone())))
+        })
+        .collect()
 }
 
 pub fn get_task(api: &Api, p: &Principal, r: &str) -> Result<TaskItem> {
-    let source = source_of(r)?;
+    let accounts = readable(api, p)?;
+    let source = resolve(&api.tasks, &accounts, r)?;
     p.require(&Scope::TasksRead(Some(source.container.account.clone())))?;
     match api.tasks.get(&source)? {
-        Some(t) => Ok(item(api, &t)),
+        Some(t) => Ok(items(api, [&t])?.remove(0)),
         None => Err(Error::NotFound(format!("no task {r}"))),
     }
 }
@@ -419,6 +624,7 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
     let accounts = readable(api, p)?;
     let can_read = |a: &str| accounts.iter().any(|x| x == a);
     let reg = api.registry();
+    let prefixes = api.tasks.prefixes()?;
     let info = |t: &Target, writable: bool| DatabaseInfo {
         db_ref: database_ref(&t.container),
         name: t.name.clone(),
@@ -430,6 +636,10 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
         } else {
             Vec::new()
         },
+        key_prefix: prefixes
+            .iter()
+            .find(|k| k.primary && k.container == t.container)
+            .map(|k| k.prefix.clone()),
     };
     let databases: Vec<DatabaseInfo> = reg
         .targets
@@ -626,6 +836,10 @@ async fn write(
         (WriteStatus::Sent, None) => written(api, outbox_id, w).await?,
         _ => None,
     };
+    let task = match task {
+        Some(t) => Some(with_key(api, t).await?),
+        None => None,
+    };
     Ok(WriteResult {
         status: sent.status,
         task,
@@ -729,7 +943,12 @@ pub async fn update_task(
     req: UpdateTaskRequest,
 ) -> Result<WriteResult> {
     may_write_somewhere(p)?;
-    let source = source_of(r)?;
+    let expect = match req.expect_title.as_deref().map(collapse) {
+        Some(e) if e.is_empty() => return bad("expect_title is empty"),
+        other => other,
+    };
+    let (tasks, accounts, r_) = (api.tasks.clone(), reachable(api, p), r.to_owned());
+    let source = db::blocking(move || resolve(&tasks, &accounts, &r_)).await?;
     let account = source.container.account.clone();
     p.require(&Scope::TasksWrite(Some(account.clone())))?;
     if !api.hub.is_writable(&account) {
@@ -765,8 +984,17 @@ pub async fn update_task(
         return bad("nothing to change: give title, status, priority, due, clear_due or assignees");
     }
     let (tasks, cached) = (api.tasks.clone(), source.clone());
-    if db::blocking(move || tasks.get(&cached)).await?.is_none() {
+    let Some(current) = db::blocking(move || tasks.get(&cached)).await? else {
         return Err(Error::NotFound(format!("no task {r}")));
+    };
+    if let Some(e) = expect
+        && !collapse(&current.title).contains(&e)
+    {
+        return Err(Error::Conflict(format!(
+            "{} is {:?}, which does not contain {e:?}: nothing was changed",
+            r.trim(),
+            current.title
+        )));
     }
     let key = write_key(p, req.idempotency_key.as_deref())?;
     let w = Write::Update {
@@ -779,6 +1007,15 @@ pub async fn update_task(
         assignees: req.assignees,
     };
     write(api, p, &account, "task.update", &w, &key).await
+}
+
+/// `s` in lowercase with runs of whitespace collapsed to one space, for
+/// comparing titles.
+fn collapse(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// A pending suggestion from an agent, for the user to accept or dismiss.

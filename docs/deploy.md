@@ -242,6 +242,12 @@ curl -fsS http://$(tailscale ip -4):7410/health
 Writes queued in the outbox after the backup are lost with it. Check the
 audit log and the external systems for writes made since the backup.
 
+Task keys ([ADR 0015](adr/0015-task-keys.md)) come back with the backup.
+Tasks created since the backup get the next free numbers again as they
+sync, which may differ from the numbers they had. A key written down since
+the backup, in a note or a chat, may then name another task: check it
+against the title.
+
 ## Logs
 
 The hub logs JSON lines to the journal (`ATRIUM_LOG_FORMAT=json`), one

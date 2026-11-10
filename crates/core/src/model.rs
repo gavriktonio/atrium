@@ -64,6 +64,9 @@ pub struct Task {
     pub assignees: Vec<PersonId>,
     pub url: Option<String>,
     pub updated_at: DateTime<Utc>,
+    /// When the task was created in its source; orders the hub's task keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<DateTime<Utc>>,
     /// Source fields that are not normalised (mapping `passthrough`), keyed by
     /// the source property name.
     #[serde(default)]

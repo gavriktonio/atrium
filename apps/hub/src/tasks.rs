@@ -8,7 +8,16 @@
 //! sync can drop exactly the rows it did not see (see [`Cache::finish_full`]),
 //! and the hub's own writes also record theirs in `local_seq`, so a sync
 //! response fetched before such a write cannot undo it (see [`Cache::apply`]).
+//!
+//! Each task also gets a short key, `<prefix>-<n>` (`VOP-42`): `n` counts up
+//! per database and is never reused, the prefix names the database. Keys
+//! live in their own tables, which the cache never deletes from, so a task
+//! keeps its key through edits, project moves, a remapped database or a
+//! full resync, and a deleted task's key never moves to another task. A
+//! database is numbered at the end of its first full pass, oldest task
+//! first; later tasks get the next number as they arrive.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -73,7 +82,94 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "tasks/0002_local_seq",
         sql: "ALTER TABLE tasks ADD COLUMN local_seq INTEGER;",
     },
+    // Task keys (see the module docs). `title` is the task's latest title,
+    // for messages about a key whose task is gone.
+    Migration {
+        name: "tasks/0003_keys",
+        sql: "CREATE TABLE task_keys (
+              connector TEXT NOT NULL,
+              account TEXT NOT NULL,
+              container_id TEXT NOT NULL,
+              external_id TEXT NOT NULL,
+              n INTEGER NOT NULL,
+              title TEXT NOT NULL,
+              PRIMARY KEY (connector, account, container_id, external_id),
+              UNIQUE (connector, account, container_id, n)
+          );
+          CREATE TABLE task_key_spaces (
+              connector TEXT NOT NULL,
+              account TEXT NOT NULL,
+              container_id TEXT NOT NULL,
+              next_n INTEGER NOT NULL DEFAULT 1,
+              ready INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (connector, account, container_id)
+          );
+          CREATE TABLE task_key_prefixes (
+              prefix TEXT PRIMARY KEY COLLATE NOCASE,
+              connector TEXT NOT NULL,
+              account TEXT NOT NULL,
+              container_id TEXT NOT NULL,
+              is_primary INTEGER NOT NULL
+          );",
+    },
 ];
+
+/// A database's key prefix (`VOP`). Old prefixes stay as aliases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyPrefix {
+    pub prefix: String,
+    pub container: ContainerRef,
+    pub primary: bool,
+}
+
+/// A database whose tasks need a key prefix: its name, and the prefix its
+/// mapping asks for, if any.
+#[derive(Debug, Clone)]
+pub struct PrefixWant {
+    pub container: ContainerRef,
+    pub name: String,
+    pub explicit: Option<String>,
+}
+
+/// The task a key's number stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keyed {
+    pub source: SourceRef,
+    /// Its latest title.
+    pub title: String,
+    /// Still in the cache (not deleted or trashed in its source).
+    pub live: bool,
+}
+
+/// Whether `p` can be a key prefix: 1–6 ASCII letters.
+pub fn valid_prefix(p: &str) -> bool {
+    (1..=6).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// Prefixes to try for a database called `name`: its first 3, 4, 5 and 6
+/// letters, then the first 3 plus B, C, ... Z.
+fn prefix_candidates(name: &str) -> Vec<String> {
+    let letters: String = name
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let letters = if letters.is_empty() {
+        "T".to_owned()
+    } else {
+        letters
+    };
+    let base: String = letters.chars().take(3).collect();
+    let mut out: Vec<String> = (3..=6)
+        .filter(|&n| n <= letters.len())
+        .map(|n| letters[..n].to_owned())
+        .collect();
+    if out.is_empty() {
+        out.push(letters);
+    }
+    out.extend(('B'..='Z').map(|c| format!("{base}{c}")));
+    out
+}
 
 /// Which cached tasks a read returns. Every field narrows the result; the
 /// defaults return all open tasks.
@@ -228,7 +324,119 @@ fn upsert_row(conn: &Connection, task: &Task, seq: i64, writer: Writer) -> anyho
             params![c.connector, c.account, c.container_id, s.external_id, seq],
         )?;
     }
+    key_task(conn, task, changed > 0)?;
     Ok(changed > 0)
+}
+
+/// Keeps `task`'s key current, inside the caller's transaction: refreshes
+/// its title when the content changed, and gives it the next number if it
+/// has none and its database is numbered.
+fn key_task(conn: &Connection, task: &Task, changed: bool) -> rusqlite::Result<()> {
+    let s = &task.source;
+    let c = &s.container;
+    let keyed = conn
+        .query_row(
+            "SELECT 1 FROM task_keys
+             WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
+            params![c.connector, c.account, c.container_id, s.external_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if keyed {
+        if changed {
+            conn.execute(
+                "UPDATE task_keys SET title = ?5
+                 WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
+                params![
+                    c.connector,
+                    c.account,
+                    c.container_id,
+                    s.external_id,
+                    task.title
+                ],
+            )?;
+        }
+        return Ok(());
+    }
+    let n: Option<i64> = conn
+        .query_row(
+            "UPDATE task_key_spaces SET next_n = next_n + 1
+             WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND ready = 1
+             RETURNING next_n - 1",
+            params![c.connector, c.account, c.container_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(n) = n {
+        conn.execute(
+            "INSERT INTO task_keys (connector, account, container_id, external_id, n, title)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                c.connector,
+                c.account,
+                c.container_id,
+                s.external_id,
+                n,
+                task.title
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Numbers every unkeyed task of `c`, oldest first (by creation time, then
+/// id), and marks the database numbered, so later tasks are keyed as they
+/// arrive. Run at the end of each full pass; a no-op once all have keys.
+fn number_container(conn: &Connection, c: &ContainerRef) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO task_key_spaces (connector, account, container_id) VALUES (?1, ?2, ?3)
+         ON CONFLICT DO NOTHING",
+        params![c.connector, c.account, c.container_id],
+    )?;
+    let unkeyed: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT t.external_id, t.title FROM tasks t
+             WHERE t.connector = ?1 AND t.account = ?2 AND t.container_id = ?3
+               AND NOT EXISTS (SELECT 1 FROM task_keys k
+                               WHERE k.connector = t.connector AND k.account = t.account
+                                 AND k.container_id = t.container_id
+                                 AND k.external_id = t.external_id)
+             ORDER BY julianday(json_extract(t.task, '$.created_at')) IS NULL,
+                      julianday(json_extract(t.task, '$.created_at')), t.external_id",
+        )?;
+        stmt.query_map(params![c.connector, c.account, c.container_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    let mut n: i64 = conn.query_row(
+        "SELECT next_n FROM task_key_spaces
+         WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
+        params![c.connector, c.account, c.container_id],
+        |r| r.get(0),
+    )?;
+    for (external_id, title) in unkeyed {
+        conn.execute(
+            "INSERT INTO task_keys (connector, account, container_id, external_id, n, title)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                c.connector,
+                c.account,
+                c.container_id,
+                external_id,
+                n,
+                title
+            ],
+        )?;
+        n += 1;
+    }
+    conn.execute(
+        "UPDATE task_key_spaces SET next_n = ?4, ready = 1
+         WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
+        params![c.connector, c.account, c.container_id, n],
+    )?;
+    Ok(())
 }
 
 fn ensure_state(conn: &Connection, c: &ContainerRef) -> rusqlite::Result<usize> {
@@ -586,6 +794,7 @@ impl Cache {
              WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND seq <= ?4",
             params![c.connector, c.account, c.container_id, mark.0],
         )?;
+        number_container(&tx, c)?;
         ensure_state(&tx, c)?;
         tx.execute(
             "UPDATE task_sync_state
@@ -668,6 +877,218 @@ impl Cache {
         tx.commit()?;
         Ok(dropped)
     }
+
+    /// Numbers `c` now, as the end of a full pass does.
+    #[cfg(test)]
+    pub fn number(&self, c: &ContainerRef) -> anyhow::Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        number_container(&tx, c)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The key (`VOP-42`) of each of `sources` that has one, by source.
+    /// Tasks whose database has no prefix yet have none.
+    pub fn keys_of<'a>(
+        &self,
+        sources: impl IntoIterator<Item = &'a SourceRef>,
+    ) -> anyhow::Result<HashMap<SourceRef, String>> {
+        let mut containers: Vec<&ContainerRef> = Vec::new();
+        let wanted: Vec<&SourceRef> = sources.into_iter().collect();
+        for s in &wanted {
+            if !containers.contains(&&s.container) {
+                containers.push(&s.container);
+            }
+        }
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT k.external_id, p.prefix || '-' || k.n FROM task_keys k
+             JOIN task_key_prefixes p
+               ON p.connector = k.connector AND p.account = k.account
+              AND p.container_id = k.container_id AND p.is_primary = 1
+             WHERE k.connector = ?1 AND k.account = ?2 AND k.container_id = ?3",
+        )?;
+        let mut by_container: HashMap<&ContainerRef, HashMap<String, String>> = HashMap::new();
+        for c in containers {
+            let keys = stmt
+                .query_map(params![c.connector, c.account, c.container_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            by_container.insert(c, keys);
+        }
+        Ok(wanted
+            .into_iter()
+            .filter_map(|s| {
+                let key = by_container.get(&s.container)?.get(&s.external_id)?;
+                Some((s.clone(), key.clone()))
+            })
+            .collect())
+    }
+
+    /// Every key prefix, primary ones first.
+    pub fn prefixes(&self) -> anyhow::Result<Vec<KeyPrefix>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT prefix, connector, account, container_id, is_primary FROM task_key_prefixes
+             ORDER BY is_primary DESC, prefix",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(KeyPrefix {
+                prefix: r.get(0)?,
+                container: ContainerRef {
+                    connector: r.get(1)?,
+                    account: r.get(2)?,
+                    container_id: r.get(3)?,
+                },
+                primary: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The task number `n` stands for in `container`, if it was ever given.
+    pub fn keyed(&self, container: &ContainerRef, n: i64) -> anyhow::Result<Option<Keyed>> {
+        let c = container;
+        let row: Option<(String, String, bool)> = self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT k.external_id, k.title,
+                        EXISTS (SELECT 1 FROM tasks t
+                                WHERE t.connector = k.connector AND t.account = k.account
+                                  AND t.container_id = k.container_id
+                                  AND t.external_id = k.external_id)
+                 FROM task_keys k
+                 WHERE k.connector = ?1 AND k.account = ?2 AND k.container_id = ?3 AND k.n = ?4",
+                params![c.connector, c.account, c.container_id, n],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(external_id, title, live)| Keyed {
+            source: SourceRef {
+                container: c.clone(),
+                external_id,
+            },
+            title,
+            live,
+        }))
+    }
+
+    /// Cached tasks whose source id is `external_id` (one, unless two
+    /// accounts share a page).
+    pub fn find_external(&self, external_id: &str) -> anyhow::Result<Vec<SourceRef>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT connector, account, container_id FROM tasks WHERE external_id = ?1")?;
+        let rows = stmt.query_map([external_id], |r| {
+            Ok(SourceRef {
+                container: ContainerRef {
+                    connector: r.get(0)?,
+                    account: r.get(1)?,
+                    container_id: r.get(2)?,
+                },
+                external_id: external_id.to_owned(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Gives each wanted database a primary key prefix: the one its mapping
+    /// asks for, else the one it already has, else one derived from its
+    /// name. A prefix is never taken from the database that had it, so a
+    /// replaced one stays an alias. Returns problems to log (an invalid or
+    /// taken explicit prefix keeps the current one).
+    pub fn ensure_prefixes(&self, wants: &[PrefixWant]) -> anyhow::Result<Vec<String>> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let mut problems = Vec::new();
+        for w in wants {
+            let c = &w.container;
+            let owner = |p: &str| -> rusqlite::Result<Option<(ContainerRef, bool)>> {
+                tx.query_row(
+                    "SELECT connector, account, container_id, is_primary
+                     FROM task_key_prefixes WHERE prefix = ?1",
+                    [p],
+                    |r| {
+                        Ok((
+                            ContainerRef {
+                                connector: r.get(0)?,
+                                account: r.get(1)?,
+                                container_id: r.get(2)?,
+                            },
+                            r.get(3)?,
+                        ))
+                    },
+                )
+                .optional()
+            };
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT prefix FROM task_key_prefixes
+                     WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND is_primary = 1",
+                    params![c.connector, c.account, c.container_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let explicit = w
+                .explicit
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty());
+            let mut chosen: Option<String> = None;
+            if let Some(e) = explicit {
+                let e = e.to_ascii_uppercase();
+                match owner(&e)? {
+                    _ if !valid_prefix(&e) => problems.push(format!(
+                        "key_prefix {e:?} of {:?} is not 1-6 letters; keeping the current one",
+                        w.name
+                    )),
+                    Some((other, _)) if &other != c => problems.push(format!(
+                        "key_prefix {e:?} of {:?} is already used by another database; \
+                         keeping the current one",
+                        w.name
+                    )),
+                    _ => chosen = Some(e),
+                }
+            }
+            let chosen = match (chosen, current) {
+                (Some(e), Some(cur)) if e.eq_ignore_ascii_case(&cur) => continue,
+                (Some(e), _) => e,
+                (None, Some(_)) => continue,
+                (None, None) => {
+                    let mut pick = None;
+                    for cand in prefix_candidates(&w.name) {
+                        if owner(&cand)?.is_none() {
+                            pick = Some(cand);
+                            break;
+                        }
+                    }
+                    match pick {
+                        Some(p) => p,
+                        None => {
+                            problems.push(format!("no free key prefix for {:?}", w.name));
+                            continue;
+                        }
+                    }
+                }
+            };
+            tx.execute(
+                "UPDATE task_key_prefixes SET is_primary = 0
+                 WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
+                params![c.connector, c.account, c.container_id],
+            )?;
+            tx.execute(
+                "INSERT INTO task_key_prefixes (prefix, connector, account, container_id, is_primary)
+                 VALUES (?1, ?2, ?3, ?4, 1)
+                 ON CONFLICT (prefix) DO UPDATE SET is_primary = 1",
+                params![chosen, c.connector, c.account, c.container_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(problems)
+    }
 }
 
 // ---- CLI: `atrium-hub tasks ...` ----
@@ -719,6 +1140,8 @@ pub async fn run(
                 );
             }
             hub.connector().set_directory(reg.directory());
+            let wants = crate::sync::prefix_wants(&reg, |c| hub.connector().key_prefix(c));
+            crate::sync::assign_prefixes(&cache, wants).await;
             let report = crate::sync::pass(
                 hub.connector(),
                 &cache,
@@ -840,6 +1263,7 @@ pub(crate) mod tests {
             assignees: vec![],
             url: None,
             updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
+            created_at: None,
             extra: Default::default(),
         }
     }
@@ -1342,5 +1766,164 @@ pub(crate) mod tests {
             ["A", "Calendar thing"]
         );
         assert!(cache.state(&b).unwrap().is_none());
+    }
+
+    /// A full pass over `tasks`: everything not in it is deleted, and the
+    /// database gets numbered.
+    fn full_pass(cache: &Cache, c: &ContainerRef, tasks: Vec<Task>) {
+        let mark = cache.mark().unwrap();
+        cache.apply(c, &changes(tasks, vec![], "c"), mark).unwrap();
+        cache.finish_full(c, true, mark, "fp", Utc::now()).unwrap();
+    }
+
+    fn created(mut t: Task, at: &str) -> Task {
+        t.created_at = Some(at.parse().unwrap());
+        t
+    }
+
+    fn want(c: &ContainerRef, name: &str, explicit: Option<&str>) -> PrefixWant {
+        PrefixWant {
+            container: c.clone(),
+            name: name.into(),
+            explicit: explicit.map(Into::into),
+        }
+    }
+
+    fn key(cache: &Cache, t: &Task) -> Option<String> {
+        cache.keys_of([&t.source]).unwrap().remove(&t.source)
+    }
+
+    #[test]
+    fn keys_are_numbered_oldest_first_and_never_reused() {
+        let cache = cache();
+        let c = container("work", "ds1");
+        cache
+            .ensure_prefixes(&[want(&c, "VOPUS Development Planning", None)])
+            .unwrap();
+        let a = created(task(&c, "a", "Newest"), "2026-03-01T10:00:00Z");
+        let b = created(task(&c, "b", "Oldest"), "2025-01-01T10:00:00Z");
+        let undated = task(&c, "c", "Undated");
+        cache
+            .apply(
+                &c,
+                &changes(vec![a.clone(), b.clone(), undated.clone()], vec![], "c0"),
+                cache.mark().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(key(&cache, &a), None, "no keys before the first full pass");
+
+        full_pass(&cache, &c, vec![a.clone(), b.clone(), undated.clone()]);
+        assert_eq!(key(&cache, &b).as_deref(), Some("VOP-1"));
+        assert_eq!(key(&cache, &a).as_deref(), Some("VOP-2"));
+        assert_eq!(
+            key(&cache, &undated).as_deref(),
+            Some("VOP-3"),
+            "undated last"
+        );
+
+        // A new task gets the next number as it arrives, and keeps it.
+        let d = task(&c, "d", "Arrived later");
+        cache.upsert(&d).unwrap();
+        assert_eq!(key(&cache, &d).as_deref(), Some("VOP-4"));
+        let mut renamed = a.clone();
+        renamed.title = "Renamed".into();
+        renamed.updated_at = "2026-11-02T10:00:00Z".parse().unwrap();
+        cache.upsert(&renamed).unwrap();
+        assert_eq!(key(&cache, &renamed).as_deref(), Some("VOP-2"));
+
+        // A deleted task's number is not reused, and it comes back with it.
+        full_pass(
+            &cache,
+            &c,
+            vec![renamed.clone(), b.clone(), undated.clone()],
+        );
+        let gone = cache.keyed(&c, 4).unwrap().unwrap();
+        assert_eq!((gone.title.as_str(), gone.live), ("Arrived later", false));
+        let e = task(&c, "e", "Newer still");
+        cache.upsert(&e).unwrap();
+        assert_eq!(key(&cache, &e).as_deref(), Some("VOP-5"));
+        cache.upsert(&d).unwrap();
+        assert_eq!(key(&cache, &d).as_deref(), Some("VOP-4"));
+        assert!(cache.keyed(&c, 4).unwrap().unwrap().live);
+        assert_eq!(cache.keyed(&c, 9).unwrap(), None);
+    }
+
+    #[test]
+    fn keys_survive_an_unmapped_and_remapped_database() {
+        let cache = cache();
+        let c = container("work", "ds1");
+        cache
+            .ensure_prefixes(&[want(&c, "Sprint board", None)])
+            .unwrap();
+        let a = task(&c, "a", "One");
+        full_pass(&cache, &c, vec![a.clone()]);
+        assert_eq!(key(&cache, &a).as_deref(), Some("SPR-1"));
+        cache.retain_containers("notion", &[]).unwrap();
+        assert_eq!(cache.get(&a.source).unwrap().map(|t| t.title), None);
+        full_pass(&cache, &c, vec![a.clone(), task(&c, "b", "Two")]);
+        assert_eq!(key(&cache, &a).as_deref(), Some("SPR-1"));
+        assert_eq!(key(&cache, &task(&c, "b", "Two")).as_deref(), Some("SPR-2"));
+    }
+
+    #[test]
+    fn prefixes_are_derived_unique_and_old_ones_stay_aliases() {
+        let cache = cache();
+        let (a, b, d) = (
+            container("work", "a"),
+            container("work", "b"),
+            container("personal", "d"),
+        );
+        let problems = cache
+            .ensure_prefixes(&[
+                want(&a, "VOPUS Development Planning", None),
+                want(&b, "VOPUS Archive", None),
+                want(&d, "v2", None),
+            ])
+            .unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let primary = |c: &ContainerRef| {
+            cache
+                .prefixes()
+                .unwrap()
+                .into_iter()
+                .find(|k| k.primary && &k.container == c)
+                .map(|k| k.prefix)
+        };
+        assert_eq!(primary(&a).as_deref(), Some("VOP"));
+        assert_eq!(primary(&b).as_deref(), Some("VOPU"));
+        assert_eq!(primary(&d).as_deref(), Some("V"));
+
+        // A rename of the database changes nothing; an explicit prefix does,
+        // and the old one stays an alias nobody else can take.
+        cache.ensure_prefixes(&[want(&a, "Renamed", None)]).unwrap();
+        assert_eq!(primary(&a).as_deref(), Some("VOP"));
+        cache
+            .ensure_prefixes(&[want(&a, "Renamed", Some("vp"))])
+            .unwrap();
+        assert_eq!(primary(&a).as_deref(), Some("VP"));
+        let aliases: Vec<String> = cache
+            .prefixes()
+            .unwrap()
+            .into_iter()
+            .filter(|k| k.container == a)
+            .map(|k| k.prefix)
+            .collect();
+        assert_eq!(aliases, ["VP", "VOP"]);
+        // Going back to an alias is not "taken": it becomes primary again.
+        let problems = cache
+            .ensure_prefixes(&[want(&a, "Renamed", Some("VOP"))])
+            .unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(primary(&a).as_deref(), Some("VOP"));
+        let problems = cache
+            .ensure_prefixes(&[want(&b, "x", Some("VOP"))])
+            .unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(primary(&b).as_deref(), Some("VOPU"));
+        let problems = cache
+            .ensure_prefixes(&[want(&b, "x", Some("TOOLONGX"))])
+            .unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(primary(&b).as_deref(), Some("VOPU"));
     }
 }

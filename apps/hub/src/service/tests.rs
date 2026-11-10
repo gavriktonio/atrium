@@ -75,6 +75,7 @@ fn task(c: &ContainerRef, id: &str, title: &str, due: Option<NaiveDate>) -> Task
         assignees: vec!["anton".into()],
         url: None,
         updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
+        created_at: None,
         extra: Default::default(),
     }
 }
@@ -357,6 +358,7 @@ async fn setup() -> Setup {
             project: Some("HOME".into()),
             people: vec!["anton".into()],
             project_id: Some("home".into()),
+            key_prefix: None,
         }],
         read_only: vec![Target {
             container: work.clone(),
@@ -364,6 +366,7 @@ async fn setup() -> Setup {
             project: Some("HARBOR".into()),
             people: vec![],
             project_id: Some("harbor".into()),
+            key_prefix: None,
         }],
         discovered: vec![],
         refreshed_at: Some(Utc::now()),
@@ -698,6 +701,275 @@ async fn review_flags_open_tasks_by_their_fields_alone() {
         .call("GET", "/v1/tasks/review?project=home", &work, None)
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// Gives both test databases prefixes (`TAS`, `SPR`) and numbers them:
+/// TAS-1 is "Fix the gutter", TAS-2 "Pay the rent", TAS-3 "Water the plants".
+fn number_tasks(s: &Setup) {
+    let want = |c: &ContainerRef, name: &str| crate::tasks::PrefixWant {
+        container: c.clone(),
+        name: name.into(),
+        explicit: None,
+    };
+    let problems = s
+        .api
+        .tasks
+        .ensure_prefixes(&[want(&s.personal, "Tasks"), want(&s.work, "Sprint board")])
+        .unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    s.api.tasks.number(&s.personal).unwrap();
+    s.api.tasks.number(&s.work).unwrap();
+}
+
+#[tokio::test]
+async fn tasks_are_named_by_key_notion_url_or_page_id() {
+    let s = setup().await;
+    number_tasks(&s);
+    let reader = s.token("reader", &["tasks:read:personal"]);
+    let (_, list) = s.call("GET", "/v1/tasks", &reader, None).await;
+    let keys: Vec<&str> = list["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys.len(), 3);
+    assert!(keys.iter().all(|k| k.starts_with("TAS-")), "{keys:?}");
+
+    let page = OLD_PAGE.replace('-', "");
+    let url = format!("https:%2F%2Fwww.notion.so%2FFix-the-gutter-{page}%3Fpvs%3D4");
+    for name in [
+        "TAS-1",
+        "tas-1",
+        "%23TAS1",
+        "TAS-001",
+        page.as_str(),
+        OLD_PAGE,
+        url.as_str(),
+    ] {
+        let (status, body) = s
+            .call("GET", &format!("/v1/tasks/{name}"), &reader, None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert_eq!(body["title"], "Fix the gutter", "{name}");
+        assert_eq!(body["key"], "TAS-1", "{name}");
+    }
+    let (_, projects) = s.call("GET", "/v1/projects", &reader, None).await;
+    assert_eq!(projects["databases"][0]["key_prefix"], "TAS");
+
+    for (name, want, text) in [
+        ("TAZ-1", StatusCode::BAD_REQUEST, "did you mean TAS?"),
+        ("TAS-99", StatusCode::NOT_FOUND, "no task TAS-99"),
+        // The work database is not readable: its prefix looks unknown.
+        ("SPR-1", StatusCode::BAD_REQUEST, "the prefixes are TAS"),
+        ("1", StatusCode::BAD_REQUEST, "is not a task key"),
+    ] {
+        let (status, body) = s
+            .call("GET", &format!("/v1/tasks/{name}"), &reader, None)
+            .await;
+        assert_eq!(status, want, "{name}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains(text),
+            "{name}: {body}"
+        );
+    }
+
+    // A deleted task's key says so, with its last title.
+    s.api
+        .tasks
+        .retain_containers("notion", std::slice::from_ref(&s.work))
+        .unwrap();
+    let (status, body) = s.call("GET", "/v1/tasks/TAS-2", &reader, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body["error"],
+        "TAS-2 (\"Pay the rent\") is no longer in Notion"
+    );
+}
+
+#[tokio::test]
+async fn expect_title_refuses_an_update_of_the_wrong_task() {
+    let s = setup().await;
+    number_tasks(&s);
+    let writer = s.token("writer", &["tasks:read:personal", "tasks:write:personal"]);
+    let patch = format!("/v1/pages/{OLD_PAGE}");
+    let (status, body) = s
+        .call(
+            "PATCH",
+            "/v1/tasks/TAS-1",
+            &writer,
+            Some(json!({ "clear_due": true, "expect_title": "pay the RENT" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["error"],
+        "TAS-1 is \"Fix the gutter\", which does not contain \"pay the rent\": nothing was changed"
+    );
+    let (status, _) = s
+        .call(
+            "PATCH",
+            "/v1/tasks/TAS-1",
+            &writer,
+            Some(json!({ "clear_due": true, "expect_title": "  " })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(s.requests("PATCH", &patch).await, 0, "nothing was sent");
+
+    let (status, body) = s
+        .call(
+            "PATCH",
+            "/v1/tasks/tas-1",
+            &writer,
+            Some(json!({ "clear_due": true, "expect_title": "fix  the gutter" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "sent", "{body}");
+    assert_eq!(body["task"]["key"], "TAS-1", "{body}");
+    assert_eq!(s.requests("PATCH", &patch).await, 1);
+}
+
+#[test]
+fn keys_page_ids_and_near_misses_parse() {
+    use super::{one_edit, page_id, parse_key};
+    let key = |s: &str| parse_key(s);
+    assert_eq!(key("VOP-42"), Some(("VOP".into(), 42)));
+    assert_eq!(key("#vop042"), Some(("VOP".into(), 42)));
+    for bad in [
+        "VOP-",
+        "-42",
+        "VOP42X",
+        "TOOLONG-1",
+        "V0P-1",
+        "VOP-12345678",
+        "42",
+        "VOP--1",
+    ] {
+        assert_eq!(key(bad), None, "{bad}");
+    }
+    let id = "c0000000-0000-4000-8000-0000000000b1";
+    assert_eq!(page_id(id).as_deref(), Some(id));
+    assert_eq!(
+        page_id(&id.replace('-', "").to_uppercase()).as_deref(),
+        Some(id)
+    );
+    assert_eq!(
+        page_id("https://www.notion.so/team/Fix-the-gutter-c00000000000400080000000000000b1?pvs=4")
+            .as_deref(),
+        Some(id)
+    );
+    assert_eq!(
+        page_id(
+            "https://www.notion.so/ws/77ade4f1450f82a08ce20712ef4f3d7e?v=1&p=c00000000000400080000000000000b1&pm=s"
+        )
+        .as_deref(),
+        Some(id),
+        "a database view link names the page in p="
+    );
+    assert_eq!(page_id("c0000000"), None);
+    assert_eq!(page_id("https://www.notion.so/short-abc"), None);
+    assert!(one_edit("VOP", "VPO") && one_edit("VOP", "VO") && one_edit("VOP", "VOPS"));
+    assert!(one_edit("VOP", "VXP") && !one_edit("VOP", "VOP") && !one_edit("VOP", "XRI"));
+}
+
+mod review {
+    use super::super::{ReviewLimits, review_of};
+    use super::*;
+    use atrium_core::model::Priority;
+
+    const LIMITS: ReviewLimits = ReviewLimits {
+        stale_days: 30,
+        idle_days: 14,
+        done_days: 14,
+    };
+
+    fn at(id: &str, edited: &str, f: impl Fn(&mut Task)) -> Task {
+        let mut t = task(&container("work", "ds"), id, id, None);
+        t.updated_at = edited.parse().unwrap();
+        f(&mut t);
+        t
+    }
+
+    fn date() -> NaiveDate {
+        "2026-11-10".parse().unwrap()
+    }
+
+    fn warnings(tasks: &[Task], tz: Tz) -> Vec<(String, Vec<String>)> {
+        review_of(tasks, date(), tz, &[], LIMITS)
+            .flagged
+            .into_iter()
+            .map(|(t, w)| {
+                let w = w.iter().map(|w| {
+                    serde_json::to_value(w)
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                });
+                (t.title.clone(), w.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ages_are_calendar_days_in_the_hub_time_zone() {
+        // 22:30 UTC on 11 Oct is already 12 Oct in Amsterdam (CEST).
+        let tasks = [at("late evening", "2026-10-11T22:30:00Z", |_| {})];
+        let amsterdam: Tz = "Europe/Amsterdam".parse().unwrap();
+        assert!(warnings(&tasks, amsterdam).is_empty(), "29 days there");
+        assert_eq!(
+            warnings(&tasks, Tz::UTC),
+            [("late evening".to_owned(), vec!["stale".to_owned()])],
+            "30 days in UTC"
+        );
+    }
+
+    #[test]
+    fn limits_are_inclusive() {
+        let high = |t: &mut Task| t.priority = Some(Priority::High);
+        let done = |t: &mut Task| t.status = Some(TaskStatus::Done);
+        let tasks = [
+            at("idle 14", "2026-10-27T12:00:00Z", high),
+            at("idle 13", "2026-10-28T12:00:00Z", high),
+            at("stale 30", "2026-10-11T12:00:00Z", |_| {}),
+            at("stale 29", "2026-10-12T12:00:00Z", |_| {}),
+            at("done 14", "2026-10-27T12:00:00Z", done),
+            at("done 15", "2026-10-26T12:00:00Z", done),
+        ];
+        assert_eq!(
+            warnings(&tasks, Tz::UTC),
+            [
+                ("idle 14".to_owned(), vec!["idle_priority".to_owned()]),
+                ("stale 30".to_owned(), vec!["stale".to_owned()]),
+            ]
+        );
+        let r = review_of(&tasks, date(), Tz::UTC, &[], LIMITS);
+        let done: Vec<&str> = r.done.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(done, ["done 14"]);
+    }
+
+    #[test]
+    fn unassigned_needs_an_assignee_field_and_done_tasks_are_capped() {
+        let c = container("work", "ds");
+        let mut tasks = vec![at("nobody", "2026-11-09T12:00:00Z", |t| {
+            t.assignees.clear()
+        })];
+        let r = review_of(&tasks, date(), Tz::UTC, std::slice::from_ref(&c), LIMITS);
+        assert!(r.flagged.is_empty());
+        assert_eq!(r.counts.unassigned, 0);
+        let r = review_of(&tasks, date(), Tz::UTC, &[], LIMITS);
+        assert_eq!(r.counts.unassigned, 1);
+
+        tasks.extend((0..51).map(|i| {
+            at(&format!("d{i}"), "2026-11-09T12:00:00Z", |t| {
+                t.status = Some(TaskStatus::Done)
+            })
+        }));
+        let r = review_of(&tasks, date(), Tz::UTC, &[], LIMITS);
+        assert_eq!((r.done.len(), r.done_truncated), (50, true));
+    }
 }
 
 #[tokio::test]

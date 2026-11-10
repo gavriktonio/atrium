@@ -39,6 +39,7 @@
   - [0011 Rename to Atrium](adr/0011-rename-to-atrium.md)
   - [0012 Connection layer, API as the contract](adr/0012-connection-layer-and-code-mode.md)
   - [0013 The dashboard is the app](adr/0013-dashboard-in-the-app.md)
+  - [0015 Task keys](adr/0015-task-keys.md)
 - [Open questions](open-questions.md)
 
 # Background

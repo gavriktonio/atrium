@@ -364,6 +364,13 @@ impl NotionConnector {
             .remove(&key_of(container));
     }
 
+    /// The `key_prefix` the container's mapping sets, if any.
+    pub fn key_prefix(&self, container: &ContainerRef) -> Option<String> {
+        self.mappings
+            .get(&key_of(container))
+            .and_then(|m| m.key_prefix.clone())
+    }
+
     /// The mapping engine for a container; fetches and caches its schema.
     pub async fn mapper(&self, container: &ContainerRef) -> Result<Arc<TaskMapper>> {
         if container.connector != CONNECTOR_ID {
