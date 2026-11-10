@@ -1,5 +1,6 @@
-//! The desktop-only parts: the menu bar (tray), the capture hotkey, Open at
-//! login, the capture form and the dock icon while the dashboard is open.
+//! The desktop-only parts: the menu bar (tray), the capture and chat
+//! hotkeys, Open at login, the capture form and the dock icon while the
+//! dashboard is open.
 
 use std::sync::Arc;
 
@@ -9,8 +10,9 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use crate::chat::{self, ChatState};
 use crate::flow::{self, Edge, Paths};
 use crate::probe;
 
@@ -32,8 +34,13 @@ pub fn plugins(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
         ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if is_chat_hotkey(app, shortcut) {
+                        chat_now(app);
+                    } else {
                         capture_now(app);
                     }
                 })
@@ -79,6 +86,21 @@ pub fn capture_now(app: &AppHandle) {
     tauri::async_runtime::spawn(flow::capture_selection(app, edge));
 }
 
+pub fn chat_now(app: &AppHandle) {
+    let (app, edge) = (app.clone(), edge(app));
+    tauri::async_runtime::spawn(chat::capture_selection(app, edge));
+}
+
+fn is_chat_hotkey(app: &AppHandle, shortcut: &Shortcut) -> bool {
+    app.try_state::<Arc<Edge>>().is_some_and(|edge| {
+        edge.settings
+            .chat
+            .hotkey
+            .parse::<Shortcut>()
+            .is_ok_and(|s| s == *shortcut)
+    })
+}
+
 /// Shows the dock icon (and the app menu) while the dashboard is open; the
 /// app is menu-bar-only otherwise.
 pub fn dock(app: &AppHandle, visible: bool) {
@@ -113,12 +135,19 @@ fn open_file(path: &std::path::Path) {
     }
 }
 
-fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
+fn build_tray(app: &AppHandle, hotkey: &str, chat_hotkey: &str) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Atrium", true, None::<&str>)?;
     let capture = MenuItem::with_id(
         app,
         "capture",
         format!("Capture selection ({hotkey})"),
+        true,
+        None::<&str>,
+    )?;
+    let chat = MenuItem::with_id(
+        app,
+        "chat",
+        format!("Start chat with selection ({chat_hotkey})"),
         true,
         None::<&str>,
     )?;
@@ -151,6 +180,7 @@ fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
                 &open,
                 &sep()?,
                 &capture,
+                &chat,
                 &review,
                 &sep()?,
                 &send,
@@ -171,6 +201,7 @@ fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
             &open,
             &sep()?,
             &capture,
+            &chat,
             &review,
             &sep()?,
             &send,
@@ -192,6 +223,7 @@ fn build_tray(app: &AppHandle, hotkey: &str) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => crate::dashboard::show(app),
             "capture" => capture_now(app),
+            "chat" => chat_now(app),
             "review" => {
                 tauri::async_runtime::spawn(flow::review_pending(app.clone(), edge(app)));
             }
@@ -238,8 +270,10 @@ pub fn setup(
 
     let data_dir = app.path().app_data_dir()?;
     let hotkey = settings.hotkey.clone();
+    let chat_hotkey = settings.chat.hotkey.clone();
     let edge = Arc::new(Edge::new(settings, paths, hub, platform())?);
     app.manage(edge.clone());
+    app.manage(ChatState::default());
     app.manage(probe::Reports::default());
 
     let handle = app.handle().clone();
@@ -259,13 +293,15 @@ pub fn setup(
     if !std::env::args().any(|a| a == AUTOSTART_ARG) {
         crate::dashboard::show(&handle);
     }
-    build_tray(&handle, &hotkey)?;
-    if let Err(e) = handle.global_shortcut().register(hotkey.as_str()) {
-        tracing::error!(hotkey, error = %e, "cannot register the hotkey");
-        flow::notify(
-            &handle,
-            &format!("Cannot use the hotkey {hotkey}: {e}. Change it in Settings."),
-        );
+    build_tray(&handle, &hotkey, &chat_hotkey)?;
+    for hotkey in [&hotkey, &chat_hotkey] {
+        if let Err(e) = handle.global_shortcut().register(hotkey.as_str()) {
+            tracing::error!(hotkey, error = %e, "cannot register the hotkey");
+            flow::notify(
+                &handle,
+                &format!("Cannot use the hotkey {hotkey}: {e}. Change it in Settings."),
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -6,9 +6,11 @@
 //! - [`Queue`]: captures waiting for the hub, one JSON file each.
 //! - [`flush`]: sends queued captures once the hub is reachable again.
 //! - [`Settings`]: `edge.yaml`, and the cached form options.
+//! - [`chat`]: the "Start chat" popup's models, surfaces and first message.
 //! - [`Dashboard`]: the dashboard's cached [`views`], its [`writes`] and
 //!   the hub's live events.
 
+pub mod chat;
 mod dashboard;
 mod queue;
 mod settings;

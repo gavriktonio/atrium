@@ -20,6 +20,7 @@ that explain why.
 | [0011](0011-rename-to-atrium.md) | lifehub is renamed Atrium | Accepted | all |
 | [0012](0012-connection-layer-and-code-mode.md) | Atrium is a connection layer; the operation catalog (OpenAPI) is the contract; agents with a shell use the `atrium` CLI | Accepted, builds on 0010 | [Hub](../components/hub.md), [Client and CLI](../components/cli.md), [Clients](../clients.md) |
 | [0013](0013-dashboard-in-the-app.md) | The dashboard is the Atrium app (Tauri) on the desktop and Android, not a PWA; Rust owns cache, writes and live events | Accepted, builds on 0009 and 0012 | [Atrium app](../components/edge.md) |
+| [0014](0014-start-chat-from-a-capture.md) | A Start chat popup next to the task form: capture → model + surface → a new T3 thread; Qwen in T3 through Pi; Hermes later | Accepted, builds on 0005 and 0009 | [Chat from a capture](../chat.md), [Atrium app](../components/edge.md) |
 | [0015](0015-task-keys.md) | Tasks get short keys (`VOP-42`) assigned and resolved by the hub, per database, never reused; `expect_title` guards updates | Accepted, builds on 0012 | [Hub](../components/hub.md), [Client and CLI](../components/cli.md) |
 
 ```mermaid
@@ -30,6 +31,7 @@ flowchart LR
   a9 --> a10
   a10 --> a12["0012 connection layer,<br/>API as the contract"]
   a9 & a12 --> a13["0013 dashboard in the app"]
+  a5 & a9 --> a14["0014 start chat<br/>from a capture"]
   a12 --> a15["0015 task keys"]
   a2["0002 hosting"] --> a7["0007 build and deploy"]
 ```

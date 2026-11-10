@@ -195,23 +195,23 @@ fn hide_form(app: &AppHandle) {
     }
 }
 
-/// Reads the selection from the frontmost app (off the main thread), then
-/// opens the form.
-pub async fn capture_selection(app: AppHandle, edge: Arc<Edge>) {
+/// Reads the selection from the frontmost app, off the main thread.
+pub async fn read_capture(edge: &Edge) -> Option<CapturePayload> {
     let platform = edge.platform.clone();
     let limits = edge.limits;
-    let payload = match tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         atrium_capture::capture(platform.as_ref(), &limits)
     })
     .await
-    {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::error!(error = %e, "capture task failed");
-            return;
-        }
-    };
-    open_capture(app, edge, payload).await;
+    .inspect_err(|e| tracing::error!(error = %e, "capture task failed"))
+    .ok()
+}
+
+/// Reads the selection from the frontmost app, then opens the form.
+pub async fn capture_selection(app: AppHandle, edge: Arc<Edge>) {
+    if let Some(payload) = read_capture(&edge).await {
+        open_capture(app, edge, payload).await;
+    }
 }
 
 /// Shows the form for a capture at once, then asks the hub for guesses.

@@ -80,6 +80,8 @@ Split so a Windows backend can follow (ADR 0009).
 - [x] `atrium://capture` URL scheme (Services menu item deferred, ADR 0009)
 - [x] Offline behaviour: queue captures when the hub is unreachable
 - [ ] Windows capture backend (UI Automation) and its probe run
+- [x] Start chat from a capture: popup with model + surface → a new T3 thread; Qwen in T3 through Pi ([ADR 0014](adr/0014-start-chat-from-a-capture.md))
+- [ ] Start chat on Hermes (Discord): needs a kickoff Hermes keeps as one session, and a model choice (own ADR)
 
 ## M4: API, MCP, T3 and Hermes
 Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](clients.md).

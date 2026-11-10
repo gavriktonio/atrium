@@ -7,6 +7,8 @@ use std::path::Path;
 use atrium_core::api::FormOptions;
 use serde::{Deserialize, Serialize};
 
+use crate::chat::ChatSettings;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -18,6 +20,8 @@ pub struct Settings {
     pub context_chars: usize,
     /// Longest selection to send, in characters.
     pub selection_chars: usize,
+    /// The "Start chat" popup.
+    pub chat: ChatSettings,
 }
 
 impl Default for Settings {
@@ -27,6 +31,7 @@ impl Default for Settings {
             hotkey: "Ctrl+Alt+T".into(),
             context_chars: 1_500,
             selection_chars: 10_000,
+            chat: ChatSettings::default(),
         }
     }
 }
@@ -39,6 +44,13 @@ hub_url: http://hermes-live:7410
 hotkey: Ctrl+Alt+T
 context_chars: 1500
 selection_chars: 10000
+# The Start chat popup. Each model is a T3 provider instance and model slug;
+# chats start as T3 threads in chat.t3.project. Defaults:
+#   models: Opus (claudeAgent), Sol (codex), Sonnet (claudeAgent),
+#           Qwen (pi, or piLite without T3's tools: the popup's T3 tools switch)
+#   t3: { command: ~/.t3/bin/t3, project: ~/Atrium/chats }
+chat:
+  hotkey: Ctrl+Alt+C
 ";
 
 impl Settings {
@@ -58,6 +70,10 @@ impl Settings {
         let s: Self = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
         if s.hotkey.trim().is_empty() {
             return Err("hotkey is empty".into());
+        }
+        s.chat.validate()?;
+        if s.chat.hotkey.trim() == s.hotkey.trim() {
+            return Err("chat.hotkey is the same as hotkey".into());
         }
         Ok(s)
     }
@@ -128,6 +144,19 @@ mod tests {
         assert_eq!(Settings::from_yaml("{}").unwrap(), Settings::default());
         assert!(Settings::from_yaml("hub: x").is_err());
         assert!(Settings::from_yaml("hotkey: ' '").is_err());
+        assert!(Settings::from_yaml("chat: { hotkey: Ctrl+Alt+T }").is_err());
+        assert!(Settings::from_yaml("chat: { models: [] }").is_err());
+    }
+
+    #[test]
+    fn chat_settings_merge_with_defaults() {
+        let s = Settings::from_yaml("chat:\n  default_model: Qwen\n  t3: { project: ~/chats }\n")
+            .unwrap();
+        assert_eq!(s.chat.default_label(), "Qwen");
+        assert_eq!(s.chat.t3.project, "~/chats");
+        assert_eq!(s.chat.t3.command, "~/.t3/bin/t3");
+        assert_eq!(s.chat.hotkey, "Ctrl+Alt+C");
+        assert_eq!(s.chat.models.len(), 4);
     }
 
     #[test]
