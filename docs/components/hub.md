@@ -15,7 +15,7 @@ its operation catalog is the contract ([ADR 0012](../adr/0012-connection-layer-a
 | Decisions | [0002](../adr/0002-hosting-and-isolation.md) hosting, [0007](../adr/0007-build-and-deploy.md) build, deploy and write path, [0009](../adr/0009-cross-platform-edge-app.md) capture API, [0010](../adr/0010-api-access-and-mcp.md) tokens and MCP, [0012](../adr/0012-connection-layer-and-code-mode.md) operation catalog |
 | Runs at | `http://hermes-live:7410` (tailnet only); `/health`, `/v1`, `/v1/openapi.json`, `/mcp` |
 | Operate it | [Deploy runbook](../deploy.md) |
-| Status | Running: sync, task cache, capture API, REST, SSE, MCP, knowledge ingest |
+| Status | Running: sync, task cache, capture API, REST, SSE, MCP, knowledge ingest; calendars built, to be set up ([calendars](calendar.md)) |
 
 ## Inside the process
 
@@ -33,6 +33,7 @@ flowchart TB
     cache[("task cache<br/>tasks.rs")]
     reg[("registry + people<br/>registry.rs")]
     sug[("suggestions<br/>suggestions.rs")]
+    meet[("meeting cache<br/>meetings.rs")]
     kb[("knowledge base<br/>knowledge.rs → atrium-kb")]
     outbox[("outbox + audit log<br/>atrium-store")]
   end
@@ -41,17 +42,21 @@ flowchart TB
     rr["registry refresh, 30 min"]
     flush["outbox flush, 1 min"]
     ingest["knowledge ingest, 6 h"]
+    cal["calendars, 60 s<br/>calendar.rs"]
   end
   ops -. "mounts" .-> rest & sse
   ops -. "names" .-> mcp
   rest & mcp & sse --> auth --> svc
-  svc --> cache & reg & sug & kb & outbox
+  svc --> cache & reg & sug & kb & outbox & meet
   sync --> cache
   rr --> reg
   flush --> outbox
   ingest --> kb
-  outbox -- "notion.rs" --> notion["Notion"]
+  cal --> meet & outbox
+  outbox -- "notion.rs, calendar.rs" --> notion["Notion"]
+  outbox -- "calendar.rs" --> google["Google Calendar"]
   sync -- "read-only" --> notion
+  cal -- "read" --> notion & google
 ```
 
 REST and MCP are thin wrappers over the same `service` functions, so they
@@ -92,7 +97,8 @@ Reads never wait for Notion. `sync.rs` copies every task of every mapped
 data source into the local cache every 60 s, incrementally by cursor, with
 an hourly full pass that catches deleted and trashed pages. `today`,
 `list_tasks`, `review_tasks` and the dashboard read the cache. Sync is
-read-only, so read-only accounts are synced too.
+read-only, so read-only accounts are synced too. Calendar entries have
+their own cache, synced the same way ([calendars](calendar.md)).
 
 `tasks.review` (`GET /v1/tasks/review?project=`) reviews one project's
 list from the cached fields alone. It flags open tasks that are
@@ -157,6 +163,10 @@ sequenceDiagram
   S-->>C: sent / queued / failed
 ```
 
+Calendar writes use the same outbox under `notion-calendar:<account>` and
+`google:<account>` (the projection to Google too), sent by `calendar.rs`
+([calendars](calendar.md)).
+
 Enqueueing the same key twice is a no-op, and the Notion connector makes the
 create itself idempotent ([Notion connector](notion.md#idempotent-creates)).
 Writes wait up to 20 s for Notion before answering `queued`.
@@ -185,6 +195,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `tokens/0001_init` | tokens |
 | `knowledge/0001_pages`, `kb/0001_init` | knowledge base |
 | `notion/0001_idempotency` | Notion idempotency store |
+| `meetings/0001_cache`, `meetings/0002_projection` | meeting cache and the Google projection ([calendars](calendar.md)) |
 
 ## CLI
 
@@ -196,11 +207,12 @@ Each module registers its own migrations in `atrium-store`, named
 | `--check-config` | validate config and secrets (the deploy gate) |
 | `openapi` | print the OpenAPI document (needs no config) |
 | `backup`, `verify <file>` | online backup; integrity check of a copy |
-| `token create\|list\|revoke` | client tokens |
+| `token create\|list\|grant\|revoke` | client tokens; `grant` adds scopes to an existing one |
 | `tasks today\|list\|sync` | the task cache |
 | `notion discover\|draft-mapping\|tasks\|create-task` | Notion: discovery, mapping drafts, tasks; writes go through the outbox |
 | `registry` | what the capture form will offer |
 | `kb ingest\|search\|stats` | the knowledge base |
+| `calendar sync\|status\|list\|project\|flush` | calendars and the Google projection ([calendars](calendar.md)) |
 
 ## Related
 
@@ -208,5 +220,5 @@ Each module registers its own migrations in `atrium-store`, named
 - [Client and CLI](cli.md): `atrium-client` and the `atrium` command
 - [OpenAPI document](../api/openapi.json): the contract, generated from the catalog
 - [Deploy runbook](../deploy.md): build, provision, deploy, back up
-- [Notion connector](notion.md), [AI and knowledge base](ai-kb.md)
+- [Notion connector](notion.md), [AI and knowledge base](ai-kb.md), [Calendars and meetings](calendar.md)
 - API types: [`crates/core/src/api.rs`](../../crates/core/src/api.rs)

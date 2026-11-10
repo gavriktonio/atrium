@@ -75,6 +75,12 @@ pub enum Scope {
     Search,
     /// `events`: the live event stream.
     Events,
+    /// `meetings:read` or `meetings:read:<account>`: calendar entries of a
+    /// Notion or Google account (ADR 0016).
+    MeetingsRead(Option<String>),
+    /// `meetings:write` or `meetings:write:<account>`: calendar writes
+    /// through the outbox.
+    MeetingsWrite(Option<String>),
 }
 
 fn valid_account(a: &str) -> bool {
@@ -104,16 +110,23 @@ impl FromStr for Scope {
             "capture" => Self::Capture,
             "search" => Self::Search,
             "events" => Self::Events,
+            "meetings:read" => Self::MeetingsRead(None),
+            "meetings:write" => Self::MeetingsWrite(None),
             _ => {
                 if let Some(a) = s.strip_prefix("tasks:read:") {
                     Self::TasksRead(account(a)?)
                 } else if let Some(a) = s.strip_prefix("tasks:write:") {
                     Self::TasksWrite(account(a)?)
+                } else if let Some(a) = s.strip_prefix("meetings:read:") {
+                    Self::MeetingsRead(account(a)?)
+                } else if let Some(a) = s.strip_prefix("meetings:write:") {
+                    Self::MeetingsWrite(account(a)?)
                 } else {
                     return Err(format!(
                         "unknown scope {s:?} (known: *, tasks:read[:<account>], \
                          tasks:write[:<account>], suggestions:write, suggestions:review, \
-                         capture, search, events)"
+                         capture, search, events, meetings:read[:<account>], \
+                         meetings:write[:<account>])"
                     ));
                 }
             }
@@ -134,6 +147,10 @@ impl fmt::Display for Scope {
             Self::Capture => f.write_str("capture"),
             Self::Search => f.write_str("search"),
             Self::Events => f.write_str("events"),
+            Self::MeetingsRead(None) => f.write_str("meetings:read"),
+            Self::MeetingsRead(Some(a)) => write!(f, "meetings:read:{a}"),
+            Self::MeetingsWrite(None) => f.write_str("meetings:write"),
+            Self::MeetingsWrite(Some(a)) => write!(f, "meetings:write:{a}"),
         }
     }
 }
@@ -145,7 +162,9 @@ impl Scope {
         match (self, wanted) {
             (Self::All, _) => true,
             (Self::TasksRead(None), Self::TasksRead(_))
-            | (Self::TasksWrite(None), Self::TasksWrite(_)) => true,
+            | (Self::TasksWrite(None), Self::TasksWrite(_))
+            | (Self::MeetingsRead(None), Self::MeetingsRead(_))
+            | (Self::MeetingsWrite(None), Self::MeetingsWrite(_)) => true,
             _ => self == wanted,
         }
     }
@@ -210,6 +229,15 @@ impl Principal {
         I::Item: AsRef<str>,
     {
         self.accounts(all, |a| Scope::TasksRead(Some(a)))
+    }
+
+    /// The accounts out of `all` whose calendar entries the caller may read.
+    pub fn meeting_accounts<I>(&self, all: I) -> Vec<String>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.accounts(all, |a| Scope::MeetingsRead(Some(a)))
     }
 
     /// The accounts out of `all` the caller may write tasks to.
@@ -407,6 +435,34 @@ impl Store {
 
     /// Revokes the active token called `name`. Returns false if there is none.
     /// Takes effect on the next request.
+    /// Adds scopes to an active token; returns its scopes afterwards, or
+    /// None when there is no active token by that name.
+    pub fn grant(&self, name: &str, add: &[Scope]) -> anyhow::Result<Option<Vec<Scope>>> {
+        let conn = self.db.conn()?;
+        let current: Option<String> = conn
+            .query_row(
+                "SELECT scopes FROM api_tokens WHERE name = ?1 AND revoked_at IS NULL",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(None);
+        };
+        let mut scopes = decode_scopes(&current);
+        for s in add {
+            if !scopes.contains(s) {
+                scopes.push(s.clone());
+            }
+        }
+        let names: Vec<String> = scopes.iter().map(Scope::to_string).collect();
+        conn.execute(
+            "UPDATE api_tokens SET scopes = ?2 WHERE name = ?1 AND revoked_at IS NULL",
+            params![name, serde_json::to_string(&names)?],
+        )?;
+        Ok(Some(scopes))
+    }
+
     pub fn revoke(&self, name: &str) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
             "UPDATE api_tokens SET revoked_at = ?2 WHERE name = ?1 AND revoked_at IS NULL",
@@ -472,7 +528,8 @@ pub enum TokenCommand {
         /// as the actor of its writes.
         name: String,
         /// A scope: *, tasks:read[:<account>], tasks:write[:<account>],
-        /// suggestions:write, suggestions:review, capture, search, events.
+        /// suggestions:write, suggestions:review, capture, search, events,
+        /// meetings:read[:<account>], meetings:write[:<account>].
         #[arg(long = "scope", required = true)]
         scopes: Vec<Scope>,
         /// Let the token expire after this many days.
@@ -486,6 +543,13 @@ pub enum TokenCommand {
     },
     /// List tokens (no secrets).
     List,
+    /// Add scopes to an existing token (e.g. `meetings:read` for a paired
+    /// device). Takes effect on the next request.
+    Grant {
+        name: String,
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<Scope>,
+    },
     /// Revoke a token by name. Takes effect on the next request.
     Revoke { name: String },
 }
@@ -526,6 +590,46 @@ fn fmt_time(t: Option<DateTime<Utc>>) -> String {
     t.map_or_else(|| "-".into(), |t| t.format("%Y-%m-%d %H:%M").to_string())
 }
 
+/// Refuses scopes for accounts the config does not have; warns about write
+/// scopes for read-only accounts.
+fn check_scopes(config: &Config, scopes: &[Scope]) -> anyhow::Result<()> {
+    for s in scopes {
+        match s {
+            Scope::TasksRead(Some(a)) | Scope::TasksWrite(Some(a)) => {
+                let Some(account) = config.notion.iter().find(|n| &n.id == a) else {
+                    bail!("scope {s}: no notion account {a:?} in the config");
+                };
+                if matches!(s, Scope::TasksWrite(_)) && !account.writable {
+                    eprintln!("warning: notion account {a:?} is read-only; {s} allows nothing yet");
+                }
+            }
+            Scope::MeetingsRead(Some(a)) | Scope::MeetingsWrite(Some(a)) => {
+                let notion = config
+                    .notion
+                    .iter()
+                    .find(|n| &n.id == a)
+                    .map(|n| n.writable);
+                let google = config
+                    .google
+                    .iter()
+                    .find(|g| &g.id == a)
+                    .map(|g| g.writable);
+                if notion.is_none() && google.is_none() {
+                    bail!("scope {s}: no notion or google account {a:?} in the config");
+                }
+                if matches!(s, Scope::MeetingsWrite(_))
+                    && notion != Some(true)
+                    && google != Some(true)
+                {
+                    eprintln!("warning: account {a:?} is read-only; {s} allows nothing yet");
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn run(config: &Config, db: &Db, cmd: TokenCommand) -> anyhow::Result<()> {
     let store = Store::new(db.clone());
     match cmd {
@@ -540,17 +644,7 @@ pub fn run(config: &Config, db: &Db, cmd: TokenCommand) -> anyhow::Result<()> {
             {
                 bail!("--qr {url:?}: give the hub's address, e.g. http://hermes-live:7410");
             }
-            for s in &scopes {
-                let (Scope::TasksRead(Some(a)) | Scope::TasksWrite(Some(a))) = s else {
-                    continue;
-                };
-                let Some(account) = config.notion.iter().find(|n| &n.id == a) else {
-                    bail!("scope {s}: no notion account {a:?} in the config");
-                };
-                if matches!(s, Scope::TasksWrite(_)) && !account.writable {
-                    eprintln!("warning: notion account {a:?} is read-only; {s} allows nothing yet");
-                }
-            }
+            check_scopes(config, &scopes)?;
             let expires_at = expires_days.map(|d| Utc::now() + chrono::Duration::days(d.into()));
             let created = store.create(&name, &scopes, expires_at)?;
             eprintln!(
@@ -599,6 +693,14 @@ pub fn run(config: &Config, db: &Db, cmd: TokenCommand) -> anyhow::Result<()> {
                 );
             }
         }
+        TokenCommand::Grant { name, scopes } => {
+            check_scopes(config, &scopes)?;
+            let Some(all) = store.grant(&name, &scopes)? else {
+                bail!("no active token named {name:?}");
+            };
+            let names: Vec<String> = all.iter().map(Scope::to_string).collect();
+            println!("{name:?} now has: {}", names.join(" "));
+        }
         TokenCommand::Revoke { name } => {
             if !store.revoke(&name)? {
                 bail!("no active token named {name:?}");
@@ -631,6 +733,43 @@ mod tests {
 
     fn scopes(s: &[&str]) -> Vec<Scope> {
         s.iter().map(|s| s.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn meeting_scopes_parse_cover_and_can_be_granted() {
+        for s in [
+            "meetings:read",
+            "meetings:read:work",
+            "meetings:write",
+            "meetings:write:personal",
+        ] {
+            assert_eq!(s.parse::<Scope>().unwrap().to_string(), s);
+        }
+        let p = principal(&["meetings:read", "meetings:write:personal"]);
+        assert_eq!(
+            p.meeting_accounts(["work", "personal"]),
+            ["work", "personal"]
+        );
+        assert!(p.allows(&Scope::MeetingsWrite(Some("personal".into()))));
+        assert!(!p.allows(&Scope::MeetingsWrite(Some("work".into()))));
+        assert!(!p.allows(&Scope::TasksRead(Some("work".into()))));
+
+        let store = store();
+        store
+            .create("pixel", &scopes(&["tasks:read"]), None)
+            .unwrap();
+        let all = store
+            .grant("pixel", &scopes(&["meetings:read", "tasks:read"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(all, scopes(&["tasks:read", "meetings:read"]));
+        assert_eq!(store.list().unwrap()[0].scopes, all);
+        assert!(
+            store
+                .grant("nobody", &scopes(&["events"]))
+                .unwrap()
+                .is_none()
+        );
     }
 
     fn principal(s: &[&str]) -> Principal {

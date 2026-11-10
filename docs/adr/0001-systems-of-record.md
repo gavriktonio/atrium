@@ -1,6 +1,8 @@
 # 0001: Systems of record
 
-Status: Accepted (2026-11-08)
+Status: Accepted (2026-11-08). Amended by [0016](0016-calendars-and-google-projection.md):
+Google events that live only in Google (personal appointments) are written
+there; Notion entries are still projected one way.
 
 - **Notion is the source of truth** for tasks, projects and meetings. Atrium
   caches and indexes, but never owns them.

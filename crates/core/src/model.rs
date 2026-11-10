@@ -130,17 +130,111 @@ pub struct Person {
     pub identities: Vec<Identity>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What a calendar entry is. Mappings translate source values (a Notion
+/// `Type` select, a Google event type) to these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Meeting,
+    /// Holidays, leave, out of office.
+    TimeOff,
+    Deadline,
+    Other,
+}
+
+/// A calendar entry. All-day entries run from midnight UTC of their first
+/// day to midnight UTC after their last day, and are read by date.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub source: SourceRef,
     pub title: String,
     pub start: DateTime<Utc>,
+    /// Exclusive.
     pub end: DateTime<Utc>,
     pub all_day: bool,
+    #[serde(default)]
+    pub kind: Option<EventKind>,
     pub project: Option<ProjectId>,
     #[serde(default)]
     pub attendees: Vec<PersonId>,
+    #[serde(default)]
+    pub location: Option<String>,
     pub url: Option<String>,
+    pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub extra: Map<String, Value>,
+}
+
+/// Fields for creating a calendar entry. The target container decides
+/// which mapping (Notion) or calendar (Google) is written.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventDraft {
+    pub title: String,
+    pub target: Option<ContainerRef>,
+    pub start: DateTime<Utc>,
+    /// Exclusive. All-day entries end at midnight UTC after their last day.
+    pub end: DateTime<Utc>,
+    pub all_day: bool,
+    /// IANA time zone the entry was made in (Google events keep it);
+    /// None uses the calendar's.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub kind: Option<EventKind>,
+    #[serde(default)]
+    pub project: Option<ProjectId>,
+    #[serde(default)]
+    pub attendees: Vec<PersonId>,
+    #[serde(default)]
+    pub location: Option<String>,
+    /// Notes (Markdown in Notion's page body, the description in Google).
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// When an entry happens, for [`EventPatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventTime {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub all_day: bool,
+}
+
+/// Changes to a calendar entry; `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EventPatch {
+    pub title: Option<String>,
+    pub time: Option<EventTime>,
+    pub timezone: Option<String>,
+    pub kind: Option<EventKind>,
+    /// `Some(None)` removes the project.
+    pub project: Option<Option<ProjectId>>,
+    /// Replaces the attendees (an empty list removes them all).
+    pub attendees: Option<Vec<PersonId>>,
+    /// `Some(None)` removes the location.
+    pub location: Option<Option<String>>,
+}
+
+impl EventPatch {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Event {
+    /// The first and last day the entry covers: the literal dates for an
+    /// all-day entry, the dates in `tz` for a timed one.
+    pub fn days<Tz: chrono::TimeZone>(&self, tz: &Tz) -> (NaiveDate, NaiveDate) {
+        if self.all_day {
+            let last = (self.end - chrono::TimeDelta::days(1)).date_naive();
+            let first = self.start.date_naive();
+            (first, last.max(first))
+        } else {
+            let first = self.start.with_timezone(tz).date_naive();
+            // An entry ending at midnight does not cover the next day.
+            let end = self.end - chrono::TimeDelta::nanoseconds(1);
+            (first, end.with_timezone(tz).date_naive().max(first))
+        }
+    }
 }

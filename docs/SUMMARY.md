@@ -17,6 +17,7 @@
 - [Atrium app (edge)](components/edge.md)
   - [Capture probe](capture-probe.md)
 - [Client and CLI](components/cli.md)
+- [Calendars and meetings](components/calendar.md)
 
 # Guides
 
@@ -42,6 +43,7 @@
   - [0013 The dashboard is the app](adr/0013-dashboard-in-the-app.md)
   - [0014 Start chat from a capture](adr/0014-start-chat-from-a-capture.md)
   - [0015 Task keys](adr/0015-task-keys.md)
+  - [0016 Calendars and the Google projection](adr/0016-calendars-and-google-projection.md)
 - [Open questions](open-questions.md)
 
 # Background

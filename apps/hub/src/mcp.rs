@@ -28,11 +28,12 @@
 use std::sync::Arc;
 
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, TaskListQuery, TaskReviewQuery, UpdateTaskRequest,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
+    MeetingListQuery, TaskListQuery, TaskReviewQuery, UpdateMeetingRequest, UpdateTaskRequest,
 };
-use atrium_core::model::{PersonId, Priority, ProjectId, TaskStatus};
+use atrium_core::model::{EventKind, PersonId, Priority, ProjectId, TaskStatus};
 use axum::http::request::Parts;
-use chrono::NaiveDate;
+use chrono::{DateTime, FixedOffset, NaiveDate};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -58,7 +59,8 @@ const INSTRUCTIONS: &str = "Atrium is the user's personal hub: their tasks and p
 in Notion, and Atrium caches them, writes to Notion through an audited outbox, and searches \
 project pages. Call `today` for the user's tasks due today or overdue; it also gives today's \
 date and the user's time zone, so resolve relative dates (\"Friday\") against it. Dates are \
-YYYY-MM-DD. Use `create_task` only for tasks the user asked for, and `create_suggestion` for \
+YYYY-MM-DD. Calendar entries (meetings) come from `list_meetings`; create one with \
+`create_meeting` in a calendar from `list_calendars`. Use `create_task` only for tasks the user asked for, and `create_suggestion` for \
 ones they did not. Some accounts are read-only in the hub's config: writes to them are \
 refused, and `list_projects` shows which task databases are writable. Each task has a short \
 `key` (e.g. VOP-42) and a long `ref`; pass either to `get_task` and `update_task` unchanged.";
@@ -227,6 +229,98 @@ struct SearchArgs {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListMeetingsArgs {
+    /// First day (YYYY-MM-DD, the user's time zone); default today.
+    from: Option<NaiveDate>,
+    /// Last day, inclusive; default from + 7 days.
+    to: Option<NaiveDate>,
+    /// Only this account, e.g. `work`.
+    account: Option<String>,
+    /// A project id from list_projects.
+    project: Option<ProjectId>,
+    kind: Option<EventKind>,
+    /// A calendar ref from list_calendars.
+    calendar: Option<String>,
+    /// Case-insensitive part of the title.
+    text: Option<String>,
+    /// How many entries (default 100, at most 500).
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateMeetingArgs {
+    /// Short, e.g. "Design review".
+    title: String,
+    /// A writable calendar ref from list_calendars.
+    calendar: String,
+    /// Start of a timed entry: RFC 3339 with the user's offset, e.g.
+    /// 2026-11-12T14:00:00+01:00. Give this or `date`.
+    start: Option<DateTime<FixedOffset>>,
+    /// End of a timed entry; default an hour after start.
+    end: Option<DateTime<FixedOffset>>,
+    /// First day of an all-day entry (YYYY-MM-DD).
+    date: Option<NaiveDate>,
+    /// Last day of an all-day entry, inclusive.
+    end_date: Option<NaiveDate>,
+    /// The user's IANA time zone, e.g. Europe/Amsterdam (Google calendars keep it).
+    timezone: Option<String>,
+    /// Only for calendars whose `fields` include kind.
+    kind: Option<EventKind>,
+    /// A project id; only for calendars whose `fields` include project.
+    project: Option<ProjectId>,
+    /// Person ids; only for calendars whose `fields` include attendees. Nobody is invited.
+    #[serde(default)]
+    attendees: Vec<PersonId>,
+    /// Only for calendars whose `fields` include location.
+    location: Option<String>,
+    /// Notes, in Markdown.
+    body: Option<String>,
+    /// Reuse the same key when retrying, so the entry is not created twice.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateMeetingArgs {
+    /// The entry's ref, from list_meetings.
+    #[serde(rename = "ref")]
+    meeting_ref: String,
+    title: Option<String>,
+    /// New start (RFC 3339 with offset); the length stays unless `end` is given.
+    start: Option<DateTime<FixedOffset>>,
+    end: Option<DateTime<FixedOffset>>,
+    /// Make it an all-day entry from this day (YYYY-MM-DD).
+    date: Option<NaiveDate>,
+    end_date: Option<NaiveDate>,
+    timezone: Option<String>,
+    kind: Option<EventKind>,
+    project: Option<ProjectId>,
+    /// Remove the project.
+    #[serde(default)]
+    clear_project: bool,
+    /// Replace the attendees with these person ids; an empty list removes them.
+    attendees: Option<Vec<PersonId>>,
+    location: Option<String>,
+    /// Remove the location.
+    #[serde(default)]
+    clear_location: bool,
+    /// Reuse the same key when retrying.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeleteMeetingArgs {
+    /// The entry's ref, from list_meetings.
+    #[serde(rename = "ref")]
+    meeting_ref: String,
+    /// Reuse the same key when retrying.
+    idempotency_key: Option<String>,
+}
+
 /// The catalog operation behind each tool.
 pub const TOOL_OPS: &[(&str, &str)] = &[
     ("today", "tasks.today"),
@@ -238,6 +332,11 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("update_task", "tasks.update"),
     ("create_suggestion", "suggestions.create"),
     ("search_context", "knowledge.search"),
+    ("list_meetings", "meetings.list"),
+    ("list_calendars", "calendar.status"),
+    ("create_meeting", "meetings.create"),
+    ("update_meeting", "meetings.update"),
+    ("delete_meeting", "meetings.delete"),
 ];
 
 /// A tool, with the id of its operation in `_meta` (`atrium/operation`),
@@ -339,6 +438,53 @@ fn tools() -> Vec<Tool> {
                 .read_only(false)
                 .destructive(false)
                 .open_world(false),
+        ),
+        tool::<ListMeetingsArgs>(
+            "list_meetings",
+            "The user's calendar entries (meetings, time off, deadlines) from their Notion \
+             calendars and shown Google calendars, in a date window (default: the next 7 days). \
+             Times are RFC 3339; all-day entries have `all_day` and are read by `start_date` and \
+             `end_date`. Each entry's `ref` can be passed to update_meeting and delete_meeting \
+             when it is `writable`.",
+        )
+        .with_annotations(read_only()),
+        tool::<NoArgs>(
+            "list_calendars",
+            "The user's calendars: each `ref` (pass it to create_meeting as `calendar`), name, \
+             account, time zone, whether entries can be created there (`writable`), and which \
+             optional `fields` it has (kind, project, attendees, location). Call this before \
+             create_meeting.",
+        )
+        .with_annotations(read_only()),
+        tool::<CreateMeetingArgs>(
+            "create_meeting",
+            "Create a calendar entry the user asked for in this conversation. Pick a writable \
+             calendar from list_calendars: project meetings go to the project's Notion calendar, \
+             personal appointments to the Google calendar. Give `start` (and `end`) as RFC 3339 \
+             with the user's offset (`today` gives their time zone), or `date` (and `end_date`) \
+             for an all-day entry. Nobody is invited. Returns `sent` with the entry, `queued` \
+             (the hub keeps retrying) or `failed`. Reuse idempotency_key when retrying.",
+        )
+        .with_annotations(writes()),
+        tool::<UpdateMeetingArgs>(
+            "update_meeting",
+            "Change a calendar entry the user asked you to change: title, time (start/end or \
+             date/end_date), kind, project, attendees or location. Only entries with `writable` \
+             can be changed (not recurring Google events or other people's invitations). \
+             Returns `sent`, `queued` or `failed` like create_meeting.",
+        )
+        .with_annotations(writes().idempotent(true)),
+        tool::<DeleteMeetingArgs>(
+            "delete_meeting",
+            "Delete a calendar entry the user asked you to delete. Notion entries go to Notion's \
+             trash (they can be restored there); Google events are deleted. Only `writable` \
+             entries. Confirm with the user first if there is any doubt about which entry.",
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(true),
         ),
         tool::<SearchArgs>(
             "search_context",
@@ -462,6 +608,72 @@ impl Server {
                     expect_title: a.expect_title,
                 };
                 json_result(service::update_task(api, p, &a.task_ref, r).await)
+            }
+            "list_meetings" => {
+                let a: ListMeetingsArgs = args(req)?;
+                let q = MeetingListQuery {
+                    from: a.from,
+                    to: a.to,
+                    account: a.account,
+                    project: a.project,
+                    kind: a.kind,
+                    calendar: a.calendar,
+                    text: a.text,
+                    limit: a.limit,
+                };
+                json_result(
+                    self.blocking(p, move |api, p| service::meetings::list_meetings(api, p, q))
+                        .await,
+                )
+            }
+            "list_calendars" => {
+                args::<NoArgs>(req)?;
+                json_result(self.blocking(p, service::meetings::calendar_status).await)
+            }
+            "create_meeting" => {
+                let a: CreateMeetingArgs = args(req)?;
+                let r = CreateMeetingRequest {
+                    title: a.title,
+                    calendar: a.calendar,
+                    start: a.start,
+                    end: a.end,
+                    date: a.date,
+                    end_date: a.end_date,
+                    timezone: a.timezone,
+                    kind: a.kind,
+                    project: a.project,
+                    attendees: a.attendees,
+                    location: a.location,
+                    body: a.body,
+                    idempotency_key: a.idempotency_key,
+                };
+                json_result(service::meetings::create_meeting(api, p, r).await)
+            }
+            "update_meeting" => {
+                let a: UpdateMeetingArgs = args(req)?;
+                let r = UpdateMeetingRequest {
+                    title: a.title,
+                    start: a.start,
+                    end: a.end,
+                    date: a.date,
+                    end_date: a.end_date,
+                    timezone: a.timezone,
+                    kind: a.kind,
+                    project: a.project,
+                    clear_project: a.clear_project,
+                    attendees: a.attendees,
+                    location: a.location,
+                    clear_location: a.clear_location,
+                    idempotency_key: a.idempotency_key,
+                };
+                json_result(service::meetings::update_meeting(api, p, &a.meeting_ref, r).await)
+            }
+            "delete_meeting" => {
+                let a: DeleteMeetingArgs = args(req)?;
+                let q = DeleteMeetingQuery {
+                    idempotency_key: a.idempotency_key,
+                };
+                json_result(service::meetings::delete_meeting(api, p, &a.meeting_ref, q).await)
             }
             "create_suggestion" => {
                 let a: CreateSuggestionArgs = args(req)?;

@@ -14,7 +14,7 @@ pipeline instead of making one MCP call per step ([ADR 0012](../adr/0012-connect
 | Track | M4 (API) |
 | Decisions | [0010](../adr/0010-api-access-and-mcp.md) tokens and scopes, [0012](../adr/0012-connection-layer-and-code-mode.md) connection layer, API as the contract |
 | Talks to | the hub's `/v1` API, with a token from an env var |
-| Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, suggestions, search and events |
+| Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, suggestions, search, meetings and events |
 
 ## How it fits
 
@@ -97,6 +97,12 @@ nothing.
 | `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
 | `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |
 | `atrium search <words> [--project --limit]` | `knowledge.search` |
+| `atrium meetings list [--from --to \| --days N --account --project --kind --calendar --text --limit]` | `meetings.list` |
+| `atrium meetings get <ref>` | `meetings.get` |
+| `atrium meetings create --title ... --calendar <ref> (--start <rfc3339> [--end] \| --date [--end-date]) [--timezone --kind --project --attendee --location --body \| --body-file - --idempotency-key]` | `meetings.create` |
+| `atrium meetings update <ref> [--title --start --end --date --end-date --kind --project \| --clear-project --location \| --clear-location --attendee \| --clear-attendees]` | `meetings.update` |
+| `atrium meetings delete <ref>` | `meetings.delete` |
+| `atrium calendars` | `calendar.status`: calendar refs, writability, fields, the projection |
 | `atrium events` | `events.stream`, one JSON line per event |
 | `atrium ops [filter]` | every operation: id, method, path, scope, effect |
 | `atrium ops <id>` | one operation with its parameters and the types it uses |
@@ -118,6 +124,11 @@ atrium tasks list --account personal --due-before 2026-11-08 \
 atrium ops suggestions
 atrium ops suggestions.dismiss
 atrium call suggestions.dismiss id=0b3f...
+
+# This week's meetings, and a new one in the project's Notion calendar
+atrium meetings list --days 7 --kind meeting | jq -r '.meetings[] | "\(.start_date) \(.title)"'
+atrium meetings create --title "Design review" --calendar notion:work:<calendar> \
+  --start 2026-11-12T14:00:00+01:00 --end 2026-11-12T15:00:00+01:00
 
 # A long body from a file, safe to retry
 atrium tasks create --title "Write the M5 plan" --project atrium \

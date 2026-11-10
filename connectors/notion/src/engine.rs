@@ -33,6 +33,8 @@ use crate::api::{FormulaValue, Page, PropertyKind, PropertySchema, PropertyValue
 use crate::client::CONNECTOR_ID;
 use crate::schema::{Schema, normalize_id, same_id};
 
+pub mod events;
+
 /// Prefix for Notion users that are not in the people directory.
 pub const UNRESOLVED_USER_PREFIX: &str = "notion-user:";
 
@@ -96,8 +98,21 @@ impl Directory {
     /// The project a container implies: only when exactly one project
     /// lists it. A task database shared by several projects implies none.
     fn sole_project_for_container(&self, container: &ContainerRef) -> Option<&Project> {
+        self.sole_project_by(container, |p| &p.task_containers)
+    }
+
+    /// Like [`Self::sole_project_for_container`], for calendar containers.
+    fn sole_project_for_calendar(&self, container: &ContainerRef) -> Option<&Project> {
+        self.sole_project_by(container, |p| &p.calendar_containers)
+    }
+
+    fn sole_project_by(
+        &self,
+        container: &ContainerRef,
+        of: impl Fn(&Project) -> &Vec<ContainerRef>,
+    ) -> Option<&Project> {
         let mut owners = self.projects.iter().filter(|p| {
-            p.task_containers.iter().any(|c| {
+            of(p).iter().any(|c| {
                 c.connector == container.connector
                     && c.account == container.account
                     && same_id(&c.container_id, &container.container_id)
@@ -223,7 +238,20 @@ fn kind_allowed(field: &str, kind: &PropertyKind) -> bool {
                 | K::RichText
                 | K::Formula { .. }
         ),
-        "assignee" => matches!(
+        "when" | "end" => matches!(kind, K::Date | K::Formula { .. } | K::Rollup),
+        "kind" => matches!(
+            kind,
+            K::Select { .. }
+                | K::Status { .. }
+                | K::MultiSelect { .. }
+                | K::Formula { .. }
+                | K::RichText
+        ),
+        "location" => matches!(
+            kind,
+            K::RichText | K::Select { .. } | K::MultiSelect { .. } | K::Url | K::Formula { .. }
+        ),
+        "assignee" | "attendees" => matches!(
             kind,
             K::People
                 | K::Select { .. }
@@ -632,53 +660,12 @@ impl TaskMapper {
     }
 
     fn read_project(&self, b: &Bound, v: &PropertyValue, dir: &Directory) -> Option<ProjectId> {
-        if let PropertyValue::Relation { ids, .. } = v {
-            return ids
-                .iter()
-                .find_map(|id| dir.project_for_page(self.account(), id))
-                .map(|p| p.id.clone());
-        }
-        option_names(v).into_iter().find_map(|n| {
-            b.mapping
-                .values
-                .get(&n)
-                .cloned()
-                .or_else(|| dir.project_by_name(&n).map(|p| p.id.clone()))
-        })
+        read_project(self.account(), b, v, dir)
     }
 
     /// Returns resolved person ids and whether any value did not resolve.
     fn read_people(&self, b: &Bound, v: &PropertyValue, dir: &Directory) -> (Vec<PersonId>, bool) {
-        let users = match v {
-            PropertyValue::People(users) => users.clone(),
-            PropertyValue::CreatedBy(Some(u)) => vec![u.clone()],
-            _ => Vec::new(),
-        };
-        if !users.is_empty() {
-            let ids = users
-                .iter()
-                .map(|u| match dir.person_for_user(self.account(), &u.id) {
-                    Some(p) => p.id.clone(),
-                    None => format!("{UNRESOLVED_USER_PREFIX}{}", normalize_id(&u.id)),
-                })
-                .collect();
-            return (dedup(ids), false);
-        }
-        let mut unresolved = false;
-        let ids = option_names(v)
-            .into_iter()
-            .filter_map(|n| {
-                let r = b
-                    .mapping
-                    .values
-                    .get(&n)
-                    .cloned()
-                    .or_else(|| dir.person_by_name(&n).map(|p| p.id.clone()));
-                unresolved |= r.is_none();
-                r
-            })
-            .collect();
-        (dedup(ids), unresolved)
+        read_people(self.account(), b, v, dir)
     }
 
     // ---- write ----
@@ -847,42 +834,7 @@ impl TaskMapper {
                 ))),
             };
         };
-        b.writable()?;
-        let value = if matches!(b.schema.kind, PropertyKind::Relation { .. }) {
-            let p = dir
-                .projects
-                .iter()
-                .find(|p| p.id == project)
-                .ok_or_else(|| b.err(format!("unknown project {project:?}")))?;
-            let page = p
-                .page
-                .as_ref()
-                .filter(|s| {
-                    s.container.connector == CONNECTOR_ID && s.container.account == self.account()
-                })
-                .ok_or_else(|| {
-                    b.err(format!(
-                        "project {project:?} has no Notion page in account {:?}",
-                        self.account()
-                    ))
-                })?;
-            json!({ "relation": [{ "id": normalize_id(&page.external_id) }] })
-        } else {
-            let name = b
-                .source_values_for(project)
-                .into_iter()
-                .next()
-                .or_else(|| {
-                    let p = dir.projects.iter().find(|p| p.id == project)?;
-                    let options = b.schema.kind.option_names();
-                    std::iter::once(&p.name)
-                        .chain(&p.aliases)
-                        .find(|n| options.contains(&n.as_str()))
-                        .cloned()
-                })
-                .ok_or_else(|| b.err(format!("no source value for project {project:?}")))?;
-            b.encode_option(&name)?
-        };
+        let value = project_value(self.account(), b, project, dir)?;
         props.insert(b.name().to_owned(), value);
         Ok(())
     }
@@ -894,34 +846,10 @@ impl TaskMapper {
         dir: &Directory,
     ) -> Result<()> {
         let b = self.required(&self.assignee, "assignee")?;
-        let value = match &b.schema.kind {
-            PropertyKind::People => {
-                let users = people
-                    .iter()
-                    .take(100)
-                    .map(|p| {
-                        dir.user_for_person(self.account(), p)
-                            .map(|id| json!({ "object": "user", "id": id }))
-                            .ok_or_else(|| {
-                                b.err(format!(
-                                    "person {p:?} has no Notion identity in account {:?}",
-                                    self.account()
-                                ))
-                            })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                json!({ "people": users })
-            }
-            PropertyKind::MultiSelect { .. } => {
-                let names = people
-                    .iter()
-                    .map(|p| self.person_option(b, p, dir).map(|n| json!({ "name": n })))
-                    .collect::<Result<Vec<_>>>()?;
-                json!({ "multi_select": names })
-            }
-            _ => b.encode_option(&self.person_option(b, &people[0], dir)?)?,
-        };
-        props.insert(b.name().to_owned(), value);
+        props.insert(
+            b.name().to_owned(),
+            people_value(self.account(), b, people, dir)?,
+        );
         Ok(())
     }
 
@@ -956,17 +884,150 @@ impl TaskMapper {
     }
 
     fn person_option(&self, b: &Bound, person: &str, dir: &Directory) -> Result<String> {
-        b.source_values_for(person)
-            .into_iter()
-            .next()
-            .or_else(|| {
-                dir.people
-                    .iter()
-                    .find(|p| p.id == person)
-                    .map(|p| p.name.clone())
-            })
-            .ok_or_else(|| b.err(format!("no source value for person {person:?}")))
+        person_option(b, person, dir)
     }
+}
+
+/// The project a relation or option value names.
+fn read_project(account: &str, b: &Bound, v: &PropertyValue, dir: &Directory) -> Option<ProjectId> {
+    if let PropertyValue::Relation { ids, .. } = v {
+        return ids
+            .iter()
+            .find_map(|id| dir.project_for_page(account, id))
+            .map(|p| p.id.clone());
+    }
+    option_names(v).into_iter().find_map(|n| {
+        b.mapping
+            .values
+            .get(&n)
+            .cloned()
+            .or_else(|| dir.project_by_name(&n).map(|p| p.id.clone()))
+    })
+}
+
+/// Resolved person ids of a people or option value, and whether any value
+/// did not resolve.
+fn read_people(
+    account: &str,
+    b: &Bound,
+    v: &PropertyValue,
+    dir: &Directory,
+) -> (Vec<PersonId>, bool) {
+    let users = match v {
+        PropertyValue::People(users) => users.clone(),
+        PropertyValue::CreatedBy(Some(u)) => vec![u.clone()],
+        _ => Vec::new(),
+    };
+    if !users.is_empty() {
+        let ids = users
+            .iter()
+            .map(|u| match dir.person_for_user(account, &u.id) {
+                Some(p) => p.id.clone(),
+                None => format!("{UNRESOLVED_USER_PREFIX}{}", normalize_id(&u.id)),
+            })
+            .collect();
+        return (dedup(ids), false);
+    }
+    let mut unresolved = false;
+    let ids = option_names(v)
+        .into_iter()
+        .filter_map(|n| {
+            let r = b
+                .mapping
+                .values
+                .get(&n)
+                .cloned()
+                .or_else(|| dir.person_by_name(&n).map(|p| p.id.clone()));
+            unresolved |= r.is_none();
+            r
+        })
+        .collect();
+    (dedup(ids), unresolved)
+}
+
+/// The property value that names `project`.
+fn project_value(account: &str, b: &Bound, project: &str, dir: &Directory) -> Result<Value> {
+    b.writable()?;
+    if matches!(b.schema.kind, PropertyKind::Relation { .. }) {
+        let p = dir
+            .projects
+            .iter()
+            .find(|p| p.id == project)
+            .ok_or_else(|| b.err(format!("unknown project {project:?}")))?;
+        let page = p
+            .page
+            .as_ref()
+            .filter(|s| s.container.connector == CONNECTOR_ID && s.container.account == account)
+            .ok_or_else(|| {
+                b.err(format!(
+                    "project {project:?} has no Notion page in account {account:?}"
+                ))
+            })?;
+        return Ok(json!({ "relation": [{ "id": normalize_id(&page.external_id) }] }));
+    }
+    let name = b
+        .source_values_for(project)
+        .into_iter()
+        .next()
+        .or_else(|| {
+            let p = dir.projects.iter().find(|p| p.id == project)?;
+            let options = b.schema.kind.option_names();
+            std::iter::once(&p.name)
+                .chain(&p.aliases)
+                .find(|n| options.contains(&n.as_str()))
+                .cloned()
+        })
+        .ok_or_else(|| b.err(format!("no source value for project {project:?}")))?;
+    b.encode_option(&name)
+}
+
+/// The property value that names `people` (Notion users, or options).
+/// An empty list clears people and multi-select properties.
+fn people_value(account: &str, b: &Bound, people: &[PersonId], dir: &Directory) -> Result<Value> {
+    Ok(match &b.schema.kind {
+        PropertyKind::People => {
+            let users = people
+                .iter()
+                .take(100)
+                .map(|p| {
+                    dir.user_for_person(account, p)
+                        .map(|id| json!({ "object": "user", "id": id }))
+                        .ok_or_else(|| {
+                            b.err(format!(
+                                "person {p:?} has no Notion identity in account {account:?}"
+                            ))
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            json!({ "people": users })
+        }
+        PropertyKind::MultiSelect { .. } => {
+            let names = people
+                .iter()
+                .map(|p| person_option(b, p, dir).map(|n| json!({ "name": n })))
+                .collect::<Result<Vec<_>>>()?;
+            json!({ "multi_select": names })
+        }
+        _ => {
+            let first = people
+                .first()
+                .ok_or_else(|| b.err("needs at least one person"))?;
+            b.encode_option(&person_option(b, first, dir)?)?
+        }
+    })
+}
+
+fn person_option(b: &Bound, person: &str, dir: &Directory) -> Result<String> {
+    b.source_values_for(person)
+        .into_iter()
+        .next()
+        .or_else(|| {
+            dir.people
+                .iter()
+                .find(|p| p.id == person)
+                .map(|p| p.name.clone())
+        })
+        .ok_or_else(|| b.err(format!("no source value for person {person:?}")))
 }
 
 /// More than one option or reference: a single canonical value drops the rest.

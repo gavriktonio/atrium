@@ -14,6 +14,9 @@ pub struct Config {
     pub hub: HubConfig,
     #[serde(default)]
     pub notion: Vec<NotionAccount>,
+    /// Google accounts for calendars (ADR 0016).
+    #[serde(default)]
+    pub google: Vec<GoogleAccount>,
     pub ai: Option<AiConfig>,
     pub kb: Option<KbConfig>,
 }
@@ -62,6 +65,74 @@ pub struct NotionAccount {
     /// account is read-only unless the config says `writable: true`.
     #[serde(default)]
     pub writable: bool,
+}
+
+/// A Google account, reached through a service account the user shared
+/// calendars with (ADR 0016).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoogleAccount {
+    /// Account id used in refs and scopes, e.g. `personal`. May equal a
+    /// Notion account id: `meetings:read:personal` then covers both.
+    pub id: String,
+    /// Env var holding the service account's JSON key (raw, or base64).
+    pub credentials_env: String,
+    /// Whether Atrium may write to this account's calendars (the
+    /// projection). Off by default.
+    #[serde(default)]
+    pub writable: bool,
+    /// Calendars shown in the Atrium apps next to Notion's, read-only.
+    #[serde(default)]
+    pub show: Vec<ShownCalendar>,
+    /// Where Notion calendar entries are projected (one way).
+    pub projection: Option<Projection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownCalendar {
+    /// The Google calendar id, e.g. `you@gmail.com`.
+    pub calendar: String,
+    /// The label the apps show, e.g. `Personal`.
+    pub name: Option<String>,
+    /// Whether entries can be created, changed and deleted here from
+    /// Atrium (the account must be writable too). Share the calendar with
+    /// "Make changes to events" for this.
+    #[serde(default)]
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Projection {
+    /// The id of a calendar used only for this (e.g. one named "Atrium"):
+    /// Atrium creates, changes and deletes every event in it.
+    pub calendar: String,
+    /// Which kinds of entries are projected. Entries without a kind count
+    /// as `meeting`.
+    #[serde(default = "default_projected_kinds")]
+    pub kinds: Vec<crate::model::EventKind>,
+    /// Notion accounts whose calendars are projected (empty = all).
+    #[serde(default)]
+    pub accounts: Vec<String>,
+    /// Entries that ended more than this many days ago are left alone.
+    #[serde(default = "default_past_days")]
+    pub past_days: u32,
+    /// Entries starting more than this many days ahead wait.
+    #[serde(default = "default_future_days")]
+    pub future_days: u32,
+}
+
+fn default_projected_kinds() -> Vec<crate::model::EventKind> {
+    vec![crate::model::EventKind::Meeting]
+}
+
+fn default_past_days() -> u32 {
+    7
+}
+
+fn default_future_days() -> u32 {
+    120
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +190,46 @@ impl Config {
                 )));
             }
         }
+        let mut ids = std::collections::BTreeSet::new();
+        for a in &config.google {
+            if !ids.insert(a.id.as_str()) {
+                return Err(Error::Config(format!(
+                    "duplicate google account {:?}",
+                    a.id
+                )));
+            }
+        }
+        let projections: Vec<_> = config
+            .google
+            .iter()
+            .filter_map(|a| a.projection.as_ref().map(|p| (a, p)))
+            .collect();
+        if projections.len() > 1 {
+            return Err(Error::Config(
+                "only one google account may have a projection".into(),
+            ));
+        }
+        if let Some((a, p)) = projections.first() {
+            if !a.writable {
+                return Err(Error::Config(format!(
+                    "google account {:?} has a projection but is not writable",
+                    a.id
+                )));
+            }
+            if a.show.iter().any(|c| c.calendar == p.calendar) {
+                return Err(Error::Config(format!(
+                    "calendar {:?} is the projection target and cannot also be shown",
+                    p.calendar
+                )));
+            }
+            for n in &p.accounts {
+                if !config.notion.iter().any(|x| &x.id == n) {
+                    return Err(Error::Config(format!(
+                        "projection names unknown notion account {n:?}"
+                    )));
+                }
+            }
+        }
         Ok(config)
     }
 
@@ -133,6 +244,7 @@ impl Config {
     pub fn secret_env_vars(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.hub.api_token_env.as_deref().into_iter().collect();
         names.extend(self.notion.iter().map(|n| n.token_env.as_str()));
+        names.extend(self.google.iter().map(|g| g.credentials_env.as_str()));
         names.extend(self.ai.as_ref().and_then(|ai| ai.openai_key_env.as_deref()));
         if let Some(kb) = &self.kb {
             names.extend(kb.embedders.iter().filter_map(|e| e.key_env.as_deref()));
@@ -162,9 +274,57 @@ mod tests {
                 "ATRIUM_API_TOKEN",
                 "ATRIUM_NOTION_PERSONAL_TOKEN",
                 "ATRIUM_NOTION_WORK_TOKEN",
+                "ATRIUM_GOOGLE_PERSONAL_KEY",
                 "ATRIUM_OPENAI_API_KEY"
             ]
         );
+        let g = &c.google[0];
+        let p = g.projection.as_ref().unwrap();
+        assert!(g.writable);
+        assert_eq!(
+            p.kinds,
+            [
+                crate::model::EventKind::Meeting,
+                crate::model::EventKind::TimeOff
+            ]
+        );
+        assert_eq!((p.past_days, p.future_days), (7, 120));
+    }
+
+    #[test]
+    fn projections_are_checked() {
+        let base =
+            "hub: { bind: 127.0.0.1:7410, data_dir: d }\nnotion: [{ id: work, token_env: N }]\n";
+        let cases = [
+            (
+                "google: [{ id: g, credentials_env: K, projection: { calendar: c } }]",
+                "not writable",
+            ),
+            (
+                "google: [{ id: g, credentials_env: K, writable: true, show: [{ calendar: c }], projection: { calendar: c } }]",
+                "cannot also be shown",
+            ),
+            (
+                "google: [{ id: g, credentials_env: K, writable: true, projection: { calendar: c, accounts: [home] } }]",
+                "unknown notion account",
+            ),
+            (
+                "google: [{ id: g, credentials_env: K, writable: true, projection: { calendar: c } }, { id: h, credentials_env: L, writable: true, projection: { calendar: d } }]",
+                "only one",
+            ),
+            (
+                "google: [{ id: g, credentials_env: K }, { id: g, credentials_env: L }]",
+                "duplicate",
+            ),
+        ];
+        for (google, want) in cases {
+            let err = Config::from_yaml(&format!("{base}{google}\n")).unwrap_err();
+            assert!(err.to_string().contains(want), "{google}: {err}");
+        }
+        let ok = format!(
+            "{base}google: [{{ id: g, credentials_env: K, writable: true, projection: {{ calendar: c, accounts: [work] }} }}]\n"
+        );
+        assert!(Config::from_yaml(&ok).is_ok());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // @ts-check
-// The dashboard (ADR 0013): Today, Inbox and Projects, with a task or
-// suggestion pane. Wide windows get a sidebar and a detail pane; phones and
+// The dashboard (ADR 0013): Today, Calendar, Inbox and Projects, with a
+// task, calendar entry or suggestion pane. Wide windows get a sidebar and a detail pane; phones and
 // narrow windows get tabs and screens pushed on top (Android's back button
 // pops them).
 //
@@ -10,7 +10,8 @@
 
 import { html, render, useCallback, useEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { api, events, message } from "./bridge.js";
-import { longDate, today as localToday } from "./format.js";
+import { Calendar, MeetingPane, NewMeeting } from "./calendar.js";
+import { longDate, shortDate, today as localToday } from "./format.js";
 import { Inbox } from "./inbox.js";
 import { Dot, ICON } from "./parts.js";
 import { Project, Projects } from "./projects.js";
@@ -32,6 +33,8 @@ import { Today } from "./today.js";
  * @typedef {import("../types/views").InboxView} InboxView
  * @typedef {import("../types/views").ProjectsView} ProjectsView
  * @typedef {import("../types/views").ProjectView} ProjectView
+ * @typedef {import("../types/views").CalendarView} CalendarView
+ * @typedef {import("../types/views").MeetingItem} MeetingItem
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {import("./parts.js").Tab} Tab
  * @typedef {import("./parts.js").Selected} Selected
@@ -62,6 +65,7 @@ function App() {
   const [project, setProject] = useState(/** @type {string|null} */ (null));
   const [selected, setSelected] = useState(/** @type {Selected|null} */ (null));
   const [sheet, setSheet] = useState(false);
+  const [meetingSheet, setMeetingSheet] = useState(false);
   const [toast, setToast] = useState(/** @type {{ text: string, bad?: boolean }|null} */ (null));
 
   // What the event listeners need to see without re-subscribing.
@@ -91,7 +95,7 @@ function App() {
       if (!c.configured) setTab("settings");
     });
     api.formOptions().then(setOptions);
-    for (const v of ["today", "inbox", "projects"]) load(v);
+    for (const v of ["today", "calendar", "inbox", "projects"]) load(v);
     const subs = [
       events.viewsChanged((names) => {
         for (const n of names) if (loaded.current.has(n)) api.peek(n).then(put);
@@ -138,6 +142,7 @@ function App() {
   const inboxData = /** @type {InboxView|null} */ (dataOf(views.inbox));
   const projectsData = /** @type {ProjectsView|null} */ (dataOf(views.projects));
   const projectData = project ? /** @type {ProjectView|null} */ (dataOf(views[`project:${project}`])) : null;
+  const calendarData = /** @type {CalendarView|null} */ (dataOf(views.calendar));
   const today = /** @type {TodayView|null} */ (todayData)?.date ?? localToday();
   const marks = Object.values(views)[0]?.pending ?? [];
 
@@ -154,6 +159,19 @@ function App() {
     api.updateTask(t.ref, change).catch((e) => show(message(e), true));
   };
 
+  /** @param {MeetingItem} m @param {import("../types/views").UpdateMeetingRequest} change */
+  const updateMeeting = (m, change) => {
+    api.updateMeeting(m.ref, change).catch((e) => show(message(e), true));
+  };
+  /** @param {MeetingItem} m */
+  const deleteMeeting = (m) => {
+    api.deleteMeeting(m.ref).then(
+      (id) => labels.current.set(id, `Deleted: ${m.title}`),
+      (e) => show(message(e), true),
+    );
+    if (selected?.kind === "meeting" && selected.ref === m.ref) back();
+  };
+
   /** @type {Ctx} */
   const ctx = {
     today,
@@ -161,6 +179,7 @@ function App() {
     me,
     person: (id) => (people.get(id) ?? id) + (id === me ? " (me)" : ""),
     project: (id) => (id ? projectsData?.projects.find((p) => p.id === id) : undefined),
+    projects: () => projectsData?.projects ?? [],
     peopleOf: (id) => {
       const p = id ? projectsData?.projects.find((p) => p.id === id) : undefined;
       return p?.people.length ? p.people : [...people.keys()];
@@ -186,6 +205,8 @@ function App() {
       setSelected(null);
     },
     update,
+    updateMeeting,
+    deleteMeeting,
     toast: show,
   };
 
@@ -210,23 +231,25 @@ function App() {
     show("Suggestion dismissed");
   };
   const refresh = () => {
-    const names = [tab === "projects" && project ? `project:${project}` : tab, "today", "inbox", "projects"];
+    const names = [tab === "projects" && project ? `project:${project}` : tab, "today", "calendar", "inbox", "projects"];
     for (const n of new Set(names)) {
       if (n !== "settings") api.refresh(n).then(put, (e) => show(message(e), true));
     }
   };
 
-  // Keyboard on the desktop: ⌘N new task, ⌘R refresh, Esc closes the pane.
+  // Keyboard on the desktop: ⌘N new task (a new entry on the Calendar),
+  // ⌘R refresh, Esc closes the pane.
   useEffect(() => {
     const key = (/** @type {KeyboardEvent} */ e) => {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        setSheet(true);
+        if (tab === "calendar") setMeetingSheet(true);
+        else setSheet(true);
       } else if (mod && e.key.toLowerCase() === "r") {
         e.preventDefault();
         refresh();
-      } else if (e.key === "Escape" && !sheet && nav.current.selected) setSelected(null);
+      } else if (e.key === "Escape" && !sheet && !meetingSheet && nav.current.selected) setSelected(null);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -237,9 +260,13 @@ function App() {
   for (const [k, v] of Object.entries(views)) if (k.startsWith("project:") && v.data?.view === "project") allTasks.push(...v.data.tasks);
   const selTask = selected?.kind === "task" ? allTasks.find((t) => t.ref === selected.ref) : undefined;
   const selSugg = selected?.kind === "suggestion" ? inboxData?.suggestions.find((s) => s.id === selected.id) : undefined;
+  const allMeetings = [/** @type {TodayView|null} */ (todayData)?.meetings ?? [], calendarData?.meetings ?? []].flat();
+  const selMeeting = selected?.kind === "meeting" ? allMeetings.find((m) => m.ref === selected.ref) : undefined;
   const open = (/** @type {string} */ url) => api.openUrl(url).catch((e) => show(message(e), true));
   const pane = selTask
     ? html`<${TaskPane} key=${selTask.ref} task=${selTask} ctx=${ctx} onOpen=${open} />`
+    : selMeeting
+      ? html`<${MeetingPane} key=${selMeeting.ref} m=${selMeeting} ctx=${ctx} calendars=${calendarData?.calendars ?? []} onOpen=${open} />`
     : selSugg
       ? html`<${SuggestionPane} key=${selSugg.id} s=${selSugg} ctx=${ctx} options=${options} onAccept=${accept} onDismiss=${dismiss} />`
       : null;
@@ -252,6 +279,8 @@ function App() {
   const [title, sub] =
     tab === "today"
       ? ["Today", longDate(today)]
+      : tab === "calendar"
+        ? ["Calendar", calendarData ? `${shortDate(calendarData.from)} – ${shortDate(calendarData.to)}` : "Next two weeks"]
       : tab === "inbox"
         ? ["Inbox", `${inboxCount} to review`]
         : tab === "settings"
@@ -262,6 +291,8 @@ function App() {
   const body =
     tab === "today"
       ? html`<${Today} data=${todayData} ctx=${ctx} inbox=${inboxCount} />`
+      : tab === "calendar"
+        ? html`<${Calendar} data=${calendarData} ctx=${ctx} />`
       : tab === "inbox"
         ? html`<${Inbox} data=${inboxData} waiting=${waiting} ctx=${ctx} onAccept=${accept} onDismiss=${dismiss} />`
         : tab === "settings"
@@ -285,6 +316,10 @@ function App() {
       show(off ? "Saved on this device; it goes to the hub when it is back." : "Added. The hub is guessing the fields.");
       ctx.go("inbox");
     }} />`;
+  const meetingSheetEl = meetingSheet && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx}
+    offline=${conn.reachable === false} onClose=${() => setMeetingSheet(false)}
+    onAdded=${(/** @type {boolean} */ off) => show(off ? "Saved on this device; it goes to the hub when it is back." : "Entry added.")} />`;
+  const newThing = () => (tab === "calendar" ? setMeetingSheet(true) : setSheet(true));
 
   if (wide) {
     /** @param {Tab} t @param {string} label @param {number|null} [n] @param {boolean} [hot] */
@@ -297,6 +332,7 @@ function App() {
       <div class="app wide">
         <aside class="side">
           ${navItem("today", "Today", todayN)}
+          ${navItem("calendar", "Calendar")}
           ${navItem("inbox", "Inbox", inboxCount, true)}
           ${navItem("projects", "Projects")}
           ${projectsData?.projects.length ? html`<div class="label">Projects</div>` : null}
@@ -318,7 +354,7 @@ function App() {
               <h2>${title}</h2><span class="sub">${sub}</span>
             </div>
             ${tab !== "settings" && html`<button class="btn icon" onClick=${refresh} title="Refresh (⌘R)" aria-label="Refresh">↻</button>`}
-            <button class="btn" onClick=${() => setSheet(true)}>New task <span class="hint">⌘N</span></button>
+            <button class="btn" onClick=${newThing}>${tab === "calendar" ? "New entry" : "New task"} <span class="hint">⌘N</span></button>
           </header>
           ${banner}
           <div class="scroll">${body}</div>
@@ -326,7 +362,7 @@ function App() {
         <aside class="detail">
           ${pane ?? html`<div class="empty"><b>Nothing selected</b><span>Pick a task or a suggestion to see and edit it here.</span></div>`}
         </aside>
-        ${toastEl}${sheetEl}
+        ${toastEl}${sheetEl}${meetingSheetEl}
       </div>`;
   }
 
@@ -347,11 +383,11 @@ function App() {
             </header>
             ${banner}
             <div class="scroll">${body}</div>`}
-      ${!pane && tab !== "settings" && html`<button class="fab" onClick=${() => setSheet(true)} aria-label="New task">${ICON.add}</button>`}
+      ${!pane && tab !== "settings" && html`<button class="fab" onClick=${newThing} aria-label=${tab === "calendar" ? "New entry" : "New task"}>${ICON.add}</button>`}
       <nav class="tabbar">
-        ${tabBtn("today", "Today")}${tabBtn("inbox", "Inbox", inboxCount)}${tabBtn("projects", "Projects")}${tabBtn("settings", "Connection")}
+        ${tabBtn("today", "Today")}${tabBtn("calendar", "Calendar")}${tabBtn("inbox", "Inbox", inboxCount)}${tabBtn("projects", "Projects")}${tabBtn("settings", "Connection")}
       </nav>
-      ${toastEl}${sheetEl}
+      ${toastEl}${sheetEl}${meetingSheetEl}
     </div>`;
 }
 

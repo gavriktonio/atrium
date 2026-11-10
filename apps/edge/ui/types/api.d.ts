@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/v1/calendar-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Calendars (refs, names, time zones, writability, sync state) and the Google projection
+         * @description Scope: `meetings:read`. Effect: read.
+         */
+        get: operations["calendar.status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/captures": {
         parameters: {
             query?: never;
@@ -82,6 +102,58 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/meetings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Calendar entries (Notion calendars, shown Google calendars) in a date window
+         * @description Scope: `meetings:read`. Effect: read.
+         */
+        get: operations["meetings.list"];
+        put?: never;
+        /**
+         * Create a calendar entry the user asked for (through the outbox)
+         * @description Scope: `meetings:write:<account>`. Effect: external.
+         */
+        post: operations["meetings.create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/meetings/{ref}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One calendar entry by its ref
+         * @description Scope: `meetings:read`. Effect: read.
+         */
+        get: operations["meetings.get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a calendar entry (Notion: to the trash) through the outbox
+         * @description Scope: `meetings:write:<account>`. Effect: external.
+         */
+        delete: operations["meetings.delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a calendar entry's title, time, kind, project, attendees or location (through the outbox)
+         * @description Scope: `meetings:write:<account>`. Effect: external.
+         */
+        patch: operations["meetings.update"];
         trace?: never;
     };
     "/v1/openapi.json": {
@@ -354,6 +426,45 @@ export interface components {
         ApiError: {
             error: string;
         };
+        /** @description One calendar in [`CalendarStatus`]. */
+        CalendarInfo: {
+            account: string;
+            /** @description `notion` or `google`. */
+            connector: string;
+            /**
+             * @description Which fields an entry here can have (`kind`, `project`, `attendees`,
+             *     `location`), beyond title and time.
+             * @default []
+             */
+            fields: string[];
+            /** @description The error of the last sync; cleared by the next success. */
+            last_error?: string | null;
+            /** Format: date-time */
+            last_error_at?: string | null;
+            /** Format: date-time */
+            last_success_at?: string | null;
+            /**
+             * Format: uint
+             * @description Cached entries.
+             */
+            meetings: number;
+            name: string;
+            project?: string | null;
+            /** @description See [`database_ref`]. Pass it as `calendar` when creating an entry. */
+            ref: string;
+            /** @description The IANA time zone its times are kept in. */
+            timezone: string;
+            /** @description Whether entries can be created here. */
+            writable: boolean;
+        };
+        CalendarStatus: {
+            /** @description Calendars the caller may read. */
+            calendars: components["schemas"]["CalendarInfo"][];
+            /** @description Shown to callers that may read every account it projects. */
+            projection?: components["schemas"]["ProjectionInfo"] | null;
+            /** @description The hub's IANA time zone. */
+            timezone: string;
+        };
         CaptureMethod: "manual" | "accessibility" | "clipboard" | "url_scheme" | "service" | "browser";
         CapturePayload: {
             app_name?: string | null;
@@ -395,6 +506,73 @@ export interface components {
             account: string;
             connector: string;
             container_id: string;
+        };
+        /**
+         * @description A new calendar entry, written through the outbox. Give `start` (and
+         *     optionally `end`) for a timed entry, or `date` (and optionally
+         *     `end_date`) for an all-day one.
+         */
+        CreateMeetingRequest: {
+            /**
+             * @description Person ids (Notion calendars with an attendees field). Nobody is
+             *     invited.
+             * @default []
+             */
+            attendees: string[];
+            /**
+             * @description Notes, in Markdown.
+             * @default null
+             */
+            body: string | null;
+            /**
+             * @description A writable calendar ref from `calendar.status`.
+             * @default
+             */
+            calendar: string;
+            /**
+             * Format: date
+             * @description First day of an all-day entry.
+             * @default null
+             */
+            date: string | null;
+            /**
+             * Format: date-time
+             * @description Default: an hour after `start`.
+             * @default null
+             */
+            end: string | null;
+            /**
+             * Format: date
+             * @description Last day of an all-day entry (inclusive); default `date`.
+             * @default null
+             */
+            end_date: string | null;
+            /**
+             * @description Retrying with the same key never creates a second entry. Generated
+             *     when absent.
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** @default null */
+            kind: components["schemas"]["EventKind"] | null;
+            /** @default null */
+            location: string | null;
+            /** @default null */
+            project: string | null;
+            /**
+             * Format: date-time
+             * @description RFC 3339 with an offset, e.g. `2026-11-12T10:00:00+01:00`.
+             * @default null
+             */
+            start: string | null;
+            /**
+             * @description IANA time zone the entry belongs to (Google calendars keep it);
+             *     default the calendar's.
+             * @default null
+             */
+            timezone: string | null;
+            /** @default  */
+            title: string;
         };
         /**
          * @description A task proposed for the user to accept later. Fields as in
@@ -485,6 +663,11 @@ export interface components {
             /** @description Whether tasks can be created here (mapped, in a writable account). */
             writable: boolean;
         };
+        /**
+         * @description What a calendar entry is. Mappings translate source values (a Notion
+         *     `Type` select, a Google event type) to these.
+         */
+        EventKind: ("meeting" | "deadline" | "other") | "time_off";
         /** @description One guessed field, shown to the user as a pre-filled dropdown. */
         FieldGuess: {
             /**
@@ -554,6 +737,12 @@ export interface components {
             /** @constant */
             type: "write.finished";
         } | {
+            account: string;
+            calendar: string;
+            meeting?: string | null;
+            /** @constant */
+            type: "meetings.changed";
+        } | {
             /** @constant */
             type: "resync";
         };
@@ -575,6 +764,66 @@ export interface components {
          */
         LlmInputRequest: {
             capture: components["schemas"]["CapturePayload"];
+        };
+        /** @description A calendar entry as the meeting routes and MCP tools return it. */
+        MeetingItem: {
+            account: string;
+            /** @description Then `start`/`end` are midnight UTC; read the dates below instead. */
+            all_day: boolean;
+            attendees?: string[];
+            /** @description The calendar's ref (a [`database_ref`]). */
+            calendar: string;
+            /** @description The calendar's name, e.g. `TRL Calendar` or `Personal`. */
+            calendar_name?: string | null;
+            /**
+             * Format: date-time
+             * @description Exclusive.
+             */
+            end: string;
+            /**
+             * Format: date
+             * @description The last day it covers (inclusive).
+             */
+            end_date: string;
+            kind?: components["schemas"]["EventKind"] | null;
+            location?: string | null;
+            project?: string | null;
+            /** @description See [`meeting_ref`]. Pass it to `GET`/`PATCH`/`DELETE /v1/meetings/{ref}`. */
+            ref: string;
+            /** Format: date-time */
+            start: string;
+            /**
+             * Format: date
+             * @description The first day the entry covers (in the hub's time zone for timed ones).
+             */
+            start_date: string;
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            url?: string | null;
+            /** @description Whether this entry can be changed and deleted through the hub. */
+            writable: boolean;
+        };
+        MeetingList: {
+            /** Format: date */
+            from: string;
+            /** @description Earliest start first; all-day entries before timed ones on a day. */
+            meetings: components["schemas"]["MeetingItem"][];
+            /** @description The hub's IANA time zone, which `from` and `to` are in. */
+            timezone: string;
+            /** Format: date */
+            to: string;
+            /** @description More entries matched than `limit`. */
+            truncated: boolean;
+        };
+        /** @description The outcome of a calendar write. */
+        MeetingWriteResult: {
+            error?: string | null;
+            /** @description The entry as written, once sent (absent after a delete). */
+            meeting?: components["schemas"]["MeetingItem"] | null;
+            /** Format: int64 */
+            outbox_id: number;
+            status: components["schemas"]["WriteStatus"];
         };
         Origin: components["schemas"]["CapturePayload"] | {
             event_id?: string | null;
@@ -631,6 +880,33 @@ export interface components {
              *     listed in [`FormOptions::targets`].
              */
             targets: components["schemas"]["ContainerRef"][];
+        };
+        /** @description The projection of Notion entries into Google (ADR 0016). */
+        ProjectionInfo: {
+            /** @description Notion accounts projected (empty = all). */
+            accounts: string[];
+            /**
+             * Format: date-time
+             * @description The last check of the target calendar against the projection.
+             */
+            checked_at?: string | null;
+            /** Format: uint */
+            failed: number;
+            /**
+             * Format: date
+             * @description Entries in this window are kept in Google.
+             */
+            from: string;
+            kinds: components["schemas"]["EventKind"][];
+            last_error?: string | null;
+            /** Format: uint */
+            queued: number;
+            /** Format: uint */
+            sent: number;
+            /** @description The target calendar's ref. */
+            target: string;
+            /** Format: date */
+            to: string;
         };
         ProjectsResponse: {
             /**
@@ -862,6 +1138,60 @@ export interface components {
             /** @description IANA name, e.g. `Europe/Berlin`. */
             timezone: string;
         };
+        /**
+         * @description Changes to a calendar entry. Absent fields stay as they are. Moving it
+         *     takes `start` (and `end`), or `date` (and `end_date`) to make it all-day;
+         *     an absent end keeps the entry's length.
+         */
+        UpdateMeetingRequest: {
+            /**
+             * @description Replaces the attendees; an empty list removes them all.
+             * @default null
+             */
+            attendees: string[] | null;
+            /**
+             * @description Removes the location (`location` must then be absent).
+             * @default false
+             */
+            clear_location: boolean;
+            /**
+             * @description Removes the project (`project` must then be absent).
+             * @default false
+             */
+            clear_project: boolean;
+            /**
+             * Format: date
+             * @default null
+             */
+            date: string | null;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            end: string | null;
+            /**
+             * Format: date
+             * @default null
+             */
+            end_date: string | null;
+            /** @default null */
+            idempotency_key: string | null;
+            /** @default null */
+            kind: components["schemas"]["EventKind"] | null;
+            /** @default null */
+            location: string | null;
+            /** @default null */
+            project: string | null;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            start: string | null;
+            /** @default null */
+            timezone: string | null;
+            /** @default null */
+            title: string | null;
+        };
         /** @description Changes to a task. Absent fields stay as they are. */
         UpdateTaskRequest: {
             /**
@@ -917,6 +1247,35 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "calendar.status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarStatus"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     "captures.create": {
         parameters: {
             query?: never;
@@ -1028,6 +1387,184 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FormOptions"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "meetings.list": {
+        parameters: {
+            query?: {
+                account?: string;
+                /** @description A calendar ref from `calendar.status`. */
+                calendar?: string;
+                /** @description Default today. */
+                from?: string;
+                kind?: components["schemas"]["EventKind"] | null;
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                project?: string;
+                /** @description Case-insensitive part of the title. */
+                text?: string;
+                /** @description Default `from` + 7 days; at most 366 days after `from`. */
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingList"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "meetings.create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMeetingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "meetings.get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "meetings.delete": {
+        parameters: {
+            query?: {
+                idempotency_key?: string;
+            };
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "meetings.update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMeetingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingWriteResult"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
@@ -1458,7 +1995,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged. */
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
                 ref: string;
             };
             cookie?: never;
@@ -1490,7 +2027,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged. */
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
                 ref: string;
             };
             cookie?: never;

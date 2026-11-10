@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use atrium_core::api::{FormOptions, UpdateTaskRequest};
+use atrium_core::api::{
+    CreateMeetingRequest, FormOptions, UpdateMeetingRequest, UpdateTaskRequest,
+};
 use atrium_core::model::TaskDraft;
 use atrium_edge_client::{
     Connection, Dashboard, HubClient, Settled, SharedClient, Sink, View, ViewKey,
@@ -137,6 +139,31 @@ fn send(app: &AppHandle, id: Uuid) -> Uuid {
 #[tauri::command(rename_all = "snake_case")]
 pub fn dash_update_task(app: AppHandle, task_ref: String, change: UpdateTaskRequest) -> Uuid {
     let id = state(&app).dash.update_task(task_ref, change);
+    send(&app, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_create_meeting(app: AppHandle, request: CreateMeetingRequest) -> Result<Uuid, String> {
+    if request.title.trim().is_empty() {
+        return Err("give the entry a title".into());
+    }
+    let id = state(&app).dash.create_meeting(request);
+    Ok(send(&app, id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_update_meeting(
+    app: AppHandle,
+    meeting_ref: String,
+    change: UpdateMeetingRequest,
+) -> Uuid {
+    let id = state(&app).dash.update_meeting(meeting_ref, change);
+    send(&app, id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_delete_meeting(app: AppHandle, meeting_ref: String) -> Uuid {
+    let id = state(&app).dash.delete_meeting(meeting_ref);
     send(&app, id)
 }
 

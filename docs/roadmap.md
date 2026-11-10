@@ -13,7 +13,7 @@ flowchart LR
   m3["M3 Capture"]:::most
   m4["M4 API, MCP"]:::most
   m4b["M4b Connection layer"]:::most
-  m5["M5 Meetings"]:::todo
+  m5["M5 Meetings"]:::most
   m6["M6 Dashboard"]:::most
   m7["M7 Migrate from Hermes"]:::todo
   m8["M8 Email"]:::todo
@@ -91,7 +91,7 @@ Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](c
 - [x] T3 skill (`integrations/skills/atrium`)
 - [ ] Register it in Claude Code / Codex on the Mac and PC (needs port 7410 in the tailnet policy, and a token per client)
 - [ ] Hermes `mcp_servers` entry pointing at Atrium (the user adds it; Atrium never edits Hermes's config)
-- [ ] `upcoming_events`: waits for a calendar source (M5); as `meetings.list` (ADR 0012)
+- [x] `upcoming_events`: as `meetings.list` and the MCP tool `list_meetings` (ADR 0016)
 
 ## M4b: Connection layer and code mode
 Atrium's core is a connection layer for agents and non-agents alike, and
@@ -105,15 +105,23 @@ its operation catalog is the contract ([ADR 0012](adr/0012-connection-layer-and-
 - [x] CLI and skill on the Mac for Claude Code and Codex (token `agents-mac`, in the keychain)
 - [ ] CLI and skill on the PC
 - [ ] Hermes: the CLI on the VPS if it has a terminal tool, MCP otherwise
-- [ ] New domains as catalog resources: `meetings.*` (M5), `time_entries.*` (M7), `messages.*` (M8)
+- [x] `meetings.*` and `calendar.status` in the catalog (ADR 0016)
+- [ ] New domains as catalog resources: `time_entries.*` (M7), `messages.*` (M8)
 - [ ] Revisit an MCP cut down to `search` + `call` at about 30 operations, and a server-side code sandbox only if an agent without a shell needs to chain calls (ADR 0012)
 
 ## M5: Meetings
+Calendars are in ([ADR 0016](adr/0016-calendars-and-google-projection.md),
+[Calendars and meetings](components/calendar.md)).
+- [x] Notion calendar databases synced into a meeting cache (`entity: events` mappings, time zone per calendar)
+- [x] Google Calendar connector (service account): shown calendars read, written where `writable`
+- [x] Project Notion entries into a Google calendar Atrium owns (one way, outbox, drift check, mass-delete guard)
+- [x] `meetings.list|get|create|update|delete` and `calendar.status`; scopes `meetings:read|write`; `atrium meetings`; MCP tools
+- [x] The app: Schedule on Today, Calendar view with New entry, edit and delete
+- [ ] Set up on the VPS: service account, the "Atrium" calendar, the TRL Calendar mapping, `writable: true` for work ([runbook](deploy.md#google-calendar))
 - [ ] Edge app: OpenWhispr watcher (read-only DB)
 - [ ] Note → calendar event → Notion meeting page (create it if missing; Notion is the source of truth)
-- [ ] `meetings.list|get|update` operations in the catalog, so agents and the CLI reach meetings like tasks
 - [ ] Review screen: one click to push notes; action items → the same suggestion form as M3
-- [ ] Google Calendar connector: project Notion meetings into the personal Google calendar as time blocks (one-way)
+- [ ] Later (own ADR): invitations and RSVP (needs OAuth as the user), recurring events, two-way sync with Google
 
 ## M6: Dashboard v1 (the Atrium app)
 The dashboard is part of the Tauri app, on the desktop and Android, not a
@@ -124,7 +132,7 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Desktop: dashboard window (tray → Open Atrium, `atrium://open`); `tasks.update` takes `assignees`
 - [x] Pairing: `atrium-hub token create --qr`, `atrium://pair` links, token in the keychain or the app's private folder
 - [ ] Android build verified on the emulator and a phone (`cargo tauri android build`), then a CI job that builds the APK
-- [ ] Meetings on Today (waits for M5, `meetings.list`)
+- [x] Meetings on Today and a Calendar view (`meetings.list`, ADR 0016)
 - [ ] Windows build of the app
 - [ ] Later: Android share target and widget, push notifications (needs an ADR)
 

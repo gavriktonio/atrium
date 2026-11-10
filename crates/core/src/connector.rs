@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::model::{ContainerRef, Event, Project, SourceRef, Task, TaskDraft};
 
+/// Incremental changes to calendar entries, like [`TaskChanges`].
+#[derive(Debug, Clone)]
+pub struct EventChanges {
+    pub upserted: Vec<Event>,
+    pub removed: Vec<SourceRef>,
+    pub cursor: Cursor,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {

@@ -55,10 +55,15 @@ pub enum NotionCommand {
     /// List an account's projects and their task/calendar data sources.
     Discover { account: String },
     /// Print a mapping YAML skeleton for a data source (save it under
-    /// `<config dir>/mappings/` and review it).
+    /// `<config dir>/mappings/` and review it). Calendars get an events
+    /// mapping.
     DraftMapping {
         account: String,
         data_source_id: String,
+        /// Draft an events mapping even if the data source does not look
+        /// like a calendar.
+        #[arg(long)]
+        events: bool,
     },
     /// List open tasks in every mapped data source of an account.
     Tasks {
@@ -293,7 +298,11 @@ impl Hub {
     pub fn open(config: Config, config_path: &Path, db: Db) -> anyhow::Result<Self> {
         db.migrate(atrium_store::outbox::MIGRATIONS)?;
         db.migrate(MIGRATIONS)?;
-        let mut connector = NotionConnector::from_config(&config.notion, NotionOptions::default())?
+        let options = NotionOptions {
+            timezone: config.hub.timezone.clone(),
+            ..NotionOptions::default()
+        };
+        let mut connector = NotionConnector::from_config(&config.notion, options)?
             .with_idempotency_store(Arc::new(SqliteIdempotencyStore::new(db.clone())));
         let base = config_path.parent().unwrap_or(Path::new("."));
         let mappings = base.join(&config.hub.config_dir).join("mappings");
@@ -409,6 +418,7 @@ impl Hub {
             NotionCommand::DraftMapping {
                 account,
                 data_source_id,
+                events,
             } => {
                 self.account(&account)?;
                 let ds = self
@@ -416,10 +426,25 @@ impl Hub {
                     .client(&account)?
                     .retrieve_data_source(&data_source_id)
                     .await?;
-                print!(
-                    "{}",
-                    atrium_notion::draft::draft_mapping(&account, &Schema::from_data_source(&ds))
-                );
+                let schema = Schema::from_data_source(&ds);
+                let calendar = events
+                    || atrium_notion::discovery::classify(
+                        &schema,
+                        &[],
+                        &atrium_notion::discovery::ClassifyOptions::default(),
+                    )
+                    .kind
+                        == atrium_notion::discovery::ContainerKind::Calendar;
+                let yaml = if calendar {
+                    atrium_notion::draft::draft_event_mapping(
+                        &account,
+                        &schema,
+                        self.config.hub.timezone.as_deref(),
+                    )
+                } else {
+                    atrium_notion::draft::draft_mapping(&account, &schema)
+                };
+                print!("{yaml}");
                 Ok(())
             }
             NotionCommand::Tasks {

@@ -77,6 +77,26 @@ pub fn check(config: &Config, config_path: &Path) -> Report {
                 .push(format!("secret env var {name} is not set")),
         }
     }
+    for g in &config.google {
+        if let Ok(text) = std::env::var(&g.credentials_env)
+            && !text.trim().is_empty()
+            && let Err(e) = atrium_google::ServiceAccountKey::parse(&text)
+        {
+            report.errors.push(format!("{}: {e}", g.credentials_env));
+        }
+        if g.show.iter().any(|s| s.calendar == "primary") {
+            report.warnings.push(format!(
+                "google account {:?} shows \"primary\": that is the service account's own calendar; use your calendar's id (your address)",
+                g.id
+            ));
+        }
+        if g.show.iter().any(|s| s.writable) && !g.writable {
+            report.warnings.push(format!(
+                "google account {:?} is read-only, so its calendars marked writable take no writes",
+                g.id
+            ));
+        }
+    }
     let config_dir = config_path
         .parent()
         .unwrap_or(Path::new("."))
@@ -138,6 +158,26 @@ mod tests {
         assert_eq!(report.errors.len(), 2, "{report:?}");
         assert!(report.errors[1].contains("ATRIUM_TEST_SURELY_UNSET_TOKEN"));
         assert_eq!(report.warnings.len(), 1, "{report:?}");
+    }
+
+    #[test]
+    fn checks_google_keys_and_calendar_ids() {
+        let var = "ATRIUM_TEST_GOOGLE_KEY_NOT_A_KEY";
+        let config = Config::from_yaml(&format!(
+            "hub: {{ bind: '127.0.0.1:7410', data_dir: /var/lib/atrium }}\n\
+             google: [{{ id: personal, credentials_env: {var}, show: [{{ calendar: primary, writable: true }}] }}]"
+        ))
+        .unwrap();
+        let report = check(&config, Path::new("/nonexistent/hub.yaml"));
+        assert!(report.errors.iter().any(|e| e.contains(var)), "{report:?}");
+        assert!(
+            report.warnings.iter().any(|w| w.contains("primary")),
+            "{report:?}"
+        );
+        assert!(
+            report.warnings.iter().any(|w| w.contains("read-only")),
+            "{report:?}"
+        );
     }
 
     #[test]

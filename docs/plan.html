@@ -322,7 +322,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
           <span class="chip plain">suggestions.*</span>
           <span class="chip plain">knowledge.search</span>
           <span class="chip plain">events.stream</span>
-          <span class="chip wait">meetings.* · M5</span>
+          <span class="chip plain">meetings.*</span>
           <span class="chip wait">time_entries.* · M7</span>
           <span class="chip wait">messages.* · M8</span>
         </div>
@@ -419,7 +419,7 @@ tasks.update   PATCH /v1/tasks/{ref}   tasks:write external
         <ul>
           <li>Notion is the source of truth for tasks, projects and meetings.</li>
           <li>Projects are pages with child task and calendar databases, discovered automatically.</li>
-          <li>Meetings flow one way: OpenWhispr → Notion → Google Calendar as time blocks.</li>
+          <li>Meetings flow one way: OpenWhispr → Notion → Google Calendar as time blocks. Personal appointments stay in Google (ADR 0016).</li>
           <li>Tasks are deadlines only. Assignees are Notion users.</li>
         </ul>
       </article>
@@ -575,8 +575,8 @@ tasks.update   PATCH /v1/tasks/{ref}   tasks:write external
       <div class="ms">
         <div class="id">M5</div>
         <div class="body">
-          <div class="title"><h3>Meetings</h3><span class="chip plain">Planned</span></div>
-          <ul><li>Watch OpenWhispr for new notes</li><li>Match note → event → Notion meeting page</li><li>One-click push of notes; action items use the capture form</li><li>Notion meetings → Google Calendar time blocks</li></ul>
+          <div class="title"><h3>Meetings</h3><span class="chip info">Calendars done · notes open</span></div>
+          <ul><li>Notion and Google calendars in one cache; create, edit and delete from Atrium (ADR 0016)</li><li>Notion entries → a Google calendar Atrium owns, one way</li><li>Watch OpenWhispr for new notes</li><li>Match note → event → Notion meeting page</li><li>One-click push of notes; action items use the capture form</li></ul>
         </div>
       </div>
       <div class="ms">

@@ -26,6 +26,18 @@ notion: []
 #  - id: work
 #    token_env: ATRIUM_NOTION_WORK_TOKEN
 #    project_roots: []
+#    writable: true        # TRL Calendar takes writes (ADR 0016)
+
+# Calendars through a Google service account (docs/deploy.md#google-calendar).
+# google:
+#   - id: personal
+#     credentials_env: ATRIUM_GOOGLE_PERSONAL_KEY
+#     writable: true
+#     show:
+#       - { calendar: you@gmail.com, name: Personal, writable: true }
+#     projection:
+#       calendar: <id>@group.calendar.google.com
+#       kinds: [meeting]
 
 # ai:
 #   # The Mac's tailnet IP (Ollama refuses other Host names), published with

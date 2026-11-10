@@ -4,7 +4,10 @@
 
 use std::collections::HashSet;
 
-use atrium_core::api::{ProjectsResponse, SearchHit, TaskItem, TaskListQuery};
+use atrium_core::api::{
+    CalendarInfo, MeetingItem, MeetingListQuery, ProjectsResponse, SearchHit, TaskItem,
+    TaskListQuery,
+};
 use atrium_core::model::{PersonId, ProjectId, TaskStatus};
 use atrium_core::suggestion::Suggestion;
 use chrono::{Days, NaiveDate};
@@ -14,6 +17,8 @@ use crate::{ClientError, HubClient};
 
 /// How far ahead Today looks, after today.
 pub const UPCOMING_DAYS: u64 = 7;
+/// Days the Calendar shows, today included.
+pub const CALENDAR_DAYS: u64 = 14;
 /// The most tasks one `tasks.list` returns.
 const LIST_LIMIT: usize = 200;
 /// Background snippets on a project's page.
@@ -27,6 +32,7 @@ pub enum ViewKey {
     Inbox,
     Projects,
     Project(ProjectId),
+    Calendar,
 }
 
 impl ViewKey {
@@ -36,6 +42,7 @@ impl ViewKey {
             Self::Inbox => "inbox".into(),
             Self::Projects => "projects".into(),
             Self::Project(id) => format!("project:{id}"),
+            Self::Calendar => "calendar".into(),
         }
     }
 
@@ -44,6 +51,7 @@ impl ViewKey {
             "today" => Some(Self::Today),
             "inbox" => Some(Self::Inbox),
             "projects" => Some(Self::Projects),
+            "calendar" => Some(Self::Calendar),
             _ => s
                 .strip_prefix("project:")
                 .filter(|id| !id.is_empty())
@@ -92,6 +100,26 @@ pub struct TodayView {
     /// Pending suggestions, for the Inbox prompt.
     pub inbox: usize,
     pub note: Option<String>,
+    /// Today's calendar entries, earliest first.
+    #[serde(default)]
+    pub meetings: Vec<MeetingItem>,
+    /// Whether the token may read calendar entries (`meetings:read`).
+    #[serde(default)]
+    pub calendar: bool,
+}
+
+/// The Calendar: entries for [`CALENDAR_DAYS`] from today, and the
+/// calendars a New entry can go to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarView {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub timezone: String,
+    pub meetings: Vec<MeetingItem>,
+    pub truncated: bool,
+    pub calendars: Vec<CalendarInfo>,
+    /// False when the token may not read calendar entries.
+    pub available: bool,
 }
 
 /// The Inbox: pending suggestions, newest first.
@@ -133,6 +161,7 @@ pub enum ViewData {
     Inbox(InboxView),
     Projects(ProjectsView),
     Project(ProjectView),
+    Calendar(CalendarView),
 }
 
 impl ViewData {
@@ -141,7 +170,7 @@ impl ViewData {
         match self {
             Self::Today(v) => &mut v.tasks,
             Self::Project(v) => &mut v.tasks,
-            Self::Inbox(_) | Self::Projects(_) => &mut [],
+            Self::Inbox(_) | Self::Projects(_) | Self::Calendar(_) => &mut [],
         }
     }
 
@@ -149,7 +178,16 @@ impl ViewData {
         match self {
             Self::Today(v) => &v.tasks,
             Self::Project(v) => &v.tasks,
-            Self::Inbox(_) | Self::Projects(_) => &[],
+            Self::Inbox(_) | Self::Projects(_) | Self::Calendar(_) => &[],
+        }
+    }
+
+    /// Every calendar entry in the view, and the days it covers.
+    pub fn meetings_mut(&mut self) -> Option<(&mut Vec<MeetingItem>, NaiveDate, NaiveDate)> {
+        match self {
+            Self::Today(v) => Some((&mut v.meetings, v.date, v.date)),
+            Self::Calendar(v) => Some((&mut v.meetings, v.from, v.to)),
+            _ => None,
         }
     }
 }
@@ -187,6 +225,67 @@ pub async fn fetch(
         ViewKey::Project(id) => {
             ViewData::Project(fetch_project(client, id, project_name.unwrap_or(id)).await?)
         }
+        ViewKey::Calendar => ViewData::Calendar(fetch_calendar(client, today).await?),
+    })
+}
+
+/// Earliest day first; all-day entries before timed ones on a day.
+pub fn sort_meetings(m: &mut [MeetingItem]) {
+    m.sort_by(|a, b| {
+        (a.start_date, !a.all_day, a.start, &a.title).cmp(&(
+            b.start_date,
+            !b.all_day,
+            b.start,
+            &b.title,
+        ))
+    });
+}
+
+/// Entries from `from` to `to`; empty (and false) when the token may not
+/// read them, so the views still work for older tokens.
+async fn meetings(
+    client: &HubClient,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Option<(Vec<MeetingItem>, bool)>, ClientError> {
+    let q = MeetingListQuery {
+        from: Some(from),
+        to: Some(to),
+        limit: Some(500),
+        ..MeetingListQuery::default()
+    };
+    match client.list_meetings(&q).await {
+        Ok(list) => Ok(Some((list.meetings, list.truncated))),
+        Err(e) if e.is_rejected() => {
+            tracing::debug!(error = %e, "no calendar entries for this token");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn fetch_calendar(client: &HubClient, today: NaiveDate) -> Result<CalendarView, ClientError> {
+    let to = today + Days::new(CALENDAR_DAYS - 1);
+    let (list, status) = tokio::join!(meetings(client, today, to), client.calendar_status());
+    let (available, meetings, truncated) = match list? {
+        Some((m, t)) => (true, m, t),
+        None => (false, Vec::new(), false),
+    };
+    let (calendars, timezone) = match status {
+        Ok(s) => (s.calendars, s.timezone),
+        Err(e) if e.is_rejected() => (Vec::new(), String::new()),
+        Err(e) => return Err(e),
+    };
+    let mut meetings = meetings;
+    sort_meetings(&mut meetings);
+    Ok(CalendarView {
+        from: today,
+        to,
+        timezone,
+        meetings,
+        truncated,
+        calendars,
+        available,
     })
 }
 
@@ -200,7 +299,11 @@ async fn fetch_today(client: &HubClient) -> Result<TodayView, ClientError> {
         limit: Some(LIST_LIMIT),
         ..TaskListQuery::default()
     };
-    let (upcoming, pending) = tokio::join!(client.list_tasks(&upcoming), client.pending());
+    let (upcoming, pending, schedule) = tokio::join!(
+        client.list_tasks(&upcoming),
+        client.pending(),
+        meetings(client, today.date, today.date)
+    );
     let mut tasks = today.tasks;
     let mut seen: HashSet<String> = tasks.iter().map(|t| t.task_ref.clone()).collect();
     tasks.extend(
@@ -210,6 +313,11 @@ async fn fetch_today(client: &HubClient) -> Result<TodayView, ClientError> {
             .filter(|t| seen.insert(t.task_ref.clone())),
     );
     sort_tasks(&mut tasks);
+    let (calendar, mut meetings) = match schedule? {
+        Some((m, _)) => (true, m),
+        None => (false, Vec::new()),
+    };
+    sort_meetings(&mut meetings);
     Ok(TodayView {
         date: today.date,
         timezone: today.timezone,
@@ -217,6 +325,8 @@ async fn fetch_today(client: &HubClient) -> Result<TodayView, ClientError> {
         tasks,
         inbox: pending?.len(),
         note: today.note,
+        meetings,
+        calendar,
     })
 }
 
@@ -316,6 +426,7 @@ pub(crate) mod tests {
             ViewKey::Inbox,
             ViewKey::Projects,
             ViewKey::Project("home".into()),
+            ViewKey::Calendar,
         ] {
             assert_eq!(ViewKey::parse(&k.name()), Some(k));
         }

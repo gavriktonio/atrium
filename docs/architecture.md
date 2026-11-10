@@ -11,7 +11,7 @@ flowchart LR
   subgraph sor["Systems of record"]
     np["Notion personal"]
     nw["Notion work"]
-    gc["Google Calendar"]:::planned
+    gc["Google Calendar"]
     gm["Gmail"]:::planned
   end
   subgraph vps["VPS hermes-live (tailnet only)"]
@@ -38,8 +38,9 @@ flowchart LR
   cloud["ChatGPT via Codex,<br/>or OpenAI API"]
 
   np & nw <--> conn
-  gc & gm -.-> conn
-  outbox --> np & nw
+  gc <--> conn
+  gm -.-> conn
+  outbox --> np & nw & gc
   svc --> store & outbox & kb
   rest & mcp --> svc
   edge -- "/v1" --> rest
@@ -56,8 +57,8 @@ flowchart LR
 
 Dashed: planned, not built yet. Each part has its own page: the
 [hub](components/hub.md), the [Notion connector](components/notion.md),
-[AI and the knowledge base](components/ai-kb.md) and the
-[Atrium app](components/edge.md).
+[AI and the knowledge base](components/ai-kb.md),
+[calendars](components/calendar.md) and the [Atrium app](components/edge.md).
 
 The hub owns credentials, sync state and the API. The Mac contributes local
 compute (Qwen), local data (OpenWhispr) and desktop surfaces. When the Mac is
@@ -71,6 +72,7 @@ in a queue, depending on their privacy class.
 | Capture → suggestion → Notion task | [Edge app: a capture, end to end](components/edge.md#a-capture-end-to-end) |
 | Any write to an external system | [Hub: write path](components/hub.md#write-path) |
 | Reads (`today`, `list_tasks`) | [Hub: read path](components/hub.md#read-path) |
+| Calendars: sync, writes, the Google projection | [Calendars and meetings](components/calendar.md) |
 | AI jobs and fallback | [AI router](components/ai-kb.md#ai-router) |
 | Knowledge ingest and search | [Knowledge base](components/ai-kb.md#knowledge-base) |
 
@@ -126,11 +128,13 @@ schema and let the AI draft the mapping for you to review.
 - Notion: poll each data source by `last_edited_time` every 30–60 s (rate
   limit is about 3 req/s per integration). Webhooks are an optional speed-up
   later, since they need a public HTTPS endpoint.
-- Google Calendar: incremental sync tokens.
+- Google Calendar: shown calendars are read whole in a window around
+  today every 5 minutes; Notion entries are projected one way into an
+  Atrium-owned calendar ([calendars](components/calendar.md)).
 - Gmail: `history.list` with a stored `historyId`. A Pub/Sub *pull*
   subscription can add near-real-time without a public endpoint.
-- Loop prevention for two-way calendar sync: link table + etags + a
-  "last written by Atrium" marker.
+- No two-way calendar sync: entries are written where they live, and the
+  projection overwrites edits made to its own calendar (ADR 0016).
 
 ### Event bus and rules
 Connectors emit domain events (`task.created`, `event.ended`,
@@ -191,8 +195,8 @@ the front end. The hub's operation catalog is the contract
   instead of one tool call per step.
 - **MCP server** with scoped tokens, for agents without a shell (and quick
   single calls); each tool wraps one catalog operation.
-- **Dashboard (the Atrium app)**: Today, Inbox/Triage, Projects, and later
-  Meeting review, in the same Tauri app as capture: a window on the desktop,
+- **Dashboard (the Atrium app)**: Today (with the day's schedule),
+  Calendar, Inbox/Triage, Projects, and later Meeting review, in the same Tauri app as capture: a window on the desktop,
   the whole app on Android ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
   It reads cached views and writes through Rust, never the hub directly.
 - **Capture (edge app)**: global hotkey → selected text + surrounding context →

@@ -399,10 +399,23 @@ async fn setup() -> Setup {
         ))
         .unwrap();
 
+    let registry = Arc::new(RwLock::new(reg));
+    let calendars = Arc::new(
+        crate::calendar::Calendars::for_tests(
+            hub.clone(),
+            vec![],
+            crate::meetings::Cache::new(db.clone()),
+            atrium_store::outbox::Outbox::new(db.clone()),
+            registry.clone(),
+            Tz::UTC,
+        )
+        .with_events(events.clone()),
+    );
     let api = Arc::new(Api {
+        calendars,
         hub,
         suggestions: crate::suggestions::Store::new(db.clone()),
-        registry: Arc::new(RwLock::new(reg)),
+        registry,
         ai: None,
         knowledge: Some(Arc::new(knowledge)),
         token: Some(TOKEN.into()),
@@ -1546,6 +1559,11 @@ async fn mcp_tools_run_as_the_calling_token() {
             "create_task",
             "update_task",
             "create_suggestion",
+            "list_meetings",
+            "list_calendars",
+            "create_meeting",
+            "update_meeting",
+            "delete_meeting",
             "search_context"
         ]
     );

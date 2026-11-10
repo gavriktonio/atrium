@@ -71,6 +71,7 @@ loads it before dropping to the `atrium` user. Format (see
 ATRIUM_NOTION_PERSONAL_TOKEN=ntn_...
 ATRIUM_NOTION_WORK_TOKEN=ntn_...
 ATRIUM_OPENAI_API_KEY=sk-...
+ATRIUM_GOOGLE_PERSONAL_KEY=eyJ0eXBlIjoic2VydmljZV9hY2NvdW50Ii...   # base64 of the JSON key
 ```
 
 The source of truth is a sops+age-encrypted copy **on the Mac, outside the
@@ -339,6 +340,11 @@ always mounted; without any token they answer 401.
 
 `serve` also runs:
 
+- **Calendars** every 60 s: Notion calendars into the meeting cache, shown
+  Google calendars every 5 min, then the projection to Google (checked
+  against the calendar every 6 h) and queued calendar writes. See
+  [Google Calendar](#google-calendar) and `atrium-hub calendar status`.
+
 - **Task sync** every 60 s into a local cache (hourly full pass to catch
   deleted or trashed pages). Check it with `atrium-hub tasks sync` (one
   pass) and `atrium-hub tasks today`.
@@ -348,7 +354,55 @@ always mounted; without any token they answer 401.
   `kb search "<query>"`, `kb ingest`. Keyword search works without any
   `kb:` config; vectors need the `kb.embedders` from `config/example.yaml`.
 
+## Google Calendar
+
+Calendars ([ADR 0016](adr/0016-calendars-and-google-projection.md),
+[how they work](components/calendar.md)) need a Google service account,
+a calendar for the projection, and mappings for the Notion calendars. Once:
+
+1. **Service account.** In the [Google Cloud console](https://console.cloud.google.com/),
+   create a project (e.g. `atrium`), enable the **Google Calendar API**,
+   then *IAM & Admin → Service accounts → Create*. No roles are needed.
+   Open it, *Keys → Add key → JSON*, and download the key.
+2. **The key as a secret.** Add it to the sops file as one line of base64
+   (raw JSON works too, but its quotes are awkward in an env file):
+   `printf 'ATRIUM_GOOGLE_PERSONAL_KEY=%s\n' "$(base64 < key.json | tr -d '\n')"`.
+   Push it with `deploy/push-secrets.sh`, then delete the downloaded key.
+3. **The projection calendar.** In Google Calendar, create a calendar for
+   it (e.g. "Atrium"). In its settings, *Share with specific people* → the
+   service account's address (`…@….iam.gserviceaccount.com`) with *Make
+   changes to events*. Copy its *Calendar ID* (`…@group.calendar.google.com`).
+4. **Your own calendar** (to see it in the app, and add personal entries):
+   share it with the service account too, with *Make changes to events*
+   (or *See all event details* for read-only). Its id is your address.
+5. **Config** in `/etc/atrium/hub.yaml` (see `config/example.yaml`): a
+   `google:` account with `credentials_env`, `writable: true`, `show:` (your
+   address, `writable: true` to add entries from Atrium) and `projection:`
+   (the calendar id from step 3; `kinds` default `[meeting]`). Set
+   `writable: true` on the `work` Notion account so TRL Calendar takes
+   writes.
+6. **Mappings.** Draft one per Notion calendar, review it (especially the
+   `kind` values) and save it next to the task mappings:
+   `atrium-hub notion draft-mapping work <data_source_id> > /etc/atrium/mappings/work-trl-calendar.yaml`
+   (`notion discover work` lists the calendars and their ids).
+7. **Check and start.** `atrium-hub --check-config`, restart the hub, then
+   `atrium-hub calendar sync` and `atrium-hub calendar status`. The first
+   projection runs within a minute; `atrium-hub calendar project --check`
+   runs one by hand.
+8. **Tokens.** Give existing tokens the calendar scopes:
+   `atrium-hub token grant pixel --scope meetings:read --scope meetings:write:personal --scope meetings:write:work`
+   (and `agents-mac`, `hermes`). Update the app first: builds from before
+   calendars ignore the new scopes, newer ones show the Calendar.
+
 ## Troubleshooting
+
+- **A calendar shows an error in `calendar status`**: `403`/`404` from
+  Google means it is not shared with the service account (or the id is
+  wrong); a mapping error means the Notion calendar's properties changed.
+- **The projection is refused** ("refused to delete N of M"): a mapping or
+  the projection config changed so that most entries no longer qualify.
+  Fix it, or run `atrium-hub calendar project --allow-deletes` if it is
+  meant.
 
 - **Restart loop right after boot**: the tailnet IP is not up yet. The unit
   retries every 5 s; check `systemctl status tailscaled`.

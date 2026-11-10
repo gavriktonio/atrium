@@ -1,12 +1,13 @@
 ---
 name: atrium
-description: Use the `atrium` CLI for the user's own tasks, deadlines, projects and project context (Atrium, their personal hub over Notion). Trigger when the user mentions a task or to-do, a deadline, "what's on today", adding or updating something in Notion, a project's status or notes, checking tasks against meeting notes, or asks you to remember to do something later.
+description: Use the `atrium` CLI for the user's own tasks, deadlines, calendar and meetings, projects and project context (Atrium, their personal hub over Notion and Google Calendar). Trigger when the user mentions a task or to-do, a deadline, a meeting or appointment, their schedule or calendar, "what's on today", adding or updating something in Notion, a project's status or notes, checking tasks against meeting notes, or asks you to remember to do something later.
 ---
 
 # Atrium
 
-Atrium is the user's personal hub. Notion is where tasks and projects live,
-across a `personal` and a `work` account. Atrium caches them, writes to
+Atrium is the user's personal hub. Notion is where tasks, projects and
+project meetings live, across a `personal` and a `work` account; personal
+appointments are in Google Calendar. Atrium caches them, writes to
 Notion through an audited outbox, and searches project pages. Reach it with
 the `atrium` command, run with your shell (bash) tool; don't guess, and don't ask the user to
 look things up. It finds its token by itself; don't print or echo it.
@@ -36,6 +37,11 @@ atrium tasks create --title "..." (--project <id> | --database <ref>) [--due YYY
 atrium tasks update <key> --expect-title "<part of its title>" [--status done --priority low --due YYYY-MM-DD | --clear-due --title "..." --assignee <person>]
 atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
 atrium search <words> [--project <id>]         # background from project pages
+atrium meetings list [--from YYYY-MM-DD --to YYYY-MM-DD | --days N] [--kind meeting --project <id> --text ...]
+atrium calendars                               # calendar refs, writable or not, which fields they take
+atrium meetings create --title "..." --calendar <ref> (--start 2026-11-12T14:00:00+01:00 [--end ...] | --date YYYY-MM-DD [--end-date ...]) [--kind meeting --project <id> --location "..." --attendee <person>]
+atrium meetings update <ref> [--title ... --start ... --end ... --location ... | --clear-location]
+atrium meetings delete <ref>
 ```
 
 `--format table` prints one tab-separated line per task:
@@ -112,6 +118,8 @@ need updating or are out of date:
 | asks you to change or finish a task | `atrium tasks update <id>` |
 | didn't ask, but you noticed a follow-up, a TODO or an action item | `atrium suggest` |
 | wants background on a project | `atrium search` |
+| asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
+| asks you to schedule, move or cancel something | `atrium calendars` for the calendar, then `atrium meetings create`, `update` or `delete` |
 
 - The user asking for a task is the confirmation. Don't ask again unless the
   project or database is genuinely ambiguous.
@@ -126,8 +134,16 @@ need updating or are out of date:
 - When you change a task you picked from a list, pass `--expect-title`
   with a few words of its title. If the key was copied from the wrong row
   the hub refuses (exit 2) and changes nothing; check the list again.
-- Pass keys and refs back unchanged. Use person and project ids from
-  `atrium projects`, not display names.
+- Pass keys and refs back unchanged, meeting and calendar refs too. Use
+  person and project ids from `atrium projects`, not display names.
+- Calendar entries: give times as RFC 3339 with the user's offset (from the
+  `timezone` that `atrium today` returns), or `--date` for all-day ones.
+  Project meetings go in the project's Notion calendar, personal
+  appointments in the Google calendar. Nobody is invited. Only entries with
+  `writable: true` can be changed (not recurring Google events or other
+  people's invitations). Set `--kind`, `--project`, `--attendee` and
+  `--location` only when `atrium calendars` lists them in the calendar's
+  `fields`.
 - Read-only databases refuse writes (exit 2): say so and offer a suggestion
   or a writable database instead.
 - A write can answer `"status": "queued"`: the hub will retry it. Tell the
