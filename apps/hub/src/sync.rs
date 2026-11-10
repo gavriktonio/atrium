@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use crate::db;
 use crate::events::Bus;
 use crate::registry::Registry;
-use crate::tasks::Cache;
+use crate::tasks::{Cache, PrefixWant};
 
 /// Pause between two passes.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(60);
@@ -307,6 +307,38 @@ async fn sync_into(
     Ok(())
 }
 
+/// Every database in `reg`, writable and read-only, as a [`PrefixWant`],
+/// with the prefix `explicit` says its mapping asks for.
+pub fn prefix_wants(
+    reg: &Registry,
+    explicit: impl Fn(&ContainerRef) -> Option<String>,
+) -> Vec<PrefixWant> {
+    reg.targets
+        .iter()
+        .chain(&reg.read_only)
+        .map(|t| PrefixWant {
+            container: t.container.clone(),
+            name: t.name.clone(),
+            explicit: explicit(&t.container),
+        })
+        .collect()
+}
+
+/// Gives every database in `wants` a key prefix (see
+/// [`Cache::ensure_prefixes`]) and logs any problem. A database missing
+/// from a stale registry gets its prefix on a later pass.
+pub async fn assign_prefixes(cache: &Cache, wants: Vec<PrefixWant>) {
+    let store = cache.clone();
+    match db::blocking(move || store.ensure_prefixes(&wants)).await {
+        Ok(problems) => {
+            for p in problems {
+                tracing::error!("task keys: {p}");
+            }
+        }
+        Err(e) => tracing::error!(error = %e, "cannot assign task key prefixes"),
+    }
+}
+
 /// Syncs every [`SYNC_INTERVAL`] until the task is aborted, announcing
 /// databases whose tasks changed on `events`. Each write to the cache is one
 /// transaction, so aborting between awaits never leaves it half-applied.
@@ -317,10 +349,14 @@ pub async fn run(
     events: Bus,
 ) {
     loop {
-        let directory = match registry.read() {
-            Ok(reg) => directory_fingerprint(&reg),
-            Err(_) => String::new(),
+        let (directory, wants) = match registry.read() {
+            Ok(reg) => (
+                directory_fingerprint(&reg),
+                prefix_wants(&reg, |c| hub.connector().key_prefix(c)),
+            ),
+            Err(_) => (String::new(), Vec::new()),
         };
+        assign_prefixes(&cache, wants).await;
         let report = pass(hub.connector(), &cache, &directory, Utc::now()).await;
         report.log();
         for e in report.changed_events() {

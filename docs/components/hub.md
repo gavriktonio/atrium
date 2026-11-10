@@ -107,6 +107,31 @@ last edit, with no history, so "stale" means "not edited" and "recently
 done" means "edited recently while done". It leaves duplicates and
 matching tasks to notes to the agent.
 
+### Task keys
+Each cached task also gets a key, `<prefix>-<n>` (`VOP-42`), which every
+operation that takes a ref also accepts ([ADR 0015](../adr/0015-task-keys.md)).
+`tasks.rs` keeps them in tables the cache never deletes from:
+`task_keys` (a number and the latest title per task), `task_key_spaces`
+(the next number per database, and whether it is numbered yet) and
+`task_key_prefixes` (each database's prefix and old aliases).
+
+- A database is numbered at the end of its first full pass, oldest task
+  first by Notion's `created_time`. After that, `upsert_row` gives each
+  new task the next number in the same transaction, whether sync or the
+  hub's own write brought it.
+- Numbers are never reused. A deleted task keeps its key, which then
+  answers 404 with its last title.
+- Before each sync pass the hub gives every mapped database, writable or
+  read-only, a prefix: the mapping's `key_prefix`, else the one it has,
+  else one derived from its name. Problems (an invalid or taken
+  `key_prefix`) are logged; the current prefix stays.
+- `service::resolve` turns a ref, key, Notion page URL or page id into
+  the task's source. Keys, URLs and page ids only find tasks in accounts
+  the caller may read or write. The outbox, audit log and events keep
+  full refs.
+- `tasks.update` refuses with 409, before queueing anything, when
+  `expect_title` is set and the task's title does not contain it.
+
 ## Write path
 
 Every write to an external system goes through the outbox, whoever asked

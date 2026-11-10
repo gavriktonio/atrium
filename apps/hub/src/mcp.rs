@@ -60,8 +60,8 @@ project pages. Call `today` for the user's tasks due today or overdue; it also g
 date and the user's time zone, so resolve relative dates (\"Friday\") against it. Dates are \
 YYYY-MM-DD. Use `create_task` only for tasks the user asked for, and `create_suggestion` for \
 ones they did not. Some accounts are read-only in the hub's config: writes to them are \
-refused, and `list_projects` shows which task databases are writable. Task refs from \
-`today` and `list_tasks` can be passed to `get_task` and `update_task` unchanged.";
+refused, and `list_projects` shows which task databases are writable. Each task has a short \
+`key` (e.g. VOP-42) and a long `ref`; pass either to `get_task` and `update_task` unchanged.";
 
 /// The `/mcp` endpoint.
 pub fn service(api: Arc<Api>) -> StreamableHttpService<Server, NeverSessionManager> {
@@ -124,7 +124,8 @@ struct ListTasksArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GetTaskArgs {
-    /// The task's ref, from today or list_tasks.
+    /// The task's key (e.g. VOP-42) or ref, from today or list_tasks; a
+    /// Notion page URL or page id also works.
     #[serde(rename = "ref")]
     task_ref: String,
 }
@@ -156,7 +157,8 @@ struct CreateTaskArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UpdateTaskArgs {
-    /// The task's ref, from today, list_tasks or get_task.
+    /// The task's key (e.g. VOP-42) or ref, from today, list_tasks or
+    /// get_task; a Notion page URL or page id also works.
     #[serde(rename = "ref")]
     task_ref: String,
     title: Option<String>,
@@ -172,6 +174,10 @@ struct UpdateTaskArgs {
     assignees: Option<Vec<String>>,
     /// Reuse the same key when retrying.
     idempotency_key: Option<String>,
+    /// Part of the task's current title: the change is refused unless the
+    /// title contains it (case-insensitive). Pass it when updating tasks
+    /// picked from a list, so a key from the wrong row changes nothing.
+    expect_title: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -272,8 +278,8 @@ fn tools() -> Vec<Tool> {
             "Find the user's tasks (open ones unless include_done). Filters: account, project \
              (an id from list_projects), assignee (a person id or \"me\"), due_on_or_before and \
              due_on_or_after (YYYY-MM-DD, inclusive), text (part of the title). Soonest due \
-             first; `truncated` means more matched than `limit`. Each task's `ref` can be passed \
-             to get_task and update_task unchanged.",
+             first; `truncated` means more matched than `limit`. Each task's `key` (or `ref`) can be \
+             passed to get_task and update_task unchanged.",
         )
         .with_annotations(read_only()),
         tool::<ReviewTasksArgs>(
@@ -314,9 +320,10 @@ fn tools() -> Vec<Tool> {
         tool::<UpdateTaskArgs>(
             "update_task",
             "Change a task the user asked you to change: title, status, priority, due date \
-             (YYYY-MM-DD) or assignees, or clear_due to remove the due date. `ref` comes from today, \
-             list_tasks or get_task. Returns `sent`, `queued` or `failed` like create_task. \
-             Tasks in read-only accounts cannot be changed.",
+             (YYYY-MM-DD) or assignees, or clear_due to remove the due date. `ref` is the task's key \
+             or ref from today, list_tasks or get_task. Pass expect_title (part of the task's \
+             title) when the task came from a list: a mismatch changes nothing. Returns `sent`, \
+             `queued` or `failed` like create_task. Tasks in read-only accounts cannot be changed.",
         )
         .with_annotations(writes().idempotent(true)),
         tool::<CreateSuggestionArgs>(
@@ -452,6 +459,7 @@ impl Server {
                     clear_due: a.clear_due,
                     assignees: a.assignees,
                     idempotency_key: a.idempotency_key,
+                    expect_title: a.expect_title,
                 };
                 json_result(service::update_task(api, p, &a.task_ref, r).await)
             }

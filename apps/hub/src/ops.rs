@@ -368,7 +368,7 @@ fn path_param(name: &str) -> Value {
     match name {
         "ref" => json!({
             "name": "ref", "in": "path", "required": true,
-            "description": "A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged.",
+            "description": "A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged.",
             "schema": { "type": "string" }
         }),
         "id" => json!({

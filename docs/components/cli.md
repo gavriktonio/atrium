@@ -70,13 +70,18 @@ fifth of the tokens: the 170 tasks of one work project are 32.7k tokens as
 JSON and 6.6k as a table with Gemma 4's tokenizer, which saves a local
 model a minute of prompt processing per chat.
 
-The `id` column holds short ids, the last 8 letters and digits of the
-task's id, instead of the 90-character ref. `tasks get` and `tasks update`
-accept a short id wherever they take a ref. The CLI resolves it from
-`~/.cache/atrium/refs.tsv` (or `$XDG_CACHE_HOME`), which every table adds
-to. Refs never change, so the file only grows. If two refs share a short
-id, the table shows both in full and the short id stops resolving. If the
-file can't be written, the table shows full refs.
+The `id` column holds each task's key (`VOP-42`, [ADR 0015](../adr/0015-task-keys.md))
+instead of the 90-character ref. The hub assigns and resolves keys, so
+`tasks get` and `tasks update` pass them through unchanged, and so do
+Notion page URLs and page ids. A hub that sends no keys gets full refs in
+the table. The read-only note names key prefixes (`XRI-…`), so the rows it
+covers can be told apart, and cells drop control characters, so a title
+cannot rewrite the terminal.
+
+`tasks update --expect-title <part of the title>` makes the hub refuse the
+change unless the task's title contains that text: an agent updating tasks
+picked from a list passes it, so a key copied from the wrong row changes
+nothing.
 
 ## Commands
 
@@ -85,9 +90,9 @@ file can't be written, the table shows full refs.
 | `atrium today [--format table]` | `tasks.today` |
 | `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --text --limit --format table]` | `tasks.list` |
 | `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
-| `atrium tasks get <ref or short id>` | `tasks.get` |
+| `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get` |
 | `atrium tasks create --title ... (--database <ref> \| --project <id>) [--priority --due --assignee --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
-| `atrium tasks update <ref or short id> [--title --status --priority --due \| --clear-due]` | `tasks.update` |
+| `atrium tasks update <key or ref> [--title --status --priority --due \| --clear-due --expect-title]` | `tasks.update` |
 | `atrium projects` | `projects.list` |
 | `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
 | `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |

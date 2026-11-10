@@ -295,6 +295,7 @@ pub(crate) mod tests {
     pub(crate) fn task(r: &str, due: Option<&str>, priority: Option<Priority>) -> TaskItem {
         TaskItem {
             task_ref: r.into(),
+            key: None,
             title: r.into(),
             status: Some(TaskStatus::Todo),
             priority,

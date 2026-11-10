@@ -228,6 +228,11 @@ pub struct TaskItem {
     /// See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.
     #[serde(rename = "ref")]
     pub task_ref: String,
+    /// The hub's short key for the task, `<prefix>-<n>` (e.g. `VOP-42`),
+    /// accepted wherever a ref is. Absent until the hub has numbered the
+    /// task's database, and from hubs that predate keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TaskStatus>,
@@ -251,6 +256,7 @@ impl TaskItem {
     pub fn new(t: &Task, writable: bool) -> Self {
         Self {
             task_ref: task_ref(&t.source),
+            key: None,
             title: t.title.clone(),
             status: t.status.clone(),
             priority: t.priority,
@@ -423,6 +429,9 @@ pub struct DatabaseInfo {
     /// Who can be assigned a task here (writable databases only).
     #[serde(default)]
     pub people: Vec<PersonId>,
+    /// The prefix of its tasks' keys (`VOP` in `VOP-42`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -486,6 +495,10 @@ pub struct UpdateTaskRequest {
     /// Replaces the assignees (person ids); an empty list removes them all.
     pub assignees: Option<Vec<PersonId>>,
     pub idempotency_key: Option<String>,
+    /// Refuse the change unless the task's current title contains this
+    /// (case-insensitive, spaces collapsed): a guard against a key or ref
+    /// copied from the wrong row.
+    pub expect_title: Option<String>,
 }
 
 /// The outcome of a task write.

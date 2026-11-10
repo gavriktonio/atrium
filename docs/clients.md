@@ -185,10 +185,10 @@ REST reach all of them.
 | `today` | `tasks:read` | none | Your open tasks due today or overdue, across every account the token may read, plus today's date, the time zone and your person id |
 | `list_tasks` | `tasks:read` | `account`, `project`, `assignee` (person id or `me`), `due_on_or_before`, `due_on_or_after`, `include_done`, `text`, `limit` (default 50, max 200) | Tasks matching the filters, soonest due first; `truncated` says more matched |
 | `review_tasks` | `tasks:read:<account>` | `project`, `stale_days` (default 30), `idle_days` (default 14), `done_days` (default 14) | What in one project's tasks needs attention: open tasks flagged `overdue`, `stale`, `unassigned`, `idle_priority`, `idle_in_progress` or `blocked`; counts; each person's open tasks; recently done tasks |
-| `get_task` | `tasks:read:<account>` | `ref` | One task |
+| `get_task` | `tasks:read:<account>` | `ref`: the task's key (`VOP-42`), ref, Notion URL or page id | One task |
 | `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref` and `writable`) and assignable people |
 | `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status`, `priority`, `due`, `assignees`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
-| `update_task` | `tasks:write:<account>` | `ref`, `title`, `status`, `priority`, `due`, `clear_due`, `idempotency_key` | Changes a task |
+| `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status`, `priority`, `due`, `clear_due`, `assignees`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text |
 | `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
 | `search_context` | `search` | `query`, `project`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
 

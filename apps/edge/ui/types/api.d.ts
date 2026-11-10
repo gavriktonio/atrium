@@ -471,6 +471,8 @@ export interface components {
         /** @description A task database in [`ProjectsResponse`]. */
         DatabaseInfo: {
             account: string;
+            /** @description The prefix of its tasks' keys (`VOP` in `VOP-42`). */
+            key_prefix?: string | null;
             name: string;
             /**
              * @description Who can be assigned a task here (writable databases only).
@@ -669,6 +671,12 @@ export interface components {
             assignees?: string[];
             /** Format: date */
             due?: string | null;
+            /**
+             * @description The hub's short key for the task, `<prefix>-<n>` (e.g. `VOP-42`),
+             *     accepted wherever a ref is. Absent until the hub has numbered the
+             *     task's database, and from hubs that predate keys.
+             */
+            key?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             project?: string | null;
             /** @description See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`. */
@@ -772,6 +780,12 @@ export interface components {
             assignees?: string[];
             /** Format: date */
             due?: string | null;
+            /**
+             * @description The hub's short key for the task, `<prefix>-<n>` (e.g. `VOP-42`),
+             *     accepted wherever a ref is. Absent until the hub has numbered the
+             *     task's database, and from hubs that predate keys.
+             */
+            key?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             project?: string | null;
             /** @description See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`. */
@@ -865,6 +879,13 @@ export interface components {
              * @default null
              */
             due: string | null;
+            /**
+             * @description Refuse the change unless the task's current title contains this
+             *     (case-insensitive, spaces collapsed): a guard against a key or ref
+             *     copied from the wrong row.
+             * @default null
+             */
+            expect_title: string | null;
             /** @default null */
             idempotency_key: string | null;
             /** @default null */
@@ -1437,7 +1458,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged. */
+                /** @description A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged. */
                 ref: string;
             };
             cookie?: never;
@@ -1469,7 +1490,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged. */
+                /** @description A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged. */
                 ref: string;
             };
             cookie?: never;

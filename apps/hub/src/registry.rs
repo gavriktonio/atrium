@@ -80,6 +80,9 @@ pub struct Target {
     /// The id of the project the database belongs to.
     #[serde(default)]
     pub project_id: Option<ProjectId>,
+    /// The key prefix its mapping asks for (`key_prefix`), if any.
+    #[serde(default)]
+    pub key_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -347,6 +350,7 @@ impl Registry {
                             project,
                             people: Vec::new(),
                             project_id: None,
+                            key_prefix: connector.key_prefix(&container),
                         };
                         if *writable {
                             mappers.push((container, mapper));
@@ -665,6 +669,7 @@ mod tests {
             project: None,
             people: Vec::new(),
             project_id: None,
+            key_prefix: None,
         };
         let project = |id: &str, targets: Vec<ContainerRef>| Project {
             id: id.into(),
@@ -874,6 +879,7 @@ mod tests {
                 project: Some("mixed".into()),
                 people: vec![],
                 project_id: Some("mixed".into()),
+                key_prefix: None,
             }],
             ..Registry::default()
         };

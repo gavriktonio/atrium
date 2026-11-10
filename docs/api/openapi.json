@@ -379,6 +379,13 @@
           "account": {
             "type": "string"
           },
+          "key_prefix": {
+            "description": "The prefix of its tasks' keys (`VOP` in `VOP-42`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -951,6 +958,13 @@
               "null"
             ]
           },
+          "key": {
+            "description": "The hub's short key for the task, `<prefix>-<n>` (e.g. `VOP-42`),\naccepted wherever a ref is. Absent until the hub has numbered the\ntask's database, and from hubs that predate keys.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "priority": {
             "anyOf": [
               {
@@ -1301,6 +1315,13 @@
               "null"
             ]
           },
+          "key": {
+            "description": "The hub's short key for the task, `<prefix>-<n>` (e.g. `VOP-42`),\naccepted wherever a ref is. Absent until the hub has numbered the\ntask's database, and from hubs that predate keys.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "priority": {
             "anyOf": [
               {
@@ -1553,6 +1574,14 @@
           "due": {
             "default": null,
             "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expect_title": {
+            "default": null,
+            "description": "Refuse the change unless the task's current title contains this\n(case-insensitive, spaces collapsed): a guard against a key or ref\ncopied from the wrong row.",
             "type": [
               "string",
               "null"
@@ -2474,7 +2503,7 @@
         "operationId": "tasks.get",
         "parameters": [
           {
-            "description": "A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged.",
+            "description": "A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged.",
             "in": "path",
             "name": "ref",
             "required": true,
@@ -2517,7 +2546,7 @@
         "operationId": "tasks.update",
         "parameters": [
           {
-            "description": "A task ref, `<connector>:<account>:<database>:<id>`, from tasks.list or tasks.today. Pass it unchanged.",
+            "description": "A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged.",
             "in": "path",
             "name": "ref",
             "required": true,

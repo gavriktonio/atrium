@@ -608,6 +608,7 @@ impl TaskMapper {
             assignees,
             url: page.url.clone(),
             updated_at: page.last_edited_time,
+            created_at: Some(page.created_time),
             extra,
         })
     }

@@ -9,3 +9,6 @@ fields:
   project:  { property: "Project", relation: projects }
   assignee: { property: "Owner", people: true }
 passthrough: ["Sprint", "Estimate"]
+# Optional: the prefix of this database's task keys (VOP-42). 1-6 letters;
+# derived from the database's name when absent (ADR 0015).
+# key_prefix: VOP

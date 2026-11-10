@@ -31,9 +31,9 @@ atrium today --format table                    # today's date and time zone, you
 atrium projects                                # project ids, database refs (writable or not), people ids
 atrium tasks list --project <id> --format table [--limit 200 --assignee me --text ... --include-done --account work]
 atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked; recently done
-atrium tasks get <id>
+atrium tasks get <key>                         # e.g. VOP-42; a ref, Notion URL or page id also works
 atrium tasks create --title "..." (--project <id> | --database <ref>) [--due YYYY-MM-DD --priority high --assignee <person> --body "..." | --body-file - --source-link URL --idempotency-key K]
-atrium tasks update <id> [--status done --priority low --due YYYY-MM-DD | --clear-due --title "..." --assignee <person>]
+atrium tasks update <key> --expect-title "<part of its title>" [--status done --priority low --due YYYY-MM-DD | --clear-due --title "..." --assignee <person>]
 atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
 atrium search <words> [--project <id>]         # background from project pages
 ```
@@ -41,13 +41,14 @@ atrium search <words> [--project <id>]         # background from project pages
 `--format table` prints one tab-separated line per task:
 
 ```
-id        status       priority  due  assignees   updated     title
-8e746af4  in_progress  high      -    ivan-sakal  2026-11-09  Real time multiplayer
+id      status       priority  due  assignees   updated     title
+VOP-12  in_progress  high      -    ivan-sakal  2026-11-09  Real time multiplayer
 ```
 
-- `id` is a short ref: pass it to `tasks get` and `tasks update` as is.
-  The table already has everything `tasks get` returns except the URL, so
-  don't fetch tasks one by one.
+- `id` is the task's key: pass it to `tasks get` and `tasks update` as
+  is, and only use keys you have seen in output. The table has the
+  fields you need (it leaves out the URL, account and exact edit time),
+  so don't fetch tasks one by one.
 - `-` means empty. `assignees` are person ids, comma-separated; `updated`
   is the last edit. Lines starting with `#` are notes from the CLI: read
   them (more tasks than `--limit`, read-only databases).
@@ -63,7 +64,7 @@ A task there looks like this (`assignees` is a list; `due`, `priority`,
 `status` and `assignees` are left out when empty):
 
 ```json
-{"ref": "notion:work:<database>:<id>", "title": "...", "status": "todo", "priority": "high",
+{"ref": "notion:work:<database>:<id>", "key": "VOP-12", "title": "...", "status": "todo", "priority": "high",
  "due": "2026-11-30", "project": "vopus", "assignees": ["ivan-sakal"], "account": "work",
  "writable": true, "url": "https://...", "updated_at": "2026-11-09T15:12:00Z"}
 ```
@@ -97,7 +98,7 @@ need updating or are out of date:
 4. Then report the review's warnings, even for tasks the notes don't
    mention, and add what it can't see: likely duplicates and priorities
    that contradict the notes.
-5. Report by task, with its id and the reason. Don't change anything until
+5. Report by task, with its key and the reason. Don't change anything until
    the user says which changes to make.
 
 ## What to do when
@@ -122,7 +123,10 @@ need updating or are out of date:
 - Tasks are deadlines, not schedules: set `--due` only when there is a real
   date. Dates are `YYYY-MM-DD`; resolve relative dates ("Friday") against
   `atrium today`.
-- Pass ids and refs back unchanged. Use person and project ids from
+- When you change a task you picked from a list, pass `--expect-title`
+  with a few words of its title. If the key was copied from the wrong row
+  the hub refuses (exit 2) and changes nothing; check the list again.
+- Pass keys and refs back unchanged. Use person and project ids from
   `atrium projects`, not display names.
 - Read-only databases refuse writes (exit 2): say so and offer a suggestion
   or a writable database instead.

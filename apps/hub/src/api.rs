@@ -1119,6 +1119,7 @@ mod tests {
                 project: Some("PixEngine".into()),
                 people: vec!["anton".into()],
                 project_id: Some("pixengine".into()),
+                key_prefix: None,
             }],
             read_only: vec![],
             discovered: vec![],

@@ -76,6 +76,12 @@ A key attached to every write so a retry never writes twice, e.g.
 `suggestion:<id>:create_task`. In Notion it is stored in an `atrium_id`
 property or an `atrium-key:` marker paragraph.
 
+## Key
+
+A task's short name, `<prefix>-<n>` (`VOP-42`): a prefix per task database
+and a number the hub counts up per database and never reuses. Accepted
+wherever a [ref](#ref) is. See [ADR 0015](adr/0015-task-keys.md).
+
 ## Mapping
 
 A YAML file (`config/mappings/*.yaml`) that maps one data source's
@@ -111,7 +117,7 @@ Set per AI job: `local-only` or `cloud-ok`. Every job defaults to
 
 A stable reference: a task is `<connector>:<account>:<database>:<id>`, a
 database `<connector>:<account>:<database>`. Clients pass them back
-unchanged. See [Connecting clients](clients.md#mcp-tools).
+unchanged; a task's [key](#key) works too. See [Connecting clients](clients.md#mcp-tools).
 
 ## Registry
 
