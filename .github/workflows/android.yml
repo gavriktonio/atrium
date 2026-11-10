@@ -1,7 +1,9 @@
 name: Android app
 # Builds the Atrium app for Android (ADR 0013) as a release APK for phones
 # (arm64), signed with the release key and kept as a workflow artifact to
-# sideload. Runs when the app or what it depends on changes. GitHub's Ubuntu
+# sideload. Runs on main when the app or what it depends on changes, not on
+# PRs: only main's APK gets installed. To test a branch, run it by hand
+# (gh workflow run android.yml --ref <branch>). GitHub's Ubuntu
 # runners have the Android SDK; the NDK and the Rust targets are added here.
 #
 # The key comes from two secrets: ANDROID_KEYSTORE_BASE64 (the .jks, base64)
@@ -17,18 +19,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/android.yml"
-  pull_request:
-    paths:
-      - "apps/edge/**"
-      - "crates/core/**"
-      - "crates/client/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/android.yml"
   workflow_dispatch:
 
-# Only the newest APK matters: a newer push cancels the build it supersedes,
-# on main as well as on PRs.
+# Only the newest APK matters: a newer push cancels the build it supersedes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
