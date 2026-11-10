@@ -2,9 +2,10 @@
 
 The dashboard and the capture tool in one Tauri 2 app. On the desktop it is
 a menu bar app: press the hotkey on selected text anywhere and get a
-pre-filled "new task" form, and open the dashboard window (Today, Inbox,
-Projects) from the menu. On Android the dashboard is the whole app. Tracks
-M3 and M6; see ADR 0005, 0009 and 0013, and
+pre-filled "new task" form, or press the chat hotkey and start a T3 chat
+about it ([docs/chat.md](../../docs/chat.md)), and open the dashboard window
+(Today, Inbox, Projects) from the menu. On Android the dashboard is the
+whole app. Tracks M3 and M6; see ADR 0005, 0009, 0013 and 0014, and
 [docs/components/edge.md](../../docs/components/edge.md) for how it works.
 
 | Crate | What | Builds on |
@@ -12,7 +13,7 @@ M3 and M6; see ADR 0005, 0009 and 0013, and
 | `capture/` (`atrium-capture`) | reads the selection, surrounding text, app, window and URL; `probe` | any OS (backend: macOS) |
 | `client/` (`atrium-edge-client`) | dashboard store, write queue and live sync; capture queue, settings; the hub API client comes from `crates/client` (`atrium-client`) | any OS |
 | `app/` (`atrium-edge`) | Tauri shell: windows, commands, `atrium://` links; tray and hotkey on the desktop | macOS, Windows, Android |
-| `ui/` | the dashboard (`app.html`, `app/`) and the form (`index.html`); no build step | |
+| `ui/` | the dashboard (`app.html`, `app/`), the form (`index.html`) and the chat popup (`chat.html`); no build step | |
 | `dev/fake_hub.py` | a fake hub with invented data, for development and the emulator | Python 3 |
 
 ## How a capture works
@@ -60,7 +61,8 @@ changes waiting to be sent, and pairs the device with a link from
    policy, see docs/deploy.md).
 3. **Settings**: the first run writes
    `~/Library/Application Support/dev.atrium.edge/edge.yaml` (tray →
-   Settings…): `hub_url`, `hotkey`, `context_chars`, `selection_chars`.
+   Settings…): `hub_url`, `hotkey`, `context_chars`, `selection_chars`,
+   and `chat` for the Start chat popup ([docs/chat.md](../../docs/chat.md#settings)).
 4. **Accessibility**: allow Atrium in System Settings → Privacy & Security
    → Accessibility (the app asks on first run).
 

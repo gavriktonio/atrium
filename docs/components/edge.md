@@ -3,8 +3,9 @@
 The Atrium app is the dashboard and the capture tool in one Tauri 2 app.
 On the Mac (and later Windows) it lives in the menu bar: press the hotkey
 on selected text anywhere and a pre-filled "new task" form opens, with the
-hub's guesses for project, assignee, priority and due date; its dashboard
-window shows Today, the Inbox and Projects. On Android the dashboard is
+hub's guesses for project, assignee, priority and due date. A second
+hotkey opens [Start chat](../chat.md) on the same capture instead. Its
+dashboard window shows Today, the Inbox and Projects. On Android the dashboard is
 the whole app. Only one small crate depends on the OS.
 
 ## At a glance
@@ -13,16 +14,16 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
-| Status | macOS capture, form, offline queue, links and the dashboard done; Android build to verify; Windows backend open |
+| Status | macOS capture, form, offline queue, links, the dashboard and Start chat (T3) done; Android build to verify; Windows backend open; Hermes chats open |
 
 ## Crates
 
 ```mermaid
 flowchart TB
-  app["app/ (atrium-edge)<br/>Tauri shell: windows, commands, links;<br/>desktop: tray, hotkey"]
-  ui["ui/<br/>dashboard (app.html) and capture form (index.html)"]
+  app["app/ (atrium-edge)<br/>Tauri shell: windows, commands, links;<br/>desktop: tray, hotkeys, chat popup"]
+  ui["ui/<br/>dashboard (app.html), capture form (index.html),<br/>chat popup (chat.html)"]
   client["client/ (atrium-edge-client)<br/>dashboard store, write queue, live sync,<br/>capture queue, settings; hub API via atrium-client"]
   capture["capture/ (atrium-capture)<br/>Platform trait, trimming, clipboard fallback"]
   mac["macos/<br/>Accessibility API"]
@@ -119,7 +120,9 @@ sequenceDiagram
 
 Other ways in: the menu bar's **Capture selection**, `atrium://capture`
 (for Raycast, Shortcuts, Stream Deck), `atrium://capture?text=…&url=…` with
-given text, and `atrium://review` for the next pending suggestion. On
+given text, and `atrium://review` for the next pending suggestion.
+`atrium://chat` and `atrium://chat?text=…` open [Start chat](../chat.md)
+instead of the task form. On
 Android, `atrium://capture?text=…` becomes a quick add.
 
 ## What capture can read

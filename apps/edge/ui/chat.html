@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Start chat · Atrium</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="app">
+      <p id="empty" class="muted" hidden>Nothing captured. Select text in any app and press the chat hotkey.</p>
+
+      <form id="form" hidden novalidate>
+        <header>
+          <h1>Start chat</h1>
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+        </header>
+
+        <div class="grid">
+          <label class="field">
+            <span class="label">Model</span>
+            <select id="model"></select>
+          </label>
+          <label class="field">
+            <span class="label">Surface</span>
+            <select id="surface"></select>
+          </label>
+        </div>
+
+        <label class="field toggle" id="tools-field">
+          <input type="checkbox" id="t3-tools" />
+          <span>T3 tools <small id="tools-note" class="muted"></small></span>
+        </label>
+
+        <label class="field">
+          <span class="label">Instructions</span>
+          <textarea id="instructions" rows="5" placeholder="What should it do with this? Optional"></textarea>
+          <small class="muted note">The captured text and where it came from are added below the instructions.</small>
+        </label>
+
+        <details id="source">
+          <summary><span id="source-label">Captured text</span></summary>
+          <div class="source-body">
+            <p id="before" class="ctx"></p>
+            <p id="selection" class="sel"></p>
+            <p id="after" class="ctx"></p>
+            <p id="url" class="url"></p>
+          </div>
+        </details>
+
+        <p id="error" class="error" role="alert" hidden></p>
+
+        <footer>
+          <button type="button" id="cancel" class="btn">Cancel</button>
+          <button type="submit" id="submit" class="btn primary">Start chat <kbd>⌘↩</kbd></button>
+        </footer>
+      </form>
+    </main>
+    <script src="chat.js"></script>
+  </body>
+</html>

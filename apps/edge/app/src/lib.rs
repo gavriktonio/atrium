@@ -1,12 +1,14 @@
 //! The Atrium app (ADR 0005, 0009, 0013). On the desktop: a menu bar app
-//! with a capture hotkey, the suggestion form, an offline queue and the
-//! dashboard window. On Android: the dashboard.
+//! with a capture hotkey, the suggestion form, an offline queue, the chat
+//! popup and the dashboard window. On Android: the dashboard.
 //!
 //! OS-specific capture lives in `atrium-capture`; the hub client, queues,
 //! settings and the dashboard's logic in `atrium-edge-client`. This crate
 //! is the Tauri shell: windows, commands, events, `atrium://` links, and on
 //! the desktop the tray and hotkey.
 
+#[cfg(desktop)]
+mod chat;
 mod dashboard;
 #[cfg(desktop)]
 mod debug;
@@ -60,6 +62,15 @@ fn handle_link(app: &AppHandle, url: &str) {
             tauri::async_runtime::spawn(flow::open_capture(app.clone(), edge, payload));
         }
         #[cfg(desktop)]
+        Ok(link::Link::ChatSelection) => desktop::chat_now(app),
+        #[cfg(desktop)]
+        Ok(link::Link::ChatText(front, sel)) => {
+            let edge = desktop::edge(app);
+            let method = atrium_core::capture::CaptureMethod::UrlScheme;
+            let payload = atrium_capture::payload(front, sel, method, &edge.limits);
+            chat::open(app, &edge, payload);
+        }
+        #[cfg(desktop)]
         Ok(link::Link::Review) => {
             tauri::async_runtime::spawn(flow::review_pending(app.clone(), desktop::edge(app)));
         }
@@ -72,7 +83,12 @@ fn handle_link(app: &AppHandle, url: &str) {
             dashboard::show(app);
         }
         #[cfg(mobile)]
-        Ok(link::Link::CaptureSelection | link::Link::Review) => dashboard::show(app),
+        Ok(
+            link::Link::CaptureSelection
+            | link::Link::Review
+            | link::Link::ChatSelection
+            | link::Link::ChatText(..),
+        ) => dashboard::show(app),
         Err(e) => tracing::warn!("ignored link: {e}"),
     }
 }
@@ -198,6 +214,9 @@ pub fn run() {
         flow::save_for_later,
         flow::dismiss,
         flow::close_form,
+        chat::get_chat,
+        chat::start_chat,
+        chat::close_chat,
         probe::get_probes,
         probe::test_again,
         probe::clear_probes,

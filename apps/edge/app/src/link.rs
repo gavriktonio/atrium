@@ -4,6 +4,8 @@
 //! - `atrium://capture`: capture the current selection, as the hotkey does.
 //! - `atrium://capture?text=…[&before=…&after=…&title=…&url=…&app=…]`:
 //!   capture the given text.
+//! - `atrium://chat`, `atrium://chat?text=…` (same parameters as
+//!   capture): start a chat about the selection or the given text.
 //! - `atrium://review`: open the next pending suggestion.
 //! - `atrium://open`: open the dashboard.
 //! - `atrium://pair?hub=…&token=…`: connect this device to a hub, from the
@@ -18,6 +20,10 @@ pub enum Link {
     CaptureSelection,
     /// Text handed over in the link.
     CaptureText(Frontmost, Selection),
+    /// Start a chat about the frontmost app's selection.
+    ChatSelection,
+    /// Start a chat about text handed over in the link.
+    ChatText(Frontmost, Selection),
     Review,
     Open,
     Pair {
@@ -42,10 +48,9 @@ pub fn parse(link: &str) -> Result<Link, String> {
             .map(|(_, v)| v.into_owned())
             .filter(|v| !v.is_empty())
     };
-    match action {
-        "capture" => match get("text") {
-            None => Ok(Link::CaptureSelection),
-            Some(text) => Ok(Link::CaptureText(
+    let text = || {
+        get("text").map(|text| {
+            (
                 Frontmost {
                     app_name: get("app"),
                     bundle_id: None,
@@ -57,8 +62,18 @@ pub fn parse(link: &str) -> Result<Link, String> {
                     before: get("before"),
                     after: get("after"),
                 },
-            )),
-        },
+            )
+        })
+    };
+    match action {
+        "capture" => Ok(match text() {
+            None => Link::CaptureSelection,
+            Some((front, sel)) => Link::CaptureText(front, sel),
+        }),
+        "chat" => Ok(match text() {
+            None => Link::ChatSelection,
+            Some((front, sel)) => Link::ChatText(front, sel),
+        }),
         "review" => Ok(Link::Review),
         "open" => Ok(Link::Open),
         "pair" => {
@@ -96,6 +111,18 @@ mod tests {
         assert_eq!(sel.before, None);
         assert_eq!(front.url.as_deref(), Some("https://x.test/1"));
         assert_eq!(front.app_name.as_deref(), Some("Raycast"));
+    }
+
+    #[test]
+    fn parses_chat_links() {
+        assert_eq!(parse("atrium://chat").unwrap(), Link::ChatSelection);
+        let Link::ChatText(front, sel) =
+            parse("atrium://chat?text=Plan%20this&title=Mail").unwrap()
+        else {
+            panic!("expected text");
+        };
+        assert_eq!(sel.text, "Plan this");
+        assert_eq!(front.window_title.as_deref(), Some("Mail"));
     }
 
     #[test]

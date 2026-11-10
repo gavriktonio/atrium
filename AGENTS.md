@@ -21,7 +21,7 @@ apps/edge          the Atrium app (M3, M6; ADR 0009, 0013): dashboard on desktop
                    capture/ (OS backends), client/ (store, queues, sync), app/ (Tauri 2), ui/, dev/fake_hub.py
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
-integrations/      agent skills and client snippets for the MCP server (M4)
+integrations/      agent skills, client snippets for the MCP server (M4), the Pi extension for chats
 docs/              the wiki (mdBook): architecture, components, guides, ADRs
 ```
 
