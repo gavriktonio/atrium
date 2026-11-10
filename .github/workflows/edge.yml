@@ -18,6 +18,14 @@ on:
       - "Cargo.lock"
       - ".github/workflows/edge.yml"
 
+# A newer push to the same PR cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   macos:
     runs-on: macos-latest
@@ -29,5 +37,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos
+          # Only main saves caches: PR caches would evict main's from the 10 GB
+          # budget, and PRs restore main's anyway.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy -p atrium-capture -p atrium-edge-client -p atrium-edge --all-targets -- -D warnings
       - run: cargo test -p atrium-capture -p atrium-edge-client -p atrium-edge

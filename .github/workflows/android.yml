@@ -27,6 +27,12 @@ on:
       - ".github/workflows/android.yml"
   workflow_dispatch:
 
+# Only the newest APK matters: a newer push cancels the build it supersedes,
+# on main as well as on PRs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -36,6 +42,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # Caches the Gradle distribution and dependencies (~2 min per build).
+      # "basic" is the open-source cache; the default one is commercial.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
       - uses: android-actions/setup-android@v3
         with:
           # The default ("tools platform-tools") fails: Google no longer
@@ -51,6 +62,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
+          # Only main saves caches: PR caches would evict main's from the 10 GB
+          # budget, and PRs restore main's anyway.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2.12.4
