@@ -9,6 +9,11 @@ on:
   pull_request:
     paths: ["docs/**", "README.md", "AGENTS.md", ".github/workflows/docs.yml"]
 
+# A newer push to the same PR cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   wiki:
     runs-on: ubuntu-24.04

@@ -4,6 +4,16 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to the same PR cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Line tables keep file:line in panics and backtraces; full debug info
+  # makes the target dir (and the cache) much larger and links slower.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -13,6 +23,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves caches: PR caches would evict main's from the 10 GB
+          # budget, and PRs restore main's anyway.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       # The Tauri edge app needs macOS or Windows; edge.yml builds it on macOS.
       # Its capture and client crates are OS-independent and stay in here.

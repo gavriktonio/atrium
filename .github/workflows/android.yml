@@ -1,7 +1,9 @@
 name: Android app
 # Builds the Atrium app for Android (ADR 0013) as a release APK for phones
 # (arm64), signed with the release key and kept as a workflow artifact to
-# sideload. Runs when the app or what it depends on changes. GitHub's Ubuntu
+# sideload. Runs on main when the app or what it depends on changes, not on
+# PRs: only main's APK gets installed. To test a branch, run it by hand
+# (gh workflow run android.yml --ref <branch>). GitHub's Ubuntu
 # runners have the Android SDK; the NDK and the Rust targets are added here.
 #
 # The key comes from two secrets: ANDROID_KEYSTORE_BASE64 (the .jks, base64)
@@ -17,15 +19,12 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/android.yml"
-  pull_request:
-    paths:
-      - "apps/edge/**"
-      - "crates/core/**"
-      - "crates/client/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/android.yml"
   workflow_dispatch:
+
+# Only the newest APK matters: a newer push cancels the build it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   apk:
@@ -51,13 +50,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
+          # Only main saves caches: PR caches would evict main's from the 10 GB
+          # budget, and PRs restore main's anyway.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2.12.4
-      - name: Android project
-        working-directory: apps/edge/app
-        # gen/android is generated from tauri.conf.json unless it is committed.
-        run: test -d gen/android || cargo tauri android init --ci
+      # Caches the Gradle distribution and dependencies (~2 min per build).
+      # "basic" is the open-source cache; the default one is commercial.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+      # The build scripts of tauri and wry (Kotlin glue) and of the app
+      # (tauri-build: Gradle includes for the plugins) write git-ignored files
+      # into gen/android and watch them. A file written during a build is newer
+      # than cargo's record of the script run, so the next build, the one
+      # Gradle starts right after the CLI's own, reruns them and recompiles
+      # tauri, wry, the plugins and the app (~3 min). Restored and dated back,
+      # the files are left alone: same content, older than any script run.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            apps/edge/app/gen/android/app/src/main/java/dev/atrium/edge/generated
+            apps/edge/app/gen/android/tauri.settings.gradle
+            apps/edge/app/gen/android/app/tauri.build.gradle.kts
+          key: android-generated-${{ hashFiles('Cargo.lock') }}
+          restore-keys: android-generated-
+      - name: Date back the generated files
+        working-directory: apps/edge/app/gen/android
+        run: |
+          find app/src/main/java -path '*/generated/*' -type f -exec touch -t 200001010000 {} +
+          for f in tauri.settings.gradle app/tauri.build.gradle.kts; do
+            if [ -f "$f" ]; then touch -t 200001010000 "$f"; fi
+          done
       - name: Build
         working-directory: apps/edge/app
         run: cargo tauri android build --ci --apk --target aarch64

@@ -11,4 +11,6 @@ target/
 hub.env
 *.sops
 *.sops.*
-apps/edge/app/gen/
+# gen/android (the Android Studio project) is committed; the rest is build output.
+apps/edge/app/gen/*
+!apps/edge/app/gen/android/

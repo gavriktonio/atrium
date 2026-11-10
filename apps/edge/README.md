@@ -70,10 +70,12 @@ Needs a JDK 17, the Android SDK (platform, build-tools) and the NDK, with
 (`rustup target add aarch64-linux-android x86_64-linux-android`).
 ```sh
 cd apps/edge/app
-cargo tauri android init          # once: writes gen/android
 cargo tauri android dev           # on a running emulator or a phone
 cargo tauri android build --debug --apk --target aarch64   # a debug APK to sideload
 ```
+The Android Studio project in `gen/android` is committed. After changing the
+app identifier or upgrading Tauri, regenerate it (`rm -rf gen/android &&
+cargo tauri android init`) and commit the result.
 CI (`android.yml`) builds a signed release APK for phones on every change
 on `main` and keeps it as the run's `atrium-android` artifact for 30 days.
 It signs with the release key from the repository secrets
