@@ -278,7 +278,7 @@ pub fn setup(
 
     let handle = app.handle().clone();
     // Turn Open at login on once; after that the menu item decides.
-    let marker = data_dir.join("open-at-login-set");
+    let marker = data_dir.join(crate::OPEN_AT_LOGIN_MARKER);
     if !marker.exists() {
         match handle.autolaunch().enable() {
             Ok(()) => {

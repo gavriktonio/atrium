@@ -204,7 +204,7 @@ Each module registers its own migrations in `atrium-store`, named
 
 | Command | What |
 |---|---|
-| `--check-config` | validate config and secrets (the deploy gate) |
+| `--check-config` | validate config, secrets and mapping files (the deploy gate) |
 | `openapi` | print the OpenAPI document (needs no config) |
 | `backup`, `verify <file>` | online backup; integrity check of a copy |
 | `token create\|list\|grant\|revoke` | client tokens; `grant` adds scopes to an existing one |

@@ -166,8 +166,8 @@ runs `atrium-install-release install`, which:
    install or rollback fails fast instead of interleaving, and installs the
    binary to `/opt/atrium/releases/<version>/` (root-owned) through a
    unique staging dir;
-2. runs `--check-config` as `atrium` with the real config and secrets, and
-   stops here if it fails, so the running release keeps going;
+2. runs `--check-config` as `atrium` with the real config, secrets and
+   mapping files, and stops here if it fails, so the running release keeps going;
 3. points `/opt/atrium/current` at the new release and restarts the unit
    (the old process gets SIGTERM and drains in-flight requests);
 4. polls `/health` for 20 s. If the restart fails or the hub never turns

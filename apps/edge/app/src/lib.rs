@@ -32,6 +32,8 @@ use tracing_subscriber::EnvFilter;
 /// A capture waits for the AI's guesses on the hub (up to 90 s there).
 pub(crate) const HUB_TIMEOUT: Duration = Duration::from_secs(100);
 pub(crate) const AGENT: &str = concat!("atrium-edge/", env!("CARGO_PKG_VERSION"));
+/// In the data dir once Open at login was turned on the first time.
+pub(crate) const OPEN_AT_LOGIN_MARKER: &str = "open-at-login-set";
 
 #[cfg(mobile)]
 fn dash(app: &AppHandle) -> Arc<Dashboard> {
@@ -96,6 +98,8 @@ fn handle_link(app: &AppHandle, url: &str) {
 /// Moves the settings and queue from before the rename to Atrium (bundle id
 /// `dev.lifehub.edge`) into `dir`, unless `dir` already exists. Only for the
 /// real app: a build with another identifier (a test build) leaves it alone.
+/// The Open at login marker is dropped: it stood for the old app's login
+/// item, so Atrium turns its own on.
 fn adopt_legacy_dir(dir: &std::path::Path) {
     if dir.file_name().and_then(|n| n.to_str()) != Some("dev.atrium.edge") {
         return;
@@ -107,7 +111,10 @@ fn adopt_legacy_dir(dir: &std::path::Path) {
         return;
     }
     match std::fs::rename(&legacy, dir) {
-        Ok(()) => tracing::info!("moved {} to {}", legacy.display(), dir.display()),
+        Ok(()) => {
+            tracing::info!("moved {} to {}", legacy.display(), dir.display());
+            let _ = std::fs::remove_file(dir.join(OPEN_AT_LOGIN_MARKER));
+        }
         Err(e) => tracing::warn!(error = %e, "cannot move {}", legacy.display()),
     }
 }
@@ -281,4 +288,26 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adopting_the_legacy_dir_keeps_settings_and_drops_the_login_marker() {
+        let base = std::env::temp_dir().join(format!("atrium-adopt-{}", std::process::id()));
+        let legacy = base.join("dev.lifehub.edge");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("edge.yaml"), "hotkey: Ctrl+Alt+T\n").unwrap();
+        std::fs::write(legacy.join(OPEN_AT_LOGIN_MARKER), "").unwrap();
+
+        let dir = base.join("dev.atrium.edge");
+        adopt_legacy_dir(&dir);
+        let adopted = dir.join("edge.yaml").exists();
+        let marker = dir.join(OPEN_AT_LOGIN_MARKER).exists();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(adopted && !legacy.exists());
+        assert!(!marker, "the old app's login marker was kept");
+    }
 }

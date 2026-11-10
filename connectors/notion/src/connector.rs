@@ -164,6 +164,28 @@ pub fn parse_source(source: &str) -> Result<(String, String)> {
     Ok((account.to_owned(), normalize_id(id)))
 }
 
+/// Reads and parses every `*.yaml` mapping in `dir`, in name order. Fails
+/// on the first file that cannot be read or parsed, as the hub's startup
+/// does, so `--check-config` can catch it first.
+pub fn read_mappings_dir(dir: &Path) -> Result<Vec<Mapping>> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| Error::Config(format!("{}: {e}", dir.display())))?;
+    let mut paths: Vec<_> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+            Mapping::from_yaml(&text)
+                .map_err(|e| Error::Mapping(format!("{}: {e}", path.display())))
+        })
+        .collect()
+}
+
 fn key_of(c: &ContainerRef) -> Key {
     (c.account.clone(), normalize_id(&c.container_id))
 }
@@ -325,19 +347,8 @@ impl NotionConnector {
     /// Loads every `*.yaml` mapping in `dir` whose source is a configured
     /// Notion account. Returns how many were loaded.
     pub fn load_mappings_dir(&mut self, dir: &Path) -> Result<usize> {
-        let entries =
-            std::fs::read_dir(dir).map_err(|e| Error::Config(format!("{}: {e}", dir.display())))?;
-        let mut paths: Vec<_> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
-            .collect();
-        paths.sort();
         let mut n = 0;
-        for path in paths {
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
-            let m = Mapping::from_yaml(&text)
-                .map_err(|e| Error::Mapping(format!("{}: {e}", path.display())))?;
+        for m in read_mappings_dir(dir)? {
             match parse_source(&m.source) {
                 Ok((account, _)) if self.accounts.contains_key(&account) => {
                     self.add_mapping(m)?;

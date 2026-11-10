@@ -107,6 +107,13 @@ pub fn check(config: &Config, config_path: &Path) -> Report {
             config_dir.display()
         ));
     }
+    // The hub refuses to start on a mapping it cannot parse.
+    let mappings = config_dir.join("mappings");
+    if mappings.is_dir()
+        && let Err(e) = atrium_notion::connector::read_mappings_dir(&mappings)
+    {
+        report.errors.push(e.to_string());
+    }
     if config.hub.data_dir.is_relative() {
         report.warnings.push(format!(
             "hub.data_dir {} is relative; use an absolute path in production",
@@ -178,6 +185,27 @@ mod tests {
             report.warnings.iter().any(|w| w.contains("read-only")),
             "{report:?}"
         );
+    }
+
+    #[test]
+    fn reports_mappings_the_hub_cannot_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mappings = tmp.path().join("mappings");
+        std::fs::create_dir(&mappings).unwrap();
+        let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/mappings");
+        for name in ["example.yaml", "example-calendar.yaml"] {
+            std::fs::copy(Path::new(example).join(name), mappings.join(name)).unwrap();
+        }
+        let config =
+            Config::from_yaml("hub: { bind: '127.0.0.1:7410', data_dir: /var/lib/atrium }")
+                .unwrap();
+        let config_path = tmp.path().join("hub.yaml");
+        assert!(check(&config, &config_path).errors.is_empty());
+
+        std::fs::write(mappings.join("empty.yaml"), "").unwrap();
+        let report = check(&config, &config_path);
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        assert!(report.errors[0].contains("empty.yaml"), "{report:?}");
     }
 
     #[test]
