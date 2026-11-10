@@ -1,6 +1,6 @@
 ---
 name: atrium
-description: Use the `atrium` CLI for the user's own tasks, deadlines, projects and project context (Atrium, their personal hub over Notion). Trigger when the user mentions a task or to-do, a deadline, "what's on today", adding or updating something in Notion, a project's status or notes, or asks you to remember to do something later.
+description: Use the `atrium` CLI for the user's own tasks, deadlines, projects and project context (Atrium, their personal hub over Notion). Trigger when the user mentions a task or to-do, a deadline, "what's on today", adding or updating something in Notion, a project's status or notes, checking tasks against meeting notes, or asks you to remember to do something later.
 ---
 
 # Atrium
@@ -8,12 +8,8 @@ description: Use the `atrium` CLI for the user's own tasks, deadlines, projects 
 Atrium is the user's personal hub. Notion is where tasks and projects live,
 across a `personal` and a `work` account. Atrium caches them, writes to
 Notion through an audited outbox, and searches project pages. Reach it with
-the `atrium` command in the shell; don't guess, and don't ask the user to
-look things up.
-
-`atrium` prints the hub's JSON on stdout, so filter it with `jq` and chain
-calls in one pipeline rather than running one command per task. It finds
-its token by itself (env var, keychain or file); don't print or echo it.
+the `atrium` command, run with your shell (bash) tool; don't guess, and don't ask the user to
+look things up. It finds its token by itself; don't print or echo it.
 
 ## Running it
 
@@ -31,26 +27,48 @@ its token by itself (env var, keychain or file); don't print or echo it.
 ## Commands
 
 ```sh
-atrium today                                   # due today or overdue, plus today's date and time zone
-atrium tasks list --project <id> --due-before 2026-11-30 --assignee me [--account work --text ... --include-done --limit N]
-atrium tasks get <ref>
-atrium projects                                # projects, database refs (writable or not), people
+atrium today --format table                    # today's date and time zone, your tasks due today or overdue
+atrium projects                                # project ids, database refs (writable or not), people ids
+atrium tasks list --project <id> --format table [--limit 200 --assignee me --text ... --include-done --account work]
+atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked; recently done
+atrium tasks get <id>
 atrium tasks create --title "..." (--project <id> | --database <ref>) [--due YYYY-MM-DD --priority high --assignee <person> --body "..." | --body-file - --source-link URL --idempotency-key K]
-atrium tasks update <ref> [--status done --priority low --due YYYY-MM-DD | --clear-due --title "..."]
+atrium tasks update <id> [--status done --priority low --due YYYY-MM-DD | --clear-due --title "..." --assignee <person>]
 atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
 atrium search <words> [--project <id>]         # background from project pages
 ```
 
-Everything else the hub can do:
+`--format table` prints one tab-separated line per task:
 
-- `atrium ops` lists every operation (id, method, path, scope, effect).
-- `atrium ops <id>` shows one with its parameters and JSON types. Read it
-  before calling an operation you have not used.
-- `atrium call <id> key=value ... [--body '<json>' | --body-file -]` calls
-  any operation. `key=value` fills path parameters first, the rest go into
-  the query.
+```
+id        status       priority  due  assignees   updated     title
+8e746af4  in_progress  high      -    ivan-sakal  2026-11-09  Real time multiplayer
+```
 
-Example, many changes in one go:
+- `id` is a short ref: pass it to `tasks get` and `tasks update` as is.
+  The table already has everything `tasks get` returns except the URL, so
+  don't fetch tasks one by one.
+- `-` means empty. `assignees` are person ids, comma-separated; `updated`
+  is the last edit. Lines starting with `#` are notes from the CLI: read
+  them (more tasks than `--limit`, read-only databases).
+- `tasks list` shows open tasks, at most 50 unless you pass `--limit`
+  (at most 200). `--include-done` adds done and cancelled ones.
+- `--due-before`/`--due-after` leave out every task without a due date,
+  which is most of them. Don't filter by date when reviewing a project.
+- An empty list means the filters matched nothing, not that the project is
+  empty: drop filters before you say so.
+
+Without `--format table` you get the hub's JSON, for `jq` in a pipeline.
+A task there looks like this (`assignees` is a list; `due`, `priority`,
+`status` and `assignees` are left out when empty):
+
+```json
+{"ref": "notion:work:<database>:<id>", "title": "...", "status": "todo", "priority": "high",
+ "due": "2026-11-30", "project": "vopus", "assignees": ["ivan-sakal"], "account": "work",
+ "writable": true, "url": "https://...", "updated_at": "2026-11-09T15:12:00Z"}
+```
+
+Many changes in one go:
 
 ```sh
 atrium tasks list --account personal --due-before "$(date +%F)" \
@@ -58,14 +76,39 @@ atrium tasks list --account personal --due-before "$(date +%F)" \
   | xargs -I{} atrium tasks update {} --due 2026-11-13
 ```
 
+Everything else the hub can do: `atrium ops` lists every operation,
+`atrium ops <id>` shows one with its parameters (read it before calling an
+operation you have not used), and `atrium call <id> key=value ...
+[--body '<json>']` calls it.
+
+## Checking tasks against notes
+
+When the user shares meeting notes, a summary or a plan and asks which tasks
+need updating or are out of date:
+
+1. Find the project id with `atrium projects`, unless it is obvious.
+2. `atrium tasks list --project <id> --format table --limit 200` for the
+   open tasks, and `atrium tasks review --project <id> --format table`
+   for what needs attention and what was finished recently.
+3. For each decision, finished item and next step in the notes, find the
+   task it belongs to by title. Say what should change: status, assignee,
+   priority, title, or that it needs a new task. Check the recently done
+   tasks: a task the notes still treat as open may already be closed.
+4. Then report the review's warnings, even for tasks the notes don't
+   mention, and add what it can't see: likely duplicates and priorities
+   that contradict the notes.
+5. Report by task, with its id and the reason. Don't change anything until
+   the user says which changes to make.
+
 ## What to do when
 
 | The user... | Do |
 |---|---|
-| asks what's on today or this week | `atrium today`, or `atrium tasks list --due-before ... --assignee me` |
-| wants to find a task | `atrium tasks list --text ...` (add `--project`/`--account`) |
+| asks what's on today or this week | `atrium today`, or `atrium tasks list --assignee me --due-before <date> --format table` |
+| wants to find a task | `atrium tasks list --text ... --format table` |
+| asks what's stale or needs attention in a project | `atrium tasks review --project <id> --format table` |
 | asks you to add a task | `atrium projects` if the target is unclear, then `atrium tasks create` |
-| asks you to change or finish a task | `atrium tasks update <ref>` |
+| asks you to change or finish a task | `atrium tasks update <id>` |
 | didn't ask, but you noticed a follow-up, a TODO or an action item | `atrium suggest` |
 | wants background on a project | `atrium search` |
 
@@ -77,13 +120,12 @@ atrium tasks list --account personal --due-before "$(date +%F)" \
 ## Rules
 
 - Tasks are deadlines, not schedules: set `--due` only when there is a real
-  date. Dates are `YYYY-MM-DD`; resolve relative dates ("Friday") against the
-  `date` and `timezone` that `atrium today` returns.
-- Pass task refs (`<connector>:<account>:<database>:<id>`) and database refs
-  back unchanged.
-- Some databases are read-only: `atrium projects` marks them
-  `writable: false`, and tasks carry `writable`. Writes there are refused
-  (exit 2): say so and offer a suggestion or a writable database instead.
+  date. Dates are `YYYY-MM-DD`; resolve relative dates ("Friday") against
+  `atrium today`.
+- Pass ids and refs back unchanged. Use person and project ids from
+  `atrium projects`, not display names.
+- Read-only databases refuse writes (exit 2): say so and offer a suggestion
+  or a writable database instead.
 - A write can answer `"status": "queued"`: the hub will retry it. Tell the
   user it is queued, not that it failed. When you retry a write yourself,
   pass the same `--idempotency-key` so nothing is written twice.
@@ -91,7 +133,6 @@ atrium tasks list --account personal --due-before "$(date +%F)" \
   a document URL.
 - Keep titles short and imperative ("Profile the shader cache on the Quest
   build"). Put detail in `--body`.
-- Don't paste task lists or search results wholesale; summarise what matters
-  for the user's question.
+- Don't paste task lists wholesale; summarise what matters for the question.
 - If `atrium` is not installed but an `atrium` MCP server is connected, its
   tools do the same (`today`, `list_tasks`, `create_task`, ...).

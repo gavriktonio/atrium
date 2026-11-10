@@ -12,6 +12,12 @@
 //! - `call <id> key=value ...` calls any operation by id, so new hub
 //!   operations need no CLI release.
 //!
+//! `today`, `tasks list` and `tasks review` also print a table (`--format table`): a
+//! fifth of the tokens, for agents that read the list rather than pipe
+//! it. Its `id` column holds short ids that `tasks get` and `tasks update`
+//! accept in place of a ref; the CLI keeps the mapping in
+//! `~/.cache/atrium/refs.tsv`.
+//!
 //! The hub is `$ATRIUM_URL` (default `http://hermes-live:7410`). The token
 //! comes from the first of: the env var named by `--token-env` (default
 //! `ATRIUM_TOKEN`); on macOS, the keychain item `--keychain-service`
@@ -20,20 +26,22 @@
 //! drop env vars named like secrets (Codex does). Exit codes: 0 ok, 1 usage or local error, 2 the hub
 //! refused the request (4xx), 3 the hub is unreachable.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use atrium_client::{ClientError, HubClient, segment};
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, TaskListQuery, UpdateTaskRequest,
+    CreateSuggestionRequest, CreateTaskRequest, TaskItem, TaskListQuery, TaskReview,
+    TaskReviewQuery, UpdateTaskRequest,
 };
 use atrium_core::model::{Priority, TaskStatus};
 use atrium_core::suggestion::SuggestionStatus;
 use chrono::NaiveDate;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -73,7 +81,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Your open tasks due today or overdue, with today's date (tasks.today).
-    Today,
+    Today {
+        #[arg(long, value_enum, default_value_t = Format::Json)]
+        format: Format,
+    },
     /// Find, read, create and change tasks.
     #[command(subcommand)]
     Tasks(TasksCommand),
@@ -126,7 +137,10 @@ enum Command {
 enum TasksCommand {
     /// Find tasks (open ones unless --include-done), soonest due first.
     List(ListArgs),
-    /// One task by its ref.
+    /// What in a project's tasks needs attention: overdue, stale,
+    /// unassigned, idle and blocked open tasks, counts, recently done ones.
+    Review(ReviewArgs),
+    /// One task by its ref, or the short id a table shows.
     Get { task_ref: String },
     /// Create a task the user asked for (written to Notion via the outbox).
     Create(CreateArgs),
@@ -160,6 +174,36 @@ struct ListArgs {
     /// How many (default 50, at most 200).
     #[arg(long)]
     limit: Option<usize>,
+    #[arg(long, value_enum, default_value_t = Format::Json)]
+    format: Format,
+}
+
+#[derive(Args)]
+struct ReviewArgs {
+    /// A project id from `atrium projects`.
+    #[arg(long)]
+    project: String,
+    /// Days without an edit before an open task is stale (default 30).
+    #[arg(long)]
+    stale_days: Option<u32>,
+    /// Days without an edit before a high-priority or in-progress task is
+    /// idle (default 14).
+    #[arg(long)]
+    idle_days: Option<u32>,
+    /// How far back to list done and cancelled tasks (default 14 days).
+    #[arg(long)]
+    done_days: Option<u32>,
+    #[arg(long, value_enum, default_value_t = Format::Json)]
+    format: Format,
+}
+
+/// How `today`, `tasks list` and `tasks review` print their tasks.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Format {
+    /// The hub's JSON, for `jq`.
+    Json,
+    /// One tab-separated line per task with a short id: for reading.
+    Table,
 }
 
 /// Fields shared by `tasks create` and `suggest`.
@@ -214,6 +258,7 @@ struct SuggestArgs {
 
 #[derive(Args)]
 struct UpdateArgs {
+    /// The task's ref, or the short id a table shows.
     task_ref: String,
     #[arg(long)]
     title: Option<String>,
@@ -381,6 +426,267 @@ impl Out {
     }
 }
 
+/// A short id for a task ref: the last 8 letters and digits of its id,
+/// which are the random part of a Notion id. Empty if the ref has no id.
+fn short_id(task_ref: &str) -> String {
+    let id: Vec<char> = task_ref
+        .rsplit(':')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    id[id.len().saturating_sub(8)..].iter().collect()
+}
+
+/// Short ids and the refs they stand for (more than one is a collision).
+type RefMap = BTreeMap<String, BTreeSet<String>>;
+
+/// `$XDG_CACHE_HOME/atrium/refs.tsv`, or `~/.cache/atrium/refs.tsv`.
+fn refs_cache() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    Some(base.join("atrium/refs.tsv"))
+}
+
+fn read_refs(path: &Path) -> RefMap {
+    let mut map = RefMap::new();
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    for (short, r) in text.lines().filter_map(|l| l.split_once('\t')) {
+        map.entry(short.to_owned())
+            .or_default()
+            .insert(r.to_owned());
+    }
+    map
+}
+
+/// Adds `refs` to the cache file and returns everything it now holds.
+/// Refs never change, so entries are only ever added.
+fn remember_refs(path: &Path, refs: &[&str]) -> anyhow::Result<RefMap> {
+    let mut map = read_refs(path);
+    let mut added = false;
+    for r in refs {
+        let short = short_id(r);
+        if !short.is_empty() {
+            added |= map.entry(short).or_default().insert((*r).to_owned());
+        }
+    }
+    if added {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut text = String::new();
+        for (short, refs) in &map {
+            for r in refs {
+                text += &format!("{short}\t{r}\n");
+            }
+        }
+        let tmp = path.with_extension(format!("tsv.{}", std::process::id()));
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)?;
+    }
+    Ok(map)
+}
+
+/// The task ref for a `tasks get`/`update` argument: a ref as given, or
+/// the ref a short id from a table stands for.
+fn resolve_ref(cache: Option<&Path>, arg: &str) -> anyhow::Result<String> {
+    if arg.contains(':') {
+        return Ok(arg.to_owned());
+    }
+    let map = cache.map(read_refs).unwrap_or_default();
+    match map.get(arg).map(|refs| refs.iter().collect::<Vec<_>>()) {
+        Some(refs) if refs.len() == 1 => Ok(refs[0].clone()),
+        Some(refs) => bail!(
+            "short id {arg} stands for several tasks; pass the full ref: {}",
+            refs.iter()
+                .map(|r| r.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None => bail!(
+            "{arg:?} is neither a task ref nor a short id from `atrium tasks list --format table`; \
+             list the tasks again, or pass the full ref"
+        ),
+    }
+}
+
+/// The id column for `tasks`: short ids where the cache can resolve them
+/// unambiguously, full refs otherwise.
+fn table_ids(cache: Option<&Path>, tasks: &[TaskItem]) -> Vec<String> {
+    let refs: Vec<&str> = tasks.iter().map(|t| t.task_ref.as_str()).collect();
+    let map = cache.and_then(|p| match remember_refs(p, &refs) {
+        Ok(map) => Some(map),
+        Err(e) => {
+            eprintln!("atrium: showing full refs, as short ids can't be saved: {e:#}");
+            None
+        }
+    });
+    tasks
+        .iter()
+        .map(|t| {
+            let short = short_id(&t.task_ref);
+            match &map {
+                Some(m) if m.get(&short).is_some_and(|r| r.len() == 1) => short,
+                _ => t.task_ref.clone(),
+            }
+        })
+        .collect()
+}
+
+/// An API enum value as the API spells it (`in_progress`).
+fn api_name(v: &impl serde::Serialize) -> String {
+    match serde_json::to_value(v) {
+        Ok(Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+/// A table cell: one line without tabs, `-` when empty.
+fn cell(s: &str) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.is_empty() { "-".to_owned() } else { s }
+}
+
+/// Tasks as tab-separated lines under a header, then `notes` as `#` lines.
+fn task_table(tasks: &[TaskItem], ids: &[String], notes: &[String]) -> String {
+    let mut lines = if tasks.is_empty() {
+        vec!["# no tasks match".to_owned()]
+    } else {
+        task_rows(tasks, ids, None)
+    };
+    lines.extend(table_notes(tasks, ids));
+    lines.extend(notes.iter().map(|n| format!("# {n}")));
+    lines.join("\n")
+}
+
+/// A header and one tab-separated line per task. A project column appears
+/// when the tasks span several projects; `extra` adds a named column
+/// before the title.
+fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])>) -> Vec<String> {
+    let projects: BTreeSet<_> = tasks.iter().map(|t| t.project.as_deref()).collect();
+    let with_project = projects.len() > 1;
+    let mut head = vec!["id", "status", "priority", "due", "assignees", "updated"];
+    if with_project {
+        head.push("project");
+    }
+    if let Some((name, _)) = extra {
+        head.push(name);
+    }
+    head.push("title");
+    let mut lines = vec![head.join("\t")];
+    for (i, (t, id)) in tasks.iter().zip(ids).enumerate() {
+        let mut row = vec![
+            id.clone(),
+            cell(&t.status.as_ref().map(api_name).unwrap_or_default()),
+            cell(&t.priority.as_ref().map(api_name).unwrap_or_default()),
+            cell(&t.due.map(|d| d.to_string()).unwrap_or_default()),
+            cell(&t.assignees.join(",")),
+            t.updated_at.date_naive().to_string(),
+        ];
+        if with_project {
+            row.push(cell(t.project.as_deref().unwrap_or_default()));
+        }
+        if let Some((_, values)) = extra {
+            row.push(cell(values.get(i).map_or("", String::as_str)));
+        }
+        row.push(cell(&t.title));
+        lines.push(row.join("\t"));
+    }
+    lines
+}
+
+/// The `#` notes every table ends with: what short ids are, and which
+/// databases refuse writes.
+fn table_notes(tasks: &[TaskItem], ids: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if ids.iter().any(|id| !id.contains(':')) {
+        lines.push(
+            "# id is a short ref: pass it to `atrium tasks get` or `atrium tasks update`".into(),
+        );
+    }
+    let read_only: BTreeSet<_> = tasks
+        .iter()
+        .filter(|t| !t.writable)
+        .filter_map(|t| t.task_ref.rsplit_once(':').map(|(db, _)| db))
+        .collect();
+    for db in read_only {
+        lines.push(format!("# read-only, writes are refused: {db}"));
+    }
+    lines
+}
+
+/// `tasks review` as a table: the counts as `#` lines, the flagged tasks
+/// with a `warnings` column, then the recently done ones.
+fn review_table(r: &TaskReview, cache: Option<&Path>) -> String {
+    let c = &r.counts;
+    let mut lines = vec![format!(
+        "# {} on {}: {} open ({} todo, {} in_progress, {} blocked, {} without status), \
+         {} without a due date, {} unassigned",
+        r.project,
+        r.date,
+        c.open,
+        c.todo,
+        c.in_progress,
+        c.blocked,
+        c.no_status,
+        c.no_due,
+        c.unassigned
+    )];
+    if !r.people.is_empty() {
+        let people: Vec<String> = r
+            .people
+            .iter()
+            .map(|p| format!("{} {} ({} in progress)", p.person, p.open, p.in_progress))
+            .collect();
+        lines.push(format!("# open per person: {}", people.join(", ")));
+    }
+    let flagged: Vec<TaskItem> = r.flagged.iter().map(|f| f.task.clone()).collect();
+    let all: Vec<TaskItem> = flagged.iter().chain(&r.recently_done).cloned().collect();
+    let ids = table_ids(cache, &all);
+    let (flagged_ids, done_ids) = ids.split_at(flagged.len());
+    if flagged.is_empty() {
+        lines.push("# no open task is flagged".into());
+    } else {
+        lines.push(format!(
+            "# flagged: stale = no edit for {}+ days, idle_* = no edit for {}+ days",
+            r.stale_days, r.idle_days
+        ));
+        let warnings: Vec<String> = r
+            .flagged
+            .iter()
+            .map(|f| {
+                let w: Vec<String> = f.warnings.iter().map(api_name).collect();
+                w.join(",")
+            })
+            .collect();
+        lines.extend(task_rows(
+            &flagged,
+            flagged_ids,
+            Some(("warnings", &warnings)),
+        ));
+    }
+    if r.recently_done.is_empty() {
+        lines.push(format!(
+            "# nothing done or cancelled in the last {} days",
+            r.done_days
+        ));
+    } else {
+        lines.push(format!(
+            "# done or cancelled, last edited in the last {} days:",
+            r.done_days
+        ));
+        lines.extend(task_rows(&r.recently_done, done_ids, None));
+        if r.recently_done_truncated {
+            lines.push("# more done tasks than these 50: lower --done-days".into());
+        }
+    }
+    lines.extend(table_notes(&all, &ids));
+    lines.join("\n")
+}
+
 /// A non-empty token, trimmed.
 fn nonempty(s: String) -> Option<String> {
     let s = s.trim();
@@ -438,8 +744,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let out = Out {
         compact: cli.compact || !std::io::stdout().is_terminal(),
     };
+    let cache = refs_cache();
+    let cache = cache.as_deref();
     match cli.command {
-        Command::Today => out.print(&hub.today().await?)?,
+        Command::Today { format } => {
+            let today = hub.today().await?;
+            if format == Format::Json {
+                out.print(&today)?;
+            } else {
+                let mut head = format!("# today {} ({})", today.date, today.timezone);
+                if let Some(me) = &today.me {
+                    head += &format!(", me: {me}");
+                }
+                let notes: Vec<String> = today.note.into_iter().collect();
+                let ids = table_ids(cache, &today.tasks);
+                println!("{head}\n{}", task_table(&today.tasks, &ids, &notes));
+            }
+        }
         Command::Tasks(TasksCommand::List(a)) => {
             let q = TaskListQuery {
                 account: a.account,
@@ -451,10 +772,48 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 text: a.text,
                 limit: a.limit,
             };
-            out.print(&hub.list_tasks(&q).await?)?;
+            let list = hub.list_tasks(&q).await?;
+            if a.format == Format::Json {
+                out.print(&list)?;
+            } else {
+                let mut notes = Vec::new();
+                if list.truncated {
+                    notes.push(
+                        "more tasks match: raise --limit (at most 200) or narrow the filter".into(),
+                    );
+                }
+                if q.due_on_or_before.is_some() {
+                    notes.push("--due-before leaves out tasks without a due date".into());
+                }
+                let ids = table_ids(cache, &list.tasks);
+                println!("{}", task_table(&list.tasks, &ids, &notes));
+            }
+        }
+        Command::Tasks(TasksCommand::Review(a)) => {
+            let q = TaskReviewQuery {
+                project: a.project,
+                stale_days: a.stale_days,
+                idle_days: a.idle_days,
+                done_days: a.done_days,
+            };
+            let review = hub.review_tasks(&q).await.map_err(|e| {
+                // A hub without tasks.review routes the path to tasks.get.
+                let older = e.to_string().contains("\"review\" is not a task ref");
+                let e = anyhow::Error::from(e);
+                if older {
+                    e.context("this hub has no tasks.review yet (update the hub); use `atrium tasks list` meanwhile")
+                } else {
+                    e
+                }
+            })?;
+            if a.format == Format::Json {
+                out.print(&review)?;
+            } else {
+                println!("{}", review_table(&review, cache));
+            }
         }
         Command::Tasks(TasksCommand::Get { task_ref }) => {
-            out.print(&hub.get_task(&task_ref).await?)?;
+            out.print(&hub.get_task(&resolve_ref(cache, &task_ref)?).await?)?;
         }
         Command::Tasks(TasksCommand::Create(a)) => {
             let body = a.draft.body()?;
@@ -483,7 +842,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 assignees: (a.clear_assignees || !a.assignees.is_empty()).then_some(a.assignees),
                 idempotency_key: a.idempotency_key,
             };
-            out.print(&hub.update_task(&a.task_ref, &req).await?)?;
+            let task_ref = resolve_ref(cache, &a.task_ref)?;
+            out.print(&hub.update_task(&task_ref, &req).await?)?;
         }
         Command::Projects => out.print(&hub.projects().await?)?,
         Command::Suggest(a) => {
@@ -680,6 +1040,134 @@ mod tests {
         let schemas = referenced_schemas(&spec, update);
         let names: Vec<&String> = schemas.keys().collect();
         assert_eq!(names, ["TaskStatus", "UpdateTaskRequest"]);
+    }
+
+    fn task(id: &str, title: &str, extra: Value) -> TaskItem {
+        let mut v = json!({
+            "ref": format!("notion:work:77ade4f1-450f-82a0-8ce2-0712ef4f3d7e:{id}"),
+            "title": title, "account": "work", "writable": true,
+            "url": "https://app.notion.com/p/x", "updated_at": "2026-11-09T15:12:00Z",
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn short_ids_are_the_random_end_of_the_id() {
+        assert_eq!(
+            short_id("notion:work:db:3d5de4f1-450f-8025-9a39-cee08e746af4"),
+            "8e746af4"
+        );
+        assert_eq!(short_id("notion:work:db:ab-c"), "abc");
+        assert_eq!(short_id("notion:work:db:"), "");
+    }
+
+    #[test]
+    fn short_ids_resolve_through_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("atrium/refs.tsv");
+        let a = "notion:work:db:3d5de4f1-450f-8025-9a39-cee08e746af4";
+        let b = "notion:personal:db2:11111111-450f-8025-9a39-cee08e746af4";
+        remember_refs(&cache, &[a]).unwrap();
+        assert_eq!(resolve_ref(Some(&cache), "8e746af4").unwrap(), a);
+        assert_eq!(
+            resolve_ref(Some(&cache), b).unwrap(),
+            b,
+            "refs pass through"
+        );
+        assert!(resolve_ref(Some(&cache), "deadbeef").is_err());
+        assert!(resolve_ref(None, "8e746af4").is_err());
+
+        // Two refs with the same short id: neither resolves, both show in full.
+        remember_refs(&cache, &[b]).unwrap();
+        let err = resolve_ref(Some(&cache), "8e746af4").unwrap_err();
+        assert!(err.to_string().contains(b), "{err}");
+        let t = task("3d5de4f1-450f-8025-9a39-cee08e746af4", "x", json!({}));
+        let u = task("3d5de4f1-450f-8025-9a39-000000000001", "y", json!({}));
+        let ids = table_ids(Some(&cache), &[t.clone(), u]);
+        assert_eq!(ids, [t.task_ref, "00000001".to_owned()]);
+    }
+
+    #[test]
+    fn tables_have_one_line_per_task_and_notes() {
+        let tasks = [
+            task(
+                "3d5de4f1-450f-8025-9a39-cee08e746af4",
+                "Real time\tmultiplayer",
+                json!({"status": "in_progress", "priority": "high", "assignees": ["ivan-sakal", "balsa"], "project": "vopus"}),
+            ),
+            task(
+                "3d5de4f1-450f-8025-9a39-000000000001",
+                "Opera scene",
+                json!({"due": "2026-11-30", "writable": false, "project": "vopus"}),
+            ),
+        ];
+        let ids = vec!["8e746af4".to_owned(), "00000001".to_owned()];
+        let table = task_table(&tasks, &ids, &["a note".into()]);
+        assert_eq!(
+            table,
+            "id\tstatus\tpriority\tdue\tassignees\tupdated\ttitle\n\
+             8e746af4\tin_progress\thigh\t-\tivan-sakal,balsa\t2026-11-09\tReal time multiplayer\n\
+             00000001\t-\t-\t2026-11-30\t-\t2026-11-09\tOpera scene\n\
+             # id is a short ref: pass it to `atrium tasks get` or `atrium tasks update`\n\
+             # read-only, writes are refused: notion:work:77ade4f1-450f-82a0-8ce2-0712ef4f3d7e\n\
+             # a note"
+        );
+
+        let mixed = [
+            tasks[0].clone(),
+            task("x1", "Laundry", json!({"project": "life"})),
+        ];
+        let table = task_table(&mixed, &["a".into(), "b".into()], &[]);
+        assert!(
+            table.starts_with("id\tstatus\tpriority\tdue\tassignees\tupdated\tproject\ttitle\n")
+        );
+        assert!(table.contains("\tlife\tLaundry"), "{table}");
+        assert_eq!(task_table(&[], &[], &[]), "# no tasks match");
+    }
+
+    #[test]
+    fn reviews_print_counts_flagged_tasks_and_recently_done_ones() {
+        let flagged = task(
+            "3d5de4f1-450f-8025-9a39-cee08e746af4",
+            "Voice chat",
+            json!({"status": "todo", "priority": "high", "assignees": ["veljko"]}),
+        );
+        let mut flagged = serde_json::to_value(&flagged).unwrap();
+        flagged["warnings"] = json!(["stale", "idle_priority"]);
+        let done = task(
+            "3d5de4f1-450f-8025-9a39-000000000001",
+            "Movement",
+            json!({"status": "done"}),
+        );
+        let review: TaskReview = serde_json::from_value(json!({
+            "project": "vopus", "date": "2026-11-10",
+            "stale_days": 30, "idle_days": 14, "done_days": 14,
+            "counts": { "open": 16, "todo": 9, "in_progress": 7, "blocked": 0, "no_status": 0,
+                        "no_due": 16, "unassigned": 7 },
+            "people": [{ "person": "veljko", "open": 2, "in_progress": 1 }],
+            "flagged": [flagged],
+            "recently_done": [done],
+            "recently_done_truncated": false,
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let table = review_table(&review, Some(&dir.path().join("refs.tsv")));
+        assert_eq!(
+            table,
+            "# vopus on 2026-11-10: 16 open (9 todo, 7 in_progress, 0 blocked, 0 without status), \
+             16 without a due date, 7 unassigned\n\
+             # open per person: veljko 2 (1 in progress)\n\
+             # flagged: stale = no edit for 30+ days, idle_* = no edit for 14+ days\n\
+             id\tstatus\tpriority\tdue\tassignees\tupdated\twarnings\ttitle\n\
+             8e746af4\ttodo\thigh\t-\tveljko\t2026-11-09\tstale,idle_priority\tVoice chat\n\
+             # done or cancelled, last edited in the last 14 days:\n\
+             id\tstatus\tpriority\tdue\tassignees\tupdated\ttitle\n\
+             00000001\tdone\t-\t-\t-\t2026-11-09\tMovement\n\
+             # id is a short ref: pass it to `atrium tasks get` or `atrium tasks update`"
+        );
     }
 
     #[test]

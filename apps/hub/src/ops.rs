@@ -17,8 +17,8 @@ use std::sync::OnceLock;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
     CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
-    UpdateTaskRequest, WriteResult,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -180,6 +180,18 @@ pub const OPS: &[Op] = &[
             "Find tasks in the cache (open ones unless include_done)",
         ),
         inline::<TaskListQuery>,
+    ),
+    query(
+        op(
+            "tasks.review",
+            Get,
+            "/v1/tasks/review",
+            "tasks:read",
+            Read,
+            Json(s::<TaskReview>),
+            "What in a project's tasks needs attention: overdue, stale, unassigned, idle or blocked open tasks, counts, and recently done ones",
+        ),
+        inline::<TaskReviewQuery>,
     ),
     op(
         "tasks.get",

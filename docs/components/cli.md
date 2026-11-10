@@ -59,15 +59,35 @@ approve it once.
 On the VPS, use the `atrium-x86_64-linux-musl` binary from the release. Output is pretty
 JSON on a terminal and one line of JSON otherwise (or with `--compact`).
 
+### Tables for agents that read
+`atrium today`, `atrium tasks list` and `atrium tasks review` also take `--format table`: one
+tab-separated line per task (`id`, `status`, `priority`, `due`,
+`assignees`, `updated`, `title`, plus `project` when the tasks span
+several), then `#` notes, for example when more tasks matched than
+`--limit` or when `--due-before` left out undated tasks. The JSON is for
+`jq` pipelines; the table is for agents that read the list. It is about a
+fifth of the tokens: the 170 tasks of one work project are 32.7k tokens as
+JSON and 6.6k as a table with Gemma 4's tokenizer, which saves a local
+model a minute of prompt processing per chat.
+
+The `id` column holds short ids, the last 8 letters and digits of the
+task's id, instead of the 90-character ref. `tasks get` and `tasks update`
+accept a short id wherever they take a ref. The CLI resolves it from
+`~/.cache/atrium/refs.tsv` (or `$XDG_CACHE_HOME`), which every table adds
+to. Refs never change, so the file only grows. If two refs share a short
+id, the table shows both in full and the short id stops resolving. If the
+file can't be written, the table shows full refs.
+
 ## Commands
 
 | Command | Operation |
 |---|---|
-| `atrium today` | `tasks.today` |
-| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --text --limit]` | `tasks.list` |
-| `atrium tasks get <ref>` | `tasks.get` |
+| `atrium today [--format table]` | `tasks.today` |
+| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --text --limit --format table]` | `tasks.list` |
+| `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
+| `atrium tasks get <ref or short id>` | `tasks.get` |
 | `atrium tasks create --title ... (--database <ref> \| --project <id>) [--priority --due --assignee --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
-| `atrium tasks update <ref> [--title --status --priority --due \| --clear-due]` | `tasks.update` |
+| `atrium tasks update <ref or short id> [--title --status --priority --due \| --clear-due]` | `tasks.update` |
 | `atrium projects` | `projects.list` |
 | `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
 | `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |

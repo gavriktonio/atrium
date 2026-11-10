@@ -28,8 +28,8 @@ use atrium_ai::jobs::{GuessInput, guess_task_properties};
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
     CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
-    UpdateTaskRequest, WriteResult, WriteStatus,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::{Task, TaskDraft};
@@ -120,6 +120,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
     match op.id {
         "tasks.today" => on(m, today),
         "tasks.list" => on(m, list_tasks),
+        "tasks.review" => on(m, review_tasks),
         "tasks.get" => on(m, get_task),
         "tasks.create" => on(m, create_task),
         "tasks.update" => on(m, update_task),
@@ -773,6 +774,17 @@ async fn list_tasks(
     let q = q?.0;
     Ok(Json(
         db::blocking(move || service::list_tasks(&api, &caller, q)).await?,
+    ))
+}
+
+async fn review_tasks(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<TaskReviewQuery>, QueryRejection>,
+) -> ApiResult<TaskReview> {
+    let q = q?.0;
+    Ok(Json(
+        db::blocking(move || service::review_tasks(&api, &caller, q)).await?,
     ))
 }
 

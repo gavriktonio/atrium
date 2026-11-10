@@ -729,6 +729,30 @@
           }
         ]
       },
+      "PersonLoad": {
+        "description": "One person's open tasks in a [`TaskReview`].",
+        "properties": {
+          "in_progress": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "person": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "person",
+          "open",
+          "in_progress"
+        ],
+        "type": "object"
+      },
       "PersonOption": {
         "properties": {
           "id": {
@@ -853,6 +877,141 @@
           "projects",
           "databases",
           "people"
+        ],
+        "type": "object"
+      },
+      "ReviewCounts": {
+        "description": "Open tasks in a [`TaskReview`] by status and by what they lack.",
+        "properties": {
+          "blocked": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "in_progress": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "no_due": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "no_status": {
+            "description": "Open tasks without a status.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "todo": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unassigned": {
+            "description": "Open tasks flagged `unassigned`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open",
+          "todo",
+          "in_progress",
+          "blocked",
+          "no_status",
+          "no_due",
+          "unassigned"
+        ],
+        "type": "object"
+      },
+      "ReviewedTask": {
+        "description": "An open task with the warnings that apply to it.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "assignees": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "due": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/TaskWarning"
+            },
+            "type": "array"
+          },
+          "writable": {
+            "description": "Whether the hub may write to the task's account.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "account",
+          "writable",
+          "updated_at",
+          "warnings"
         ],
         "type": "object"
       },
@@ -1219,6 +1378,75 @@
         ],
         "type": "object"
       },
+      "TaskReview": {
+        "description": "`GET /v1/tasks/review`: what in a project's task list needs attention,\ncomputed from the cached fields alone.",
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/ReviewCounts"
+          },
+          "date": {
+            "description": "Today in the hub's time zone; the day counts are relative to it.",
+            "format": "date",
+            "type": "string"
+          },
+          "done_days": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "flagged": {
+            "description": "Open tasks with at least one warning, by due date (undated last),\nthen most recently edited.",
+            "items": {
+              "$ref": "#/components/schemas/ReviewedTask"
+            },
+            "type": "array"
+          },
+          "idle_days": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "people": {
+            "description": "Open tasks per assignee, most first.",
+            "items": {
+              "$ref": "#/components/schemas/PersonLoad"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "recently_done": {
+            "description": "Done and cancelled tasks last edited within `done_days`, most recent\nfirst. The hub keeps no history, so this is the last edit, not the\nday the task was finished.",
+            "items": {
+              "$ref": "#/components/schemas/TaskItem"
+            },
+            "type": "array"
+          },
+          "recently_done_truncated": {
+            "description": "More recently done tasks than the 50 listed.",
+            "type": "boolean"
+          },
+          "stale_days": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project",
+          "date",
+          "stale_days",
+          "idle_days",
+          "done_days",
+          "counts",
+          "people",
+          "flagged",
+          "recently_done",
+          "recently_done_truncated"
+        ],
+        "type": "object"
+      },
       "TaskStatus": {
         "enum": [
           "todo",
@@ -1228,6 +1456,41 @@
           "cancelled"
         ],
         "type": "string"
+      },
+      "TaskWarning": {
+        "description": "Why [`TaskReview`] flags an open task. Each one is a plain fact about\nthe task's fields.",
+        "oneOf": [
+          {
+            "const": "overdue",
+            "description": "Due before today.",
+            "type": "string"
+          },
+          {
+            "const": "stale",
+            "description": "No edit for `stale_days` or more.",
+            "type": "string"
+          },
+          {
+            "const": "unassigned",
+            "description": "Nobody assigned, in a database that has an assignee field.",
+            "type": "string"
+          },
+          {
+            "const": "idle_priority",
+            "description": "Urgent or high priority, and no edit for `idle_days` or more.",
+            "type": "string"
+          },
+          {
+            "const": "idle_in_progress",
+            "description": "In progress, and no edit for `idle_days` or more.",
+            "type": "string"
+          },
+          {
+            "const": "blocked",
+            "description": "Status `blocked`.",
+            "type": "string"
+          }
+        ]
       },
       "TodayResponse": {
         "properties": {
@@ -2125,6 +2388,84 @@
         ],
         "x-atrium-effect": "external",
         "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
+    "/v1/tasks/review": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "tasks.review",
+        "parameters": [
+          {
+            "description": "Done and cancelled tasks edited within this many days are listed as\nrecently done (default 14).",
+            "in": "query",
+            "name": "done_days",
+            "required": false,
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A high-priority or in-progress open task is idle after this many\ndays without an edit (default 14).",
+            "in": "query",
+            "name": "idle_days",
+            "required": false,
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A project id from `GET /v1/projects`.",
+            "in": "query",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "An open task is `stale` after this many days without an edit\n(default 30).",
+            "in": "query",
+            "name": "stale_days",
+            "required": false,
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskReview"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "What in a project's tasks needs attention: overdue, stale, unassigned, idle or blocked open tasks, counts, and recently done ones",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
       }
     },
     "/v1/tasks/{ref}": {

@@ -272,6 +272,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What in a project's tasks needs attention: overdue, stale, unassigned, idle or blocked open tasks, counts, and recently done ones
+         * @description Scope: `tasks:read`. Effect: read.
+         */
+        get: operations["tasks.review"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{ref}": {
         parameters: {
             query?: never;
@@ -568,6 +588,14 @@ export interface components {
             /** @constant */
             kind: "agent";
         };
+        /** @description One person's open tasks in a [`TaskReview`]. */
+        PersonLoad: {
+            /** Format: uint */
+            in_progress: number;
+            /** Format: uint */
+            open: number;
+            person: string;
+        };
         PersonOption: {
             id: string;
             name: string;
@@ -611,6 +639,48 @@ export interface components {
             me?: string | null;
             people: components["schemas"]["PersonOption"][];
             projects: components["schemas"]["ProjectInfo"][];
+        };
+        /** @description Open tasks in a [`TaskReview`] by status and by what they lack. */
+        ReviewCounts: {
+            /** Format: uint */
+            blocked: number;
+            /** Format: uint */
+            in_progress: number;
+            /** Format: uint */
+            no_due: number;
+            /**
+             * Format: uint
+             * @description Open tasks without a status.
+             */
+            no_status: number;
+            /** Format: uint */
+            open: number;
+            /** Format: uint */
+            todo: number;
+            /**
+             * Format: uint
+             * @description Open tasks flagged `unassigned`.
+             */
+            unassigned: number;
+        };
+        /** @description An open task with the warnings that apply to it. */
+        ReviewedTask: {
+            account: string;
+            assignees?: string[];
+            /** Format: date */
+            due?: string | null;
+            priority?: components["schemas"]["Priority"] | null;
+            project?: string | null;
+            /** @description See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`. */
+            ref: string;
+            status?: components["schemas"]["TaskStatus"] | null;
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            url?: string | null;
+            warnings: components["schemas"]["TaskWarning"][];
+            /** @description Whether the hub may write to the task's account. */
+            writable: boolean;
         };
         SearchHit: {
             account?: string | null;
@@ -720,8 +790,47 @@ export interface components {
             /** @description More tasks matched than `limit`. */
             truncated: boolean;
         };
+        /**
+         * @description `GET /v1/tasks/review`: what in a project's task list needs attention,
+         *     computed from the cached fields alone.
+         */
+        TaskReview: {
+            counts: components["schemas"]["ReviewCounts"];
+            /**
+             * Format: date
+             * @description Today in the hub's time zone; the day counts are relative to it.
+             */
+            date: string;
+            /** Format: uint32 */
+            done_days: number;
+            /**
+             * @description Open tasks with at least one warning, by due date (undated last),
+             *     then most recently edited.
+             */
+            flagged: components["schemas"]["ReviewedTask"][];
+            /** Format: uint32 */
+            idle_days: number;
+            /** @description Open tasks per assignee, most first. */
+            people: components["schemas"]["PersonLoad"][];
+            project: string;
+            /**
+             * @description Done and cancelled tasks last edited within `done_days`, most recent
+             *     first. The hub keeps no history, so this is the last edit, not the
+             *     day the task was finished.
+             */
+            recently_done: components["schemas"]["TaskItem"][];
+            /** @description More recently done tasks than the 50 listed. */
+            recently_done_truncated: boolean;
+            /** Format: uint32 */
+            stale_days: number;
+        };
         /** @enum {string} */
         TaskStatus: "todo" | "in_progress" | "blocked" | "done" | "cancelled";
+        /**
+         * @description Why [`TaskReview`] flags an open task. Each one is a plain fact about
+         *     the task's fields.
+         */
+        TaskWarning: "overdue" | "stale" | "unassigned" | "idle_priority" | "idle_in_progress" | "blocked";
         TodayResponse: {
             /**
              * Format: date
@@ -1263,6 +1372,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "tasks.review": {
+        parameters: {
+            query: {
+                /**
+                 * @description Done and cancelled tasks edited within this many days are listed as
+                 *     recently done (default 14).
+                 */
+                done_days?: number;
+                /**
+                 * @description A high-priority or in-progress open task is idle after this many
+                 *     days without an edit (default 14).
+                 */
+                idle_days?: number;
+                /** @description A project id from `GET /v1/projects`. */
+                project: string;
+                /**
+                 * @description An open task is `stale` after this many days without an edit
+                 *     (default 30).
+                 */
+                stale_days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskReview"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
