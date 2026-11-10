@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The dashboard, the capture form, the chat popup and the test window: events from the app and its own commands.",
   "windows": ["dashboard", "capture", "chat", "probe"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "notification:default"]
 }
