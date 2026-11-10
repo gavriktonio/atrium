@@ -56,22 +56,24 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli@2.12.4
-      - name: Android project
-        working-directory: apps/edge/app
-        # gen/android is generated from tauri.conf.json unless it is committed.
-        run: test -d gen/android || cargo tauri android init --ci
-      # TEMPORARY: the pristine generated project, to commit it.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: gen-android
-          path: apps/edge/app/gen/android
-          include-hidden-files: true
       # Caches the Gradle distribution and dependencies (~2 min per build).
-      # After the project step: its cache key hashes the files in gen/android.
       # "basic" is the open-source cache; the default one is commercial.
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
+      # The build scripts of tauri and wry write Kotlin glue into gen/android
+      # (git-ignored) and watch those files. A file written during a build is
+      # newer than cargo's record of the script run, so the next build, the
+      # one Gradle starts right after the CLI's own, reruns them and rebuilds
+      # tauri, wry, the plugins and the app (~3 min). Restored and dated back,
+      # the files are left alone: same content, older than any script run.
+      - uses: actions/cache@v4
+        with:
+          path: apps/edge/app/gen/android/app/src/main/java/dev/atrium/edge/generated
+          key: android-kotlin-${{ hashFiles('Cargo.lock') }}
+          restore-keys: android-kotlin-
+      - name: Date back the Kotlin glue
+        run: find apps/edge/app/gen/android/app/src/main/java -path '*/generated/*' -type f -exec touch -t 200001010000 {} +
       - name: Build
         working-directory: apps/edge/app
         run: cargo tauri android build --ci --apk --target aarch64
