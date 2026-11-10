@@ -69,6 +69,9 @@ pub struct TaskPatch {
     pub due: Option<Option<NaiveDate>>,
     /// Replaces the assignees (an empty list removes them all).
     pub assignees: Option<Vec<crate::model::PersonId>>,
+    /// Moves the task to this project, through the database's project
+    /// property (a task database without one implies its project).
+    pub project: Option<crate::model::ProjectId>,
     /// Other properties by name (as in [`crate::model::Task::properties`]);
     /// `null` clears one.
     pub properties: serde_json::Map<String, serde_json::Value>,
@@ -123,6 +126,15 @@ pub trait TaskSink: Connector {
     /// outbox avoid creating duplicates.
     async fn create_task(&self, draft: &TaskDraft, idempotency_key: &str) -> Result<Task>;
     async fn update_task(&self, task: &SourceRef, patch: &TaskPatch) -> Result<Task>;
+    /// Moves the task to the source's trash (Notion keeps it there for a
+    /// while, to restore). The task as it was, or None when it was gone
+    /// already.
+    async fn delete_task(&self, task: &SourceRef) -> Result<Option<Task>> {
+        Err(crate::Error::Unavailable(format!(
+            "{} tasks cannot be deleted",
+            task.container.connector
+        )))
+    }
     /// The task's page body.
     async fn task_body(&self, task: &SourceRef) -> Result<PageBody> {
         Err(crate::Error::Unavailable(format!(

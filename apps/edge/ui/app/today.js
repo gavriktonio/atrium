@@ -37,9 +37,9 @@ export function Today({ ctx, scope, setScope, meetings, later, inbox, loaded, st
   const today = m.today;
   const ts = m.shown.filter((t) => m.scopeOk(t, scope));
   const hideMe = scope === "mine";
-  const stays = (/** @type {TaskItem} */ t) => !isOpen(t.status) && ctx.kept.has(t.ref);
   const fresh = m.every.filter((t) => ctx.fresh.includes(t.ref));
-  const open = ts.filter((t) => (isOpen(t.status) || stays(t)) && !ctx.fresh.includes(t.ref));
+  // A task finished here goes straight to Done today.
+  const open = ts.filter((t) => isOpen(t.status) && !ctx.fresh.includes(t.ref));
   const cur = ctx.cur;
   const overdue = open.filter((t) => t.due && t.due < today).sort(SORT.due);
   const dueToday = open.filter((t) => t.due === today).sort(SORT.pri);
@@ -49,7 +49,7 @@ export function Today({ ctx, scope, setScope, meetings, later, inbox, loaded, st
   const next = open.filter((t) => cur(t) === "todo" && !t.due && rank(t.priority) <= 1).sort(SORT.pri);
   const blocked = open.filter((t) => cur(t) === "blocked" && !dated.has(t));
   const done = ts
-    .filter((t) => !isOpen(t.status) && !stays(t) && isToday(t.updated_at))
+    .filter((t) => !isOpen(t.status) && (ctx.kept.has(t.ref) || isToday(t.updated_at)))
     .sort(SORT.upd);
   // The numbers count what is still to do.
   const nDue = dueToday.filter((t) => isOpen(t.status)).length;

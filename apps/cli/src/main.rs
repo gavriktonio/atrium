@@ -34,8 +34,9 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use atrium_client::{ClientError, HubClient, segment};
 use atrium_core::api::{
-    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, MeetingListQuery, TaskItem,
-    TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest, UpdateTaskRequest,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteTaskQuery,
+    MeetingListQuery, TaskItem, TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest,
+    UpdateTaskRequest,
 };
 use atrium_core::model::{EventKind, Priority, TaskStatus};
 use atrium_core::suggestion::SuggestionStatus;
@@ -165,9 +166,19 @@ enum TasksCommand {
     },
     /// Create a task the user asked for (written to Notion via the outbox).
     Create(CreateArgs),
-    /// Change a task's title, status, priority, due date, people, other
-    /// properties or page body.
+    /// Change a task's title, status, priority, due date, people, project,
+    /// other properties or page body.
     Update(UpdateArgs),
+    /// Delete a task (Notion: to the trash, where it can be restored).
+    Delete {
+        /// The task's key (`VOP-42`), ref, Notion URL or page id.
+        task_ref: String,
+        /// Refuse unless the task's title contains this (case-insensitive).
+        #[arg(long)]
+        expect_title: Option<String>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -346,6 +357,10 @@ struct UpdateArgs {
     /// Remove every assignee.
     #[arg(long)]
     clear_assignees: bool,
+    /// Move the task to this project (an id from `atrium projects`); only
+    /// where its database has `project_field`.
+    #[arg(long)]
+    project: Option<String>,
     #[command(flatten)]
     props: PropArgs,
     /// Replace the page body with this Markdown (see `atrium tasks body`).
@@ -981,6 +996,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 due: a.due,
                 clear_due: a.clear_due,
                 assignees: (a.clear_assignees || !a.assignees.is_empty()).then_some(a.assignees),
+                project: a.project,
                 properties: a.props.properties()?,
                 body,
                 body_version: a.body_version,
@@ -989,6 +1005,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 expect_title: a.expect_title,
             };
             out.print(&hub.update_task(&a.task_ref, &req).await?)?;
+        }
+        Command::Tasks(TasksCommand::Delete {
+            task_ref,
+            expect_title,
+            idempotency_key,
+        }) => {
+            let q = DeleteTaskQuery {
+                idempotency_key,
+                expect_title,
+            };
+            out.print(&hub.delete_task(&task_ref, &q).await?)?;
         }
         Command::Projects => out.print(&hub.projects().await?)?,
         Command::Database { db_ref } => out.print(&hub.database(&db_ref).await?)?,

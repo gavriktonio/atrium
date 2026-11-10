@@ -93,7 +93,7 @@ pub fn chat_now(app: &AppHandle) {
 
 fn is_chat_hotkey(app: &AppHandle, shortcut: &Shortcut) -> bool {
     app.try_state::<Arc<Edge>>().is_some_and(|edge| {
-        edge.settings
+        edge.settings()
             .chat
             .hotkey
             .parse::<Shortcut>()
@@ -119,23 +119,8 @@ pub fn dock(app: &AppHandle, visible: bool) {
     let _ = (app, visible);
 }
 
-/// Opens a file in its default app (the settings file in a text editor).
-fn open_file(path: &std::path::Path) {
-    #[cfg(target_os = "macos")]
-    let res = std::process::Command::new("open")
-        .args(["-t"])
-        .arg(path)
-        .spawn();
-    #[cfg(windows)]
-    let res = std::process::Command::new("notepad").arg(path).spawn();
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let res = std::process::Command::new("xdg-open").arg(path).spawn();
-    if let Err(e) = res {
-        tracing::warn!(error = %e, path = %path.display(), "cannot open file");
-    }
-}
-
-fn build_tray(app: &AppHandle, hotkey: &str, chat_hotkey: &str) -> tauri::Result<()> {
+/// The menu bar menu; the capture and chat items name their hotkeys.
+fn tray_menu(app: &AppHandle, hotkey: &str, chat_hotkey: &str) -> tauri::Result<Menu<Wry>> {
     let open = MenuItem::with_id(app, "open", "Open Atrium", true, None::<&str>)?;
     let capture = MenuItem::with_id(
         app,
@@ -165,37 +150,7 @@ fn build_tray(app: &AppHandle, hotkey: &str, chat_hotkey: &str) -> tauri::Result
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Atrium", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
-    #[cfg(target_os = "macos")]
-    let menu = {
-        let access = MenuItem::with_id(
-            app,
-            "accessibility",
-            "Accessibility permission…",
-            true,
-            None::<&str>,
-        )?;
-        Menu::with_items(
-            app,
-            &[
-                &open,
-                &sep()?,
-                &capture,
-                &chat,
-                &review,
-                &sep()?,
-                &send,
-                &test,
-                &sep()?,
-                &login,
-                &settings,
-                &access,
-                &sep()?,
-                &quit,
-            ],
-        )?
-    };
-    #[cfg(not(target_os = "macos"))]
-    let menu = Menu::with_items(
+    Menu::with_items(
         app,
         &[
             &open,
@@ -212,8 +167,11 @@ fn build_tray(app: &AppHandle, hotkey: &str, chat_hotkey: &str) -> tauri::Result
             &sep()?,
             &quit,
         ],
-    )?;
+    )
+}
 
+fn build_tray(app: &AppHandle, hotkey: &str, chat_hotkey: &str) -> tauri::Result<()> {
+    let menu = tray_menu(app, hotkey, chat_hotkey)?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id("main")
         .icon(icon)
@@ -244,18 +202,81 @@ fn build_tray(app: &AppHandle, hotkey: &str, chat_hotkey: &str) -> tauri::Result
                     flow::notify(app, &format!("Cannot change Open at login: {e}"));
                 }
             }
-            "settings" => open_file(&edge(app).paths.settings),
-            #[cfg(target_os = "macos")]
-            "accessibility" => {
-                if atrium_capture::macos::is_trusted(true) {
-                    flow::notify(app, "Accessibility access is on.");
-                }
-            }
+            "settings" => crate::dashboard::show_at(app, Some(crate::dashboard::SETTINGS_ROUTE)),
             "quit" => app.exit(0),
             _ => {}
         })
         .build(app)?;
     Ok(())
+}
+
+/// Takes settings saved in the dashboard: the capture and chat hotkeys are
+/// registered again (the old ones come back if a new one is taken), the
+/// menu names them, and the next capture or chat uses the rest.
+pub fn apply_settings(app: &AppHandle, new: &Settings) -> Result<(), String> {
+    let edge = edge(app);
+    let old = edge.settings();
+    let keys = |s: &Settings| [s.hotkey.clone(), s.chat.hotkey.clone()];
+    let (was, now) = (keys(&old), keys(new));
+    for k in &now {
+        k.parse::<Shortcut>()
+            .map_err(|e| format!("{k:?} is not a hotkey Atrium can use: {e}"))?;
+    }
+    if was != now {
+        let shortcuts = app.global_shortcut();
+        for k in &was {
+            let _ = shortcuts.unregister(k.as_str());
+        }
+        let mut taken = None;
+        for k in &now {
+            if let Err(e) = shortcuts.register(k.as_str()) {
+                taken = Some(format!("{k} is taken by another app or the system: {e}"));
+                break;
+            }
+        }
+        if let Some(e) = taken {
+            for k in &now {
+                let _ = shortcuts.unregister(k.as_str());
+            }
+            for k in &was {
+                let _ = shortcuts.register(k.as_str());
+            }
+            return Err(e);
+        }
+        if let Some(tray) = app.tray_by_id("main") {
+            match tray_menu(app, &new.hotkey, &new.chat.hotkey) {
+                Ok(menu) => {
+                    let _ = tray.set_menu(Some(menu));
+                }
+                Err(e) => tracing::warn!(error = %e, "cannot rebuild the menu bar menu"),
+            }
+        }
+    }
+    edge.set_settings(new.clone());
+    Ok(())
+}
+
+/// Whether Atrium may read other apps' text (macOS Accessibility). With
+/// `ask`, macOS shows its prompt and System Settings opens at the list.
+/// None where there is no such permission.
+pub fn accessibility(ask: bool) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let on = atrium_capture::macos::is_trusted(ask);
+        if ask && !on {
+            let pane =
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+            if let Err(e) = std::process::Command::new("open").arg(pane).spawn() {
+                tracing::warn!(error = %e, "cannot open System Settings");
+            }
+        }
+        Some(on)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ask;
+        None
+    }
 }
 
 /// The desktop part of setup: the capture flow, tray, hotkey and login item.

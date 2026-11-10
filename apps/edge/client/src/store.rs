@@ -247,6 +247,23 @@ impl Store {
         touched.into_iter().map(|(k, _)| k).collect()
     }
 
+    /// Drops a task the hub deleted from every view; the views it was in.
+    pub fn remove_task(&self, task_ref: &str) -> Vec<ViewKey> {
+        let mut touched = Vec::new();
+        {
+            let mut inner = self.lock();
+            for (key, cached) in inner.views.iter_mut() {
+                if cached.data.drop_task(task_ref) {
+                    touched.push((key.clone(), cached.clone()));
+                }
+            }
+        }
+        for (key, cached) in &touched {
+            self.save(key, cached);
+        }
+        touched.into_iter().map(|(k, _)| k).collect()
+    }
+
     /// Adds a task the hub just created to the views that list it: every
     /// task, and its project's page. The views it was added to.
     pub fn insert_task(&self, item: &TaskItem) -> Vec<ViewKey> {
@@ -502,7 +519,13 @@ fn apply(data: &mut ViewData, write: &Write) {
                 if let Some(a) = &change.assignees {
                     t.assignees = a.clone();
                 }
+                if let Some(p) = &change.project {
+                    t.project = Some(p.clone());
+                }
             }
+        }
+        Write::DeleteTask { task_ref, .. } => {
+            data.drop_task(task_ref);
         }
         Write::Accept { suggestion, .. } | Write::Dismiss { suggestion } => match data {
             ViewData::Inbox(inbox) => inbox.suggestions.retain(|s| s.id != *suggestion),
@@ -744,6 +767,62 @@ mod tests {
         let v = tasks_of(&store.view(&ViewKey::Tasks));
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].task_ref, "notion:personal:d1:n");
+    }
+
+    #[test]
+    fn a_deleted_task_leaves_every_view_and_a_move_shows_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.put(
+            &ViewKey::Tasks,
+            ViewData::Tasks(crate::views::TasksView {
+                tasks: vec![task("a", None, None), task("b", None, None)],
+                truncated: false,
+            }),
+        );
+        store.put(&ViewKey::Today, today(vec![task("a", None, None)]));
+        let pend = |id: u128, write: Write| {
+            store.add_pending(Pending {
+                id: Uuid::from_u128(id),
+                write,
+                state: PendingState::Sending,
+                outbox_id: None,
+            })
+        };
+        pend(
+            1,
+            Write::DeleteTask {
+                task_ref: "a".into(),
+                idempotency_key: "k1".into(),
+            },
+        );
+        pend(
+            2,
+            Write::UpdateTask {
+                task_ref: "b".into(),
+                change: UpdateTaskRequest {
+                    project: Some("garden".into()),
+                    ..UpdateTaskRequest::default()
+                },
+            },
+        );
+        let v = tasks_of(&store.view(&ViewKey::Tasks));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].project.as_deref(), Some("garden"));
+        assert!(tasks_of(&store.view(&ViewKey::Today)).is_empty());
+
+        // Refused: dropping the writes brings both back as they were.
+        store.remove_pending(Uuid::from_u128(1));
+        store.remove_pending(Uuid::from_u128(2));
+        let v = tasks_of(&store.view(&ViewKey::Tasks));
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].project, None);
+
+        // Sent: the task leaves the cache too.
+        assert_eq!(store.remove_task("a").len(), 2);
+        assert!(store.remove_task("a").is_empty());
+        let again = Store::open(dir.path()).unwrap();
+        assert_eq!(tasks_of(&again.view(&ViewKey::Tasks)).len(), 1);
     }
 
     #[test]

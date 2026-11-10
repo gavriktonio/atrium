@@ -11,10 +11,10 @@ use std::time::Duration;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList,
-    MeetingListQuery, MeetingWriteResult, ProjectsResponse, SearchResponse, TaskBody, TaskItem,
-    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
-    UpdateTaskRequest, WriteResult,
+    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectsResponse,
+    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
+    TodayResponse, UpdateMeetingRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -218,6 +218,13 @@ impl HubClient {
     ) -> Result<WriteResult> {
         let path = format!("/v1/tasks/{}", segment(task_ref));
         self.call::<(), _, _>(Method::PATCH, &path, None, Some(req))
+            .await
+    }
+
+    /// `tasks.delete`: the task goes to Notion's trash.
+    pub async fn delete_task(&self, task_ref: &str, q: &DeleteTaskQuery) -> Result<WriteResult> {
+        let path = format!("/v1/tasks/{}", segment(task_ref));
+        self.call::<_, (), _>(Method::DELETE, &path, Some(q), None)
             .await
     }
 

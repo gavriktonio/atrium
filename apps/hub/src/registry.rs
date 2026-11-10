@@ -83,6 +83,10 @@ pub struct Target {
     /// The key prefix its mapping asks for (`key_prefix`), if any.
     #[serde(default)]
     pub key_prefix: Option<String>,
+    /// Its mapping writes a project property, so a task can move to
+    /// another project.
+    #[serde(default)]
+    pub project_field: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -351,6 +355,7 @@ impl Registry {
                             people: Vec::new(),
                             project_id: None,
                             key_prefix: connector.key_prefix(&container),
+                            project_field: mapper.writes_project(),
                         };
                         if *writable {
                             mappers.push((container, mapper));
@@ -670,6 +675,7 @@ mod tests {
             people: Vec::new(),
             project_id: None,
             key_prefix: None,
+            project_field: false,
         };
         let project = |id: &str, targets: Vec<ContainerRef>| Project {
             id: id.into(),
@@ -880,6 +886,7 @@ mod tests {
                 people: vec![],
                 project_id: Some("mixed".into()),
                 key_prefix: None,
+                project_field: false,
             }],
             ..Registry::default()
         };

@@ -62,7 +62,7 @@ fn handle_link(app: &AppHandle, url: &str) {
         Ok(link::Link::CaptureText(front, sel)) => {
             let edge = desktop::edge(app);
             let method = atrium_core::capture::CaptureMethod::UrlScheme;
-            let payload = atrium_capture::payload(front, sel, method, &edge.limits);
+            let payload = atrium_capture::payload(front, sel, method, &edge.limits());
             tauri::async_runtime::spawn(flow::open_capture(app.clone(), edge, payload));
         }
         #[cfg(desktop)]
@@ -71,7 +71,7 @@ fn handle_link(app: &AppHandle, url: &str) {
         Ok(link::Link::ChatText(front, sel)) => {
             let edge = desktop::edge(app);
             let method = atrium_core::capture::CaptureMethod::UrlScheme;
-            let payload = atrium_capture::payload(front, sel, method, &edge.limits);
+            let payload = atrium_capture::payload(front, sel, method, &edge.limits());
             chat::open(app, &edge, payload);
         }
         #[cfg(desktop)]
@@ -171,7 +171,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(dashboard::State {
         dash: dash.clone(),
         hub: hub.clone(),
-        settings: settings_path.clone(),
+        settings: settings_path,
         data_dir: data_dir.clone(),
         options: options_path.clone(),
         prefs: Arc::new(FilePrefs::new(data_dir.join("prefs.json"))),
@@ -181,7 +181,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(desktop)]
     {
         let paths = flow::Paths {
-            settings: settings_path,
             queue: data_dir.join("queue"),
             options: options_path,
         };
@@ -237,9 +236,13 @@ pub fn run() {
         dashboard::dash_refresh,
         dashboard::dash_update_task,
         dashboard::dash_create_task,
+        dashboard::dash_delete_task,
         dashboard::dash_cancel,
         dashboard::dash_prefs,
         dashboard::dash_save_prefs,
+        dashboard::dash_settings,
+        dashboard::dash_save_settings,
+        dashboard::dash_accessibility,
         dashboard::dash_create_meeting,
         dashboard::dash_update_meeting,
         dashboard::dash_delete_meeting,
@@ -260,9 +263,13 @@ pub fn run() {
         dashboard::dash_refresh,
         dashboard::dash_update_task,
         dashboard::dash_create_task,
+        dashboard::dash_delete_task,
         dashboard::dash_cancel,
         dashboard::dash_prefs,
         dashboard::dash_save_prefs,
+        dashboard::dash_settings,
+        dashboard::dash_save_settings,
+        dashboard::dash_accessibility,
         dashboard::dash_create_meeting,
         dashboard::dash_update_meeting,
         dashboard::dash_delete_meeting,

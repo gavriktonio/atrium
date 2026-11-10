@@ -571,6 +571,12 @@ impl TaskMapper {
         &self.schema
     }
 
+    /// Whether a task here can move to another project: the project field
+    /// is mapped to a property Atrium can write.
+    pub fn writes_project(&self) -> bool {
+        self.project.as_ref().is_some_and(|b| b.writable().is_ok())
+    }
+
     pub fn container(&self) -> &ContainerRef {
         &self.container
     }
@@ -812,6 +818,9 @@ impl TaskMapper {
         }
         if let Some(people) = &patch.assignees {
             self.put_assignees(&mut props, people, dir)?;
+        }
+        if let Some(project) = &patch.project {
+            self.put_project(&mut props, project, dir)?;
         }
         self.put_properties(&mut props, &patch.properties, dir)?;
         Ok(props)

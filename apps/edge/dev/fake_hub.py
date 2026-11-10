@@ -85,6 +85,10 @@ PROJECTS = [
     ("hiring", "Team hiring", "work", "d4", False, ["alex", "priya"]),
 ]
 PROJ = {p[0]: p for p in PROJECTS}
+# Databases with a project property (personal ones without people, as if
+# they shared one tasks database): their tasks can move to another project
+# in the same account. The others belong to their project.
+MOVABLE = {"atrium", "garden", "money"}
 
 SIMPLE = [
     {"name": "Not started", "status": "todo", "group": "To-do", "color": "default"},
@@ -326,7 +330,8 @@ def projects():
         ],
         "databases": [
             {"ref": db_ref(p[0]), "name": f"{p[1]} · Tasks", "account": p[2], "project": p[0],
-             "writable": p[4], "people": p[5] if p[4] else [], "key_prefix": PREFIX[p[0]],
+             "writable": p[4], "project_field": p[4] and p[0] in MOVABLE,
+             "people": p[5] if p[4] else [], "key_prefix": PREFIX[p[0]],
              "statuses": statuses(p[0])}
             for p in PROJECTS
         ],
@@ -693,6 +698,18 @@ class Hub(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if not self.authorized():
             return
+        m = re.fullmatch(r"/v1/tasks/(.+)", urlparse(self.path).path)
+        if m and not m.group(1).startswith("review"):
+            t = TASKS.get(unquote(m.group(1)))
+            if not t:
+                return self.error(404, "no such task")
+            if not t["writable"]:
+                return self.error(409, f"account {t['account']!r} is read-only: the hub never writes to it")
+            if "(locked page)" in t["title"]:
+                return self.error(409, "Notion refused the change: the page is locked")
+            del TASKS[t["ref"]]
+            emit({"type": "task.changed", "account": t["account"], "database": t["ref"].rsplit(":", 1)[0], "task": t["ref"]})
+            return self.send_json({"status": "sent", "outbox_id": len(TASKS) + 400})
         m = re.fullmatch(r"/v1/meetings/(.+)", urlparse(self.path).path)
         mt = MEETINGS.get(unquote(m.group(1))) if m else None
         if not mt:
@@ -745,6 +762,12 @@ class Hub(BaseHTTPRequestHandler):
             return self.error(409, "the page body changed in Notion since it was read")
         if change.get("body") is not None and not body_of(t["ref"])["editable"]:
             return self.error(409, "this page body cannot be replaced from Atrium")
+        to = change.get("project")
+        if to is not None and to != t["project"]:
+            if t["project"] not in MOVABLE:
+                return self.error(409, "tasks in this database cannot change project: it has no project property")
+            if to not in PROJ or PROJ[to][2] != t["account"]:
+                return self.error(409, "a task cannot move between Notion workspaces")
         apply = lambda: self.apply_task(t, change)
         if OPTS.queued:
             outbox = int(time.time() * 1000) % 100000
@@ -756,7 +779,7 @@ class Hub(BaseHTTPRequestHandler):
         self.send_json({"status": "sent", "task": t, "outbox_id": len(TASKS) + 100})
 
     def apply_task(self, t, change):
-        for k in ("title", "status", "priority", "due", "assignees"):
+        for k in ("title", "status", "priority", "due", "assignees", "project"):
             if change.get(k) is not None:
                 t[k] = change[k]
         if change.get("status"):

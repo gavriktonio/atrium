@@ -580,6 +580,17 @@ impl Cache {
         Ok(())
     }
 
+    /// Drops one task, right after the hub deleted it.
+    pub fn remove(&self, source: &SourceRef) -> anyhow::Result<()> {
+        let c = &source.container;
+        self.db.conn()?.execute(
+            "DELETE FROM tasks
+             WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
+            params![c.connector, c.account, c.container_id, source.external_id],
+        )?;
+        Ok(())
+    }
+
     #[allow(dead_code, reason = "read by the task routes added in M4")]
     pub fn get(&self, source: &SourceRef) -> anyhow::Result<Option<Task>> {
         let c = &source.container;

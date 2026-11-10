@@ -7,7 +7,7 @@
 import { html } from "../vendor/preact-htm.js";
 import { daysFrom, dueLabel, isOpen, isoDate, lw, PRIORITY, STATUS, short } from "./format.js";
 import { DUE, dueBucket, dueCls, SORT } from "./model.js";
-import { Avatars, GroupHead, Head, ICON, None, optionShown, pcolor, PMark, PriBars, ScopeSeg, TaskRow } from "./parts.js";
+import { Avatars, dragTask, dropOn, GroupHead, Head, ICON, None, optionShown, pcolor, PMark, PriBars, ScopeSeg, TaskRow } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
@@ -28,8 +28,9 @@ export const editedWithin = (t, n) => daysFrom(isoDate(new Date()), isoDate(new 
 
 /**
  * The tasks a list shows, by its filters. Finished ones only with a
- * status filter that asks for them, or while they stay (finished here
- * today), unless `withDone`.
+ * status filter that asks for them, unless `withDone`; one finished here
+ * today goes to the Done group of a list grouped by status at once, and
+ * leaves any other list.
  * @param {Ctx} ctx @param {ListState} L @param {TaskItem[]} base @param {boolean} [withDone]
  */
 export function filtered(ctx, L, base, withDone = false) {
@@ -37,7 +38,7 @@ export function filtered(ctx, L, base, withDone = false) {
   const q = L.q.trim().toLowerCase();
   return base.filter((t) => {
     const a = t.assignees ?? [];
-    const kept = ctx.kept.has(t.ref) && !isOpen(t.status);
+    const kept = ctx.kept.has(t.ref) && !isOpen(t.status) && L.group === "status";
     if (L.who.size) {
       const ok = (m.me && L.who.has(m.me) && m.isMine(t)) || a.some((x) => L.who.has(x)) || (L.who.has("-") && !a.length && !m.isMine(t));
       if (!ok) return false;
@@ -156,7 +157,9 @@ export function TaskList({ ctx, list: key, tasks, project }) {
         : by === "priority" && g.k !== "none" ? { priority: /** @type {any} */ (g.k), project }
         : null;
       const add = preset && html`<button class="ghadd" onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.newTask(preset); }} title="Add a task here" aria-label="Add a task here">+</button>`;
-      return html`<div key=${id}>
+      // Grouped by project, a group takes a task dragged from another one.
+      const drop = by === "project" && g.k ? dropOn(ctx, g.k) : null;
+      return html`<div key=${id} class=${drop ? `pgroup${drop.cls}` : undefined} title=${drop?.why ?? undefined} ...${drop?.on ?? {}}>
         <${GroupHead} label=${g.label} n=${items.length} ctx=${ctx} id=${id} closed=${closed} bad=${g.k === "overdue" || g.k === "blocked"} add=${add} />
         ${!closed &&
         html`<div class="sheet">
@@ -195,7 +198,8 @@ export function Board({ ctx, list: key, tasks, project }) {
       const t = m.task(e.dataTransfer?.getData("text/x-atrium-task") ?? "");
       if (!t || t.status === s || (s === "done" && t.status === "cancelled")) return;
       e.preventDefault();
-      if (s === "done") ctx.tick(t);
+      ctx.setDrag(null);
+      if (s === "done") ctx.finish(t);
       else ctx.change(t, { status: s }, `Moved to ${STATUS[s].toLowerCase()}: ${short(t.title, 28)}`);
     },
   });
@@ -210,9 +214,8 @@ export function Board({ ctx, list: key, tasks, project }) {
           ${items.slice(0, max).map((t) => {
             const sel = ctx.sel?.kind === "task" && ctx.sel.ref === t.ref;
             const who = hideMe ? (t.assignees ?? []).filter((a) => a !== m.me) : t.assignees ?? [];
-            return html`<div key=${t.ref} class=${`card${sel ? " sel" : ""}${isOpen(t.status) ? "" : " done"}`} style=${`--c:${pcolor(m, t.project)}`}
-                draggable=${t.writable} tabindex="0" data-row=${`task:${t.ref}`}
-                onDragStart=${(/** @type {DragEvent} */ e) => e.dataTransfer?.setData("text/x-atrium-task", t.ref)}
+            return html`<div key=${t.ref} class=${`card${sel ? " sel" : ""}${isOpen(t.status) ? "" : " done"}${ctx.drag === t.ref ? " dragging" : ""}`} style=${`--c:${pcolor(m, t.project)}`}
+                tabindex="0" data-row=${`task:${t.ref}`} ...${dragTask(ctx, t)}
                 onClick=${() => ctx.select({ kind: "task", ref: t.ref })}
                 onContextMenu=${(/** @type {MouseEvent} */ e) => { e.preventDefault(); ctx.menu({ kind: "ctx", at: { x: e.clientX, y: e.clientY }, ref: t.ref }); }}>
               <div class="ct">${t.title || "Untitled"}</div>
@@ -230,7 +233,7 @@ export function Board({ ctx, list: key, tasks, project }) {
         </div>`;
       })}
     </div>
-    <p class="none" style="margin-top:10px">Columns are Atrium's own statuses; a card keeps its database's name for its status. Drag a card to change it.</p>`;
+    <p class="none" style="margin-top:10px">Columns are Atrium's own statuses; a card keeps its database's name for its status. Drag a card to change it, or onto a project in the sidebar to move it there.</p>`;
 }
 
 /** List or board, by the list's mode (the phone always lists). @param {{ ctx: Ctx, list: string, base: TaskItem[], project?: string }} p */

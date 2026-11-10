@@ -19,8 +19,8 @@ use atrium_core::api::{
 };
 use atrium_core::model::TaskDraft;
 use atrium_edge_client::{
-    Connection, Dashboard, HubClient, Prefs, PrefsStore, Settled, SharedClient, Sink, TaskDetails,
-    View, ViewKey,
+    Connection, Dashboard, HubClient, Prefs, PrefsStore, Settings, Settled, SharedClient, Sink,
+    TaskDetails, View, ViewKey,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -64,16 +64,32 @@ impl Sink for EventSink {
     }
 }
 
+/// Where the menu bar's Settings… opens the dashboard: Settings → Capture.
+pub const SETTINGS_ROUTE: &str = "settings/capture";
+
 /// Opens the dashboard window, or brings it to the front.
 pub fn show(app: &AppHandle) {
+    show_at(app, None);
+}
+
+/// Opens the dashboard on a screen (`route`, as `screen/tab`): an open
+/// window gets a `route` event, a new one starts there (the URL's hash).
+pub fn show_at(app: &AppHandle, route: Option<&str>) {
     if let Some(w) = app.get_webview_window(WINDOW) {
         let _ = w.show();
         let _ = w.set_focus();
+        if let Some(r) = route {
+            let _ = w.emit("route", r);
+        }
         #[cfg(desktop)]
         crate::desktop::dock(app, true);
         return;
     }
-    let builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("app.html".into()));
+    let page = match route {
+        Some(r) => format!("app.html#{r}"),
+        None => "app.html".into(),
+    };
+    let builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()));
     #[cfg(desktop)]
     let builder = builder
         .title("Atrium")
@@ -178,6 +194,13 @@ pub fn dash_create_task(app: AppHandle, request: CreateTaskRequest) -> Result<Uu
 pub fn dash_update_task(app: AppHandle, task_ref: String, change: UpdateTaskRequest) -> Uuid {
     let id = state(&app).dash.update_task(task_ref, change);
     send(&app, id)
+}
+
+/// Deletes a task, held for `hold_ms` so that Undo can take it back.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_delete_task(app: AppHandle, task_ref: String, hold_ms: Option<u64>) -> Uuid {
+    let id = state(&app).dash.delete_task(task_ref);
+    send_later(&app, id, hold_ms)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -287,7 +310,7 @@ pub struct AppInfo {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn dash_info(app: AppHandle) -> AppInfo {
-    let hotkey = atrium_edge_client::Settings::load_or_create(&state(&app).settings)
+    let hotkey = Settings::load_or_create(&state(&app).settings)
         .ok()
         .filter(|_| cfg!(desktop))
         .map(|s| s.hotkey);
@@ -295,6 +318,83 @@ pub fn dash_info(app: AppHandle) -> AppInfo {
         os: std::env::consts::OS,
         version: env!("CARGO_PKG_VERSION"),
         hotkey,
+    }
+}
+
+/// `edge.yaml` for the Settings screen.
+#[derive(Serialize)]
+pub struct SettingsInfo {
+    pub settings: Settings,
+    /// Where the file is.
+    pub file: String,
+    /// Whether the capture hotkey may read other apps' text (macOS
+    /// Accessibility); None where the OS has no such permission.
+    pub accessibility: Option<bool>,
+    /// This device captures (the desktop): the hotkeys and chat apply.
+    pub capture: bool,
+}
+
+fn settings_info(app: &AppHandle, settings: Settings) -> SettingsInfo {
+    #[cfg(desktop)]
+    let accessibility = crate::desktop::accessibility(false);
+    #[cfg(mobile)]
+    let accessibility = None;
+    SettingsInfo {
+        settings,
+        file: state(app).settings.display().to_string(),
+        accessibility,
+        capture: cfg!(desktop),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_settings(app: AppHandle) -> Result<SettingsInfo, String> {
+    let settings = Settings::load_or_create(&state(&app).settings)?;
+    Ok(settings_info(&app, settings))
+}
+
+/// Saves `edge.yaml` and applies it at once: the hotkeys, what a capture
+/// reads, the chat popup, and a new hub address with the same token.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_save_settings(app: AppHandle, settings: Settings) -> Result<SettingsInfo, String> {
+    settings.validate()?;
+    let path = state(&app).settings.clone();
+    let old = Settings::load_or_create(&path).unwrap_or_default();
+    #[cfg(desktop)]
+    crate::desktop::apply_settings(&app, &settings)?;
+    if let Err(e) = settings.save(&path) {
+        #[cfg(desktop)]
+        let _ = crate::desktop::apply_settings(&app, &old);
+        return Err(e);
+    }
+    let s = state(&app);
+    if settings.hub_url != old.hub_url
+        && let Some(url) = settings.hub_url.clone()
+    {
+        match crate::token::load(&s.data_dir) {
+            Some(token) => {
+                s.hub.set(
+                    url.clone(),
+                    HubClient::with_agent(&url, &token, crate::HUB_TIMEOUT, crate::AGENT),
+                );
+                s.dash.reconnect();
+            }
+            None => tracing::warn!("no hub token: pair this device to use {url}"),
+        }
+    }
+    Ok(settings_info(&app, settings))
+}
+
+/// The Accessibility permission; with `ask`, macOS's prompt and System
+/// Settings at the list.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_accessibility(ask: bool) -> Option<bool> {
+    #[cfg(desktop)]
+    return crate::desktop::accessibility(ask);
+    #[cfg(mobile)]
+    {
+        let _ = ask;
+        None
     }
 }
 

@@ -40,15 +40,20 @@ app keeps its selection while the menu is open), `atrium://capture`
 `atrium://review` (open the next pending suggestion). The menu also has
 Review pending, Send queued captures, **Test capture in an app…** (see
 [docs/capture-probe.md](../../docs/capture-probe.md)), Open at login (on
-after the first run) and Settings.
+after the first run) and Settings…, which opens the dashboard's Settings →
+Capture and keys.
 
 ## The dashboard
 Opening Atrium (Finder, Spotlight, or the menu bar → **Open Atrium**, or
 `atrium://open`) shows the dashboard window; starting at login keeps it in
 the menu bar. Keys: ⌘K search and commands, N new task, F the project
 filter, J / K move, X done, S start or status, D date, T due today, P
-priority, A assign, 1–5 the screens, ⌘Z undo, ⌘R refresh, Esc close
-(Settings → Capture and keys lists them). Under 1100 px wide the sidebar
+priority, A assign, M move to another project, ⌘⌫ delete, 1–5 the
+screens, ⌘Z undo, ⌘R refresh, Esc close (Settings → Capture and keys lists
+them). A click on a task's box starts it, the next one finishes it, and
+Shift-click steps back. A task dragged onto a project in the sidebar
+moves there; the projects it cannot go to are greyed out (ADR 0019). A
+click outside the pane closes it. Under 1100 px wide the sidebar
 becomes an icon rail, under 700 px the phone layout. **Settings →
 Connection** shows the hub, the last sync and changes waiting to be sent,
 and pairs the device with a link from `atrium-hub token create … --qr`
@@ -64,11 +69,14 @@ Project aliases, icons, colours, groups and archiving are kept in
 2. **Tailnet**: the Mac must reach `hermes-live:7410` (Tailscale access
    policy, see docs/deploy.md).
 3. **Settings**: the first run writes
-   `~/Library/Application Support/dev.atrium.edge/edge.yaml` (tray →
-   Settings…): `hub_url`, `hotkey`, `context_chars`, `selection_chars`,
-   and `chat` for the Start chat popup ([docs/chat.md](../../docs/chat.md#settings)).
+   `~/Library/Application Support/dev.atrium.edge/edge.yaml`. Change it in
+   the dashboard (menu bar → Settings…, or Settings → Capture and keys):
+   the capture and chat hotkeys, how much text a capture reads, the Start
+   chat models and T3 ([docs/chat.md](../../docs/chat.md#settings)), and
+   the hub address under Connection. Changes apply at once.
 4. **Accessibility**: allow Atrium in System Settings → Privacy & Security
-   → Accessibility (the app asks on first run).
+   → Accessibility. The app asks on first run; Settings → Capture and keys
+   shows whether it is allowed and opens System Settings.
 
 ## Android
 Needs a JDK 17, the Android SDK (platform, build-tools) and the NDK, with

@@ -40,6 +40,8 @@ atrium tasks update <key> --expect-title "<part of its title>" [--status done | 
 atrium tasks update <key> --set Estimate=3 --set 'Tags=["UX"]' --unset Sprint   # other properties by name
 atrium tasks update <key> --append "- [ ] Follow up with Sam"                   # add to the page body
 atrium tasks update <key> --body-file body.md --body-version <version>         # replace the body (only if editable)
+atrium tasks update <key> --project <id>        # move it (only where its database has project_field)
+atrium tasks delete <key> --expect-title "<part of its title>"   # to Notion's trash; prefer --status done or cancelled
 atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
 atrium search <words> [--project <id>]         # background from project pages
 atrium meetings list [--from YYYY-MM-DD --to YYYY-MM-DD | --days N] [--kind meeting --project <id> --text ...]
@@ -121,6 +123,8 @@ need updating or are out of date:
 | asks what's stale or needs attention in a project | `atrium tasks review --project <id> --format table` |
 | asks you to add a task | `atrium projects` if the target is unclear, then `atrium tasks create` |
 | asks you to change or finish a task | `atrium tasks update <id>` |
+| asks you to move a task to another project | `atrium tasks update <id> --project <id>` |
+| asks you to delete a task (not just finish it) | `atrium tasks delete <id> --expect-title "..."` |
 | wants a task's notes or details, or asks you to add to them | `atrium tasks body <id>`; `atrium tasks update <id> --append "..."` |
 | didn't ask, but you noticed a follow-up, a TODO or an action item | `atrium suggest` |
 | wants background on a project | `atrium search` |

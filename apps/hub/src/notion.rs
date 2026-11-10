@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use atrium_core::config::{Config, NotionAccount};
 use atrium_core::connector::{BodyEdit, TaskPatch, TaskQuery, TaskSink, TaskSource};
-use atrium_core::model::{PersonId, Priority, SourceRef, Task, TaskDraft, TaskStatus};
+use atrium_core::model::{PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus};
 use atrium_notion::idempotency::{IdempotencyStore, KeyState};
 use atrium_notion::schema::Schema;
 use atrium_notion::{NotionConnector, NotionOptions};
@@ -222,6 +222,13 @@ pub enum Write {
         properties: Map<String, Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<BodyEdit>,
+        /// Moves the task to this project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
+    },
+    /// Moves the task to the trash.
+    Delete {
+        task: SourceRef,
     },
 }
 
@@ -353,6 +360,12 @@ impl Hub {
     pub fn with_task_cache(mut self, cache: crate::tasks::Cache) -> Self {
         self.tasks = Some(cache);
         self
+    }
+
+    /// The cached copy of a task, if the hub has a cache and the task.
+    async fn cached(&self, task: &SourceRef) -> Option<Task> {
+        let (cache, task) = (self.tasks.clone()?, task.clone());
+        db::blocking(move || cache.get(&task)).await.ok().flatten()
     }
 
     /// Announces every finished write on `events`.
@@ -506,6 +519,7 @@ impl Hub {
                     status_option: None,
                     properties: Map::new(),
                     body: None,
+                    project: None,
                 };
                 self.queue_and_send(&account, "task.update", write, key)
                     .await
@@ -763,7 +777,7 @@ impl Hub {
         // queued under; never trust the payload alone.
         let target = match &write {
             Write::Create { draft } => draft.target.as_ref(),
-            Write::Update { task, .. } => Some(&task.container),
+            Write::Update { task, .. } | Write::Delete { task } => Some(&task.container),
         };
         let target_ok = target.is_some_and(|t| t.connector == "notion" && t.account == account);
         if !target_ok {
@@ -789,9 +803,11 @@ impl Hub {
                     status_option,
                     properties,
                     body,
+                    project,
                 } => {
                     let patch = TaskPatch {
                         title: title.clone(),
+                        project: project.clone(),
                         status: status.clone(),
                         status_option: status_option.clone(),
                         properties: properties.clone(),
@@ -806,6 +822,11 @@ impl Hub {
                     };
                     self.connector.update_task(task, &patch).await
                 }
+                Write::Delete { task } => {
+                    let gone = self.connector.delete_task(task).await?;
+                    let cached = self.cached(task).await;
+                    Ok(gone.or(cached).unwrap_or_else(|| deleted_stub(task)))
+                }
             }
         };
         let result = tokio::time::timeout(DISPATCH_DEADLINE, dispatch)
@@ -816,6 +837,7 @@ impl Hub {
                     DISPATCH_DEADLINE.as_secs()
                 )))
             });
+        let deleted = matches!(write, Write::Delete { .. });
         match result {
             Ok(task) => {
                 let detail = json!({ "title": task.title, "url": task.url, "actor": actor });
@@ -831,9 +853,12 @@ impl Hub {
                             detail: Some(&detail),
                         },
                     )?;
-                    if let Some(cache) = &cache
-                        && let Err(e) = cache.upsert(&task)
-                    {
+                    let cached = match &cache {
+                        Some(c) if deleted => c.remove(&task.source),
+                        Some(c) => c.upsert(&task),
+                        None => Ok(()),
+                    };
+                    if let Err(e) = cached {
                         // The next sync picks it up anyway.
                         tracing::warn!(error = %e, "cannot cache the written task");
                     }
@@ -851,6 +876,25 @@ impl Hub {
                 })
             }
         }
+    }
+}
+
+/// A deleted task the hub knew nothing more about: its ref, no title.
+fn deleted_stub(task: &SourceRef) -> Task {
+    Task {
+        source: task.clone(),
+        title: String::new(),
+        status: None,
+        status_option: None,
+        priority: None,
+        due: None,
+        project: None,
+        assignees: Vec::new(),
+        url: None,
+        updated_at: chrono::Utc::now(),
+        created_at: None,
+        extra: Map::new(),
+        properties: Map::new(),
     }
 }
 

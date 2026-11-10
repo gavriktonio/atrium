@@ -398,11 +398,15 @@ export interface paths {
         get: operations["tasks.get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete a task the user asked to delete (Notion: to the trash, where it can be restored) through the outbox
+         * @description Scope: `tasks:write:<account>`. Effect: external.
+         */
+        delete: operations["tasks.delete"];
         options?: never;
         head?: never;
         /**
-         * Change a task's title, status, priority, due date, assignees, other properties or page body (through the outbox)
+         * Change a task's title, status, priority, due date, assignees, project, other properties or page body (through the outbox)
          * @description Scope: `tasks:write:<account>`. Effect: external.
          */
         patch: operations["tasks.update"];
@@ -712,6 +716,13 @@ export interface components {
              */
             people: string[];
             project?: string | null;
+            /**
+             * @description Whether a task here can move to another project (`tasks.update`
+             *     with `project`): the database is writable and has a project
+             *     property. Without one, its tasks belong to the database's project.
+             * @default false
+             */
+            project_field: boolean;
             /** @description Every property, from `databases.get` only. */
             properties?: components["schemas"]["PropertyInfo"][];
             /** @description See [`database_ref`]. Pass it as `database` when creating a task. */
@@ -1384,6 +1395,14 @@ export interface components {
             idempotency_key: string | null;
             /** @default null */
             priority: components["schemas"]["Priority"] | null;
+            /**
+             * @description Moves the task to another project (a project id from
+             *     `projects.list`). Only in a database whose `project_field` is true:
+             *     the task stays in its database, which has to be able to name that
+             *     project.
+             * @default null
+             */
+            project: string | null;
             /**
              * @description Other properties by name, as `tasks.get` shows them; `null` clears
              *     one. See `databases.get` for which are writable.
@@ -2219,6 +2238,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "tasks.delete": {
+        parameters: {
+            query?: {
+                /**
+                 * @description Refuse unless the task's current title contains this
+                 *     (case-insensitive, spaces collapsed), as in `tasks.update`.
+                 */
+                expect_title?: string;
+                idempotency_key?: string;
+            };
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WriteResult"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

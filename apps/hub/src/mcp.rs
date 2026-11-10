@@ -29,7 +29,8 @@ use std::sync::Arc;
 
 use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
-    MeetingListQuery, TaskListQuery, TaskReviewQuery, UpdateMeetingRequest, UpdateTaskRequest,
+    DeleteTaskQuery, MeetingListQuery, TaskListQuery, TaskReviewQuery, UpdateMeetingRequest,
+    UpdateTaskRequest,
 };
 use atrium_core::model::{EventKind, PersonId, Priority, ProjectId, TaskStatus};
 use axum::http::request::Parts;
@@ -192,6 +193,10 @@ struct UpdateTaskArgs {
     /// Replace the assignees with these person ids (from list_projects);
     /// an empty list removes them all.
     assignees: Option<Vec<String>>,
+    /// Move the task to this project (an id from list_projects). Only for
+    /// tasks whose database has `project_field`; the task stays in its
+    /// database.
+    project: Option<String>,
     /// Other properties by name, as get_task shows them; null clears one.
     /// See get_database for which are writable and their options.
     #[serde(default)]
@@ -344,6 +349,20 @@ struct UpdateMeetingArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct DeleteTaskArgs {
+    /// The task's key (e.g. VOP-42) or ref, from today, list_tasks or
+    /// get_task.
+    #[serde(rename = "ref")]
+    task_ref: String,
+    /// Part of the task's current title: nothing is deleted unless the
+    /// title contains it (case-insensitive).
+    expect_title: Option<String>,
+    /// Reuse the same key when retrying.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct DeleteMeetingArgs {
     /// The entry's ref, from list_meetings.
     #[serde(rename = "ref")]
@@ -363,6 +382,7 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("list_projects", "projects.list"),
     ("create_task", "tasks.create"),
     ("update_task", "tasks.update"),
+    ("delete_task", "tasks.delete"),
     ("create_suggestion", "suggestions.create"),
     ("search_context", "knowledge.search"),
     ("list_meetings", "meetings.list"),
@@ -471,7 +491,8 @@ fn tools() -> Vec<Tool> {
         tool::<UpdateTaskArgs>(
             "update_task",
             "Change a task the user asked you to change: title, status (or status_option, one of \
-             its database's statuses by name), priority, due date (YYYY-MM-DD), assignees, other \
+             its database's statuses by name), priority, due date (YYYY-MM-DD), assignees, \
+             project (only where the task's database has `project_field` in list_projects), other \
              `properties` by name, the page body (`body` to replace it, `append_body` to add to \
              it), or clear_due to remove the due date. `ref` is the task's key \
              or ref from today, list_tasks or get_task. Pass expect_title (part of the task's \
@@ -479,6 +500,20 @@ fn tools() -> Vec<Tool> {
              `queued` or `failed` like create_task. Tasks in read-only accounts cannot be changed.",
         )
         .with_annotations(writes().idempotent(true)),
+        tool::<DeleteTaskArgs>(
+            "delete_task",
+            "Delete a task the user asked you to delete. It goes to Notion's trash, where it can \
+             be restored. Pass expect_title (part of the task's title) so a key from the wrong \
+             row deletes nothing, and confirm with the user first if there is any doubt about \
+             which task. To close a task that is finished or no longer wanted, prefer \
+             update_task with status done or cancelled. Returns `sent`, `queued` or `failed`.",
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .open_world(true),
+        ),
         tool::<CreateSuggestionArgs>(
             "create_suggestion",
             "Propose a task the user did NOT ask for: a follow-up you noticed, a TODO in the \
@@ -671,6 +706,7 @@ impl Server {
                     due: a.due,
                     clear_due: a.clear_due,
                     assignees: a.assignees,
+                    project: a.project,
                     status_option: a.status_option,
                     properties: a.properties,
                     body: a.body,
@@ -680,6 +716,14 @@ impl Server {
                     expect_title: a.expect_title,
                 };
                 json_result(service::update_task(api, p, &a.task_ref, r).await)
+            }
+            "delete_task" => {
+                let a: DeleteTaskArgs = args(req)?;
+                let q = DeleteTaskQuery {
+                    idempotency_key: a.idempotency_key,
+                    expect_title: a.expect_title,
+                };
+                json_result(service::delete_task(api, p, &a.task_ref, q).await)
             }
             "list_meetings" => {
                 let a: ListMeetingsArgs = args(req)?;

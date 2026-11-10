@@ -44,8 +44,10 @@ Can we move the launch review to Thursday?
 ```
 
 ## Settings
-In `edge.yaml` (menu bar → **Settings…**). Everything is optional; these
-are the defaults:
+In the dashboard, Settings → Capture and keys → Start chat (menu bar →
+**Settings…**): the hotkey, the model the popup starts with, the models
+and T3's command and project. They are kept in `edge.yaml`, where
+everything is optional; these are the defaults:
 
 ```yaml
 chat:
@@ -62,7 +64,9 @@ chat:
     project: ~/Atrium/chats
 ```
 
-Settings are read at start; quit and reopen the app after a change.
+Changes made in Settings apply at once. A hand edit of `edge.yaml` is read
+at start, so quit and reopen the app after one; the next save from
+Settings rewrites the file without its comments.
 
 ## Setting up the Mac (once)
 

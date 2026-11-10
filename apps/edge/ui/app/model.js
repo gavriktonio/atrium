@@ -99,9 +99,10 @@ export function focusLabel(tree, focus) {
  *   projects: Project[], groups: ProjectGroup[], me: string|null, today: string,
  *   tasks: TaskItem[], focus: Set<string>, mineRule: boolean,
  *   people: Map<string, string>, flags: Map<string, import("../types/views").TaskWarning[]>,
+ *   databases?: DatabaseInfo[],
  * }} o
  */
-export function makeModel({ projects, groups, me, today, tasks, focus, mineRule, people, flags }) {
+export function makeModel({ projects, groups, me, today, tasks, focus, mineRule, people, flags, databases = [] }) {
   const byId = new Map(projects.map((p) => [p.id, p]));
   const tree = treeOf(projects, groups);
   const live = ordered(tree);
@@ -135,9 +136,29 @@ export function makeModel({ projects, groups, me, today, tasks, focus, mineRule,
   const shown = every.filter((t) => inFocus(t.project, t.account));
   /** @param {string} id */
   const person = (id) => people.get(id) ?? id;
+  /** The task's database, from its ref (`connector:account:database:page`). @param {TaskItem} t */
+  const dbOf = (t) => {
+    const ref = t.ref.split(":").slice(0, 3).join(":");
+    return databases.find((d) => d.ref === ref);
+  };
+  /**
+   * Why a task cannot move to a project, or null when it can: it stays in
+   * its database, which needs a project property, in the project's workspace.
+   * @param {TaskItem} t @param {string} pid @returns {string|null}
+   */
+  const whyNotMove = (t, pid) => {
+    const P = project(pid);
+    if (t.ref.startsWith("new:")) return "Still being created";
+    if (!t.writable) return "Read-only in Atrium";
+    if (t.project === pid) return `Already in ${P.name}`;
+    const db = dbOf(t);
+    if (!db?.project_field) return `${db?.name ?? "Its database"} has no project property, so its tasks stay in ${project(t.project).name}`;
+    if (!P.databases.includes(db.ref) && P.account !== db.account) return `${P.name} is in another Notion workspace`;
+    return null;
+  };
   return {
     me, today, projects, live, liveIds, tree, groups, focus, flags,
-    project, inFocus, isMine, isOthers, scopeOk, person,
+    project, inFocus, isMine, isOthers, scopeOk, person, dbOf, whyNotMove,
     /** First name. @param {string} id */
     first: (id) => person(id).split(/[\s_@]+/)[0],
     /** Every task not archived, filter or not. */

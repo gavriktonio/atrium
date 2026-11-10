@@ -361,6 +361,7 @@ async fn setup() -> Setup {
             people: vec!["anton".into()],
             project_id: Some("home".into()),
             key_prefix: None,
+            project_field: true,
         }],
         read_only: vec![Target {
             container: work.clone(),
@@ -369,6 +370,7 @@ async fn setup() -> Setup {
             people: vec![],
             project_id: Some("harbor".into()),
             key_prefix: None,
+            project_field: false,
         }],
         discovered: vec![],
         refreshed_at: Some(Utc::now()),
@@ -844,6 +846,111 @@ async fn expect_title_refuses_an_update_of_the_wrong_task() {
     assert_eq!(body["status"], "sent", "{body}");
     assert_eq!(body["task"]["key"], "TAS-1", "{body}");
     assert_eq!(s.requests("PATCH", &patch).await, 1);
+}
+
+#[tokio::test]
+async fn tasks_move_between_projects_in_their_database() {
+    let s = setup().await;
+    let t = s.token("atrium-app", &["tasks:read", "tasks:write:personal"]);
+    let (_, body) = s.call("GET", "/v1/projects", &t, None).await;
+    let moves = |db: &ContainerRef| {
+        body["databases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["ref"] == database_ref(db))
+            .map(|d| d["project_field"].clone())
+    };
+    assert_eq!(moves(&s.personal), Some(json!(true)), "{body}");
+    assert_eq!(moves(&s.work), Some(json!(false)), "read-only: {body}");
+
+    let uri = format!("/v1/tasks/{}", s.old_ref());
+    let page = format!("/v1/pages/{OLD_PAGE}");
+    let (status, res) = s
+        .call("PATCH", &uri, &t, Some(json!({ "project": "nowhere" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, res) = s
+        .call("PATCH", &uri, &t, Some(json!({ "project": "harbor" })))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "another workspace: {res}");
+    assert_eq!(s.requests("PATCH", &page).await, 0, "nothing was sent");
+
+    Mock::given(method("PATCH"))
+        .and(path(&page))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_page(OLD_PAGE)))
+        .mount(&s.server)
+        .await;
+    let (status, res) = s
+        .call("PATCH", &uri, &t, Some(json!({ "project": "home" })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["status"], "sent", "{res}");
+    let reqs = s.server.received_requests().await.unwrap();
+    let sent: Value = serde_json::from_slice(
+        &reqs
+            .iter()
+            .rfind(|r| r.method.as_str() == "PATCH" && r.url.path() == page)
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    let relation = sent["properties"]["Project"]["relation"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .replace('-', "");
+    assert_eq!(relation, HOME_PAGE.replace('-', ""), "{sent}");
+}
+
+#[tokio::test]
+async fn tasks_are_deleted_to_the_trash_through_the_outbox() {
+    let s = setup().await;
+    let t = s.token("hermes", &["tasks:read", "tasks:write:personal"]);
+    let uri = format!("/v1/tasks/{}", s.old_ref());
+    let page = format!("/v1/pages/{OLD_PAGE}");
+    let (status, res) = s
+        .call("DELETE", &format!("{uri}?expect_title=rent"), &t, None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{res}");
+    let (status, _) = s
+        .call(
+            "DELETE",
+            &format!("/v1/tasks/{}", s.work_ref()),
+            TOKEN,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "read-only account");
+    let (status, _) = s
+        .call("DELETE", &format!("/v1/tasks/{}", s.work_ref()), &t, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(s.requests("PATCH", &page).await, 0, "nothing was sent");
+
+    let mut trashed = fixture_page(OLD_PAGE);
+    trashed["in_trash"] = true.into();
+    Mock::given(method("PATCH"))
+        .and(path(&page))
+        .and(body_partial_json(json!({ "in_trash": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(trashed))
+        .mount(&s.server)
+        .await;
+    let (status, res) = s
+        .call("DELETE", &format!("{uri}?expect_title=gutter"), &t, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["status"], "sent", "{res}");
+    assert_eq!(s.requests("PATCH", &page).await, 1);
+    assert_eq!(s.audited_actor(), "hermes");
+    let audit = s.db.recent_audit(1).unwrap();
+    assert_eq!(audit[0].action, "task.delete");
+    let source = atrium_core::api::parse_task_ref(&s.old_ref()).unwrap();
+    assert!(
+        s.api.tasks.get(&source).unwrap().is_none(),
+        "dropped from the cache"
+    );
+    let (status, _) = s.call("GET", &uri, &t, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[test]
@@ -1562,6 +1669,7 @@ async fn mcp_tools_run_as_the_calling_token() {
             "list_projects",
             "create_task",
             "update_task",
+            "delete_task",
             "create_suggestion",
             "list_meetings",
             "list_calendars",

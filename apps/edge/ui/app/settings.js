@@ -1,10 +1,11 @@
 // @ts-check
 // Settings: how projects are shown (alias, icon, colour, group, archive),
-// appearance, Tasks and Today, calendars, capture and keys, and the
-// connection with pairing. Project settings are kept on this device for
-// now (ADR 0018); nothing here changes Notion.
+// appearance, Tasks and Today, calendars, capture and keys (the app's own
+// edge.yaml: hotkeys, how much a capture reads, Accessibility, Start chat),
+// and the connection with pairing. Project settings are kept on this
+// device for now (ADR 0018); nothing here changes Notion.
 
-import { html, useState } from "../vendor/preact-htm.js";
+import { html, useEffect, useState } from "../vendor/preact-htm.js";
 import { api, message } from "./bridge.js";
 import { ago, isOpen, pl } from "./format.js";
 import { SECTIONS } from "./today.js";
@@ -15,7 +16,11 @@ import { Head, ICON, PMark } from "./parts.js";
  * @typedef {import("../types/views").AppInfo} AppInfo
  * @typedef {import("../types/views").CalendarInfo} CalendarInfo
  * @typedef {import("../types/views").Prefs} Prefs
+ * @typedef {import("../types/views").SettingsInfo} SettingsInfo
+ * @typedef {import("../types/views").EdgeSettings} EdgeSettings
+ * @typedef {import("../types/views").ChatModel} ChatModel
  * @typedef {import("./parts.js").Ctx} Ctx
+ * @typedef {(patch: (s: EdgeSettings) => void, msg: string) => void} SaveSettings
  */
 
 /** One line for the sidebar and the status bar. @param {Connection} c */
@@ -33,7 +38,7 @@ export const SNAV = /** @type {const} */ ([
   ["general", "General"],
   ["tasks", "Tasks and Today"],
   ["calendars", "Calendars"],
-  ["keys", "Capture and keys"],
+  ["capture", "Capture and keys"],
   ["connection", "Connection"],
 ]);
 
@@ -145,6 +150,26 @@ function ProjectsPane({ ctx }) {
  */
 export function Settings({ ctx, tab, setTab, conn, info, calendars, onRefresh }) {
   const ui = ctx.ui;
+  // The app's own settings (edge.yaml), read when Settings opens.
+  const [sinfo, setSinfo] = useState(/** @type {SettingsInfo|null} */ (null));
+  const [serr, setSerr] = useState(/** @type {string|null} */ (null));
+  useEffect(() => {
+    api.settings().then(setSinfo, (e) => setSerr(message(e)));
+  }, []);
+  /** Saves at once, with Undo; a refused value says why and stays as it was. @type {SaveSettings} */
+  const saveSettings = (patch, msg) => {
+    if (!sinfo) return;
+    const before = sinfo.settings;
+    const next = structuredClone(before);
+    patch(next);
+    api.saveSettings(next).then(
+      (i) => {
+        setSinfo(i);
+        ctx.act(msg, () => api.saveSettings(before).then(setSinfo, (e) => ctx.toast(`Not undone: ${message(e)}`, true)));
+      },
+      (e) => ctx.toast(`Not saved: ${message(e)}`, true),
+    );
+  };
   /** @param {string} k @param {boolean} [d] */
   const flag = (k, d = true) => (ui[k] === undefined ? d : !!ui[k]);
   /** @param {string} k @param {string} label @param {string} [desc] @param {boolean} [d] */
@@ -156,10 +181,9 @@ export function Settings({ ctx, tab, setTab, conn, info, calendars, onRefresh })
       <${Row} label="Rows" desc="Compact puts each task on one line."><${Seg} value=${ui.rows ?? "roomy"} opts=${[["roomy", "Roomy"], ["compact", "Compact"]]} set=${(/** @type {string} */ v) => ctx.setUi("rows", v)} /><//>
       <${Row} label="Opens on"><${Choice} ctx=${ctx} value=${ui.opens ?? "today"} opts=${[["today", "Today"], ["inbox", "Inbox"], ["tasks", "Tasks"], ["calendar", "Calendar"]]} set=${(/** @type {string} */ v) => ctx.setUi("opens", v)} /><//>
       <${Row} label="Week starts on"><${Choice} ctx=${ctx} value=${ui.weekStart ?? "Monday"} opts=${[["Monday", "Monday"], ["Sunday", "Sunday"], ["Saturday", "Saturday"]]} set=${(/** @type {string} */ v) => ctx.setUi("weekStart", v)} /><//>
-      <p class="sp" style="margin-top:22px">Open at login and the capture form live in the menu bar menu on the Mac.</p>`,
+      <p class="sp" style="margin-top:22px">Open at login is in the menu bar menu on the Mac. The capture hotkey and Start chat are under Capture and keys.</p>`,
     tasks: () => html`<h2 class="sh">Tasks</h2>
       ${sw("mineRule", "Unassigned personal tasks are mine", "Databases without a people field (personal ones, usually): with this on, their tasks show under Mine.")}
-      ${sw("keepDone", "Keep finished tasks until midnight", "A task you finish here stays in its list, struck through, for the rest of the day.")}
       <${Row} label="New tasks go to" desc="When nothing else says which project: the project filter, the page you are on, or this.">
         <${Choice} ctx=${ctx} value=${ui.newTo ?? ""} opts=${[["", "The first project"], ...ctx.m.live.filter((p) => p.writable).map((p) => /** @type {[string, string]} */ ([p.id, p.name]))]} set=${(/** @type {string} */ v) => ctx.setUi("newTo", v)} /><//>
       <h2 class="sh" style="margin-top:30px">Today</h2><p class="sp">The sections the Today screen shows.</p>
@@ -179,19 +203,18 @@ export function Settings({ ctx, tab, setTab, conn, info, calendars, onRefresh })
         ${sw("calTasks", "Show my due tasks in the grids", "In the week's all-day row and in the month's days.")}
         ${sw("longBack", "Draw long personal entries as background", "A Google entry of six hours or more, such as a work-location block, sits behind the others.")}`;
     },
-    keys: () => html`<h2 class="sh">Capture</h2>
-      <${Row} label="Capture the selection as a task" desc="Works in any app. Opens the task form with the hub's guesses. Change it in edge.yaml (menu bar → Settings…).">
-        ${info?.hotkey ? html`<kbd>${info.hotkey}</kbd>` : html`<span>Not on this device</span>`}<//>
+    capture: () => html`${sinfo?.capture !== false && html`<${CapturePane} ctx=${ctx} info=${sinfo} error=${serr} save=${saveSettings} />`}
       <h2 class="sh" style="margin-top:30px">In the app</h2>
       <div class="skeys">${[
         ["⌘K", "Search, jump, run a command"], ["N", "New task"], ["F", "Show only some projects"], ["J / K", "Next and previous row"],
-        ["X", "Mark done"], ["S", "Start, or change the status"], ["D", "Date"], ["T", "Due today"], ["P", "Priority"], ["A", "Assign"],
+        ["Click the box", "Start, then done (Shift-click steps back)"], ["X", "Mark done"], ["S", "Start, or change the status"], ["D", "Date"], ["T", "Due today"], ["P", "Priority"], ["A", "Assign"],
+        ["M", "Move to another project (or drag it onto one)"], ["⌘⌫", "Delete the task (to Notion's trash)"],
         ["1 – 5", "Today, Inbox, Tasks, Calendar, Review"], ["⌘Z", "Undo the last action, and the one before"], ["/", "Filter the list by title"],
         ["Right-click", "A row's menu, with these keys"], ["↵ and E", "In the Inbox: create the task, dismiss"], ["⌘R", "Refresh"], ["Esc", "Close"],
       ].map(([k, l]) => html`<div key=${k}><kbd>${k}</kbd><span>${l}</span></div>`)}</div>`,
-    connection: () => html`<${ConnectionPane} conn=${conn} info=${info} onRefresh=${onRefresh} />`,
+    connection: () => html`<${ConnectionPane} conn=${conn} info=${info} onRefresh=${onRefresh} settings=${sinfo} save=${saveSettings} />`,
   };
-  const cur = /** @type {keyof typeof panes} */ (tab in panes ? tab : "projects");
+  const cur = /** @type {keyof typeof panes} */ (tab === "keys" ? "capture" : tab in panes ? tab : "projects");
   return html`<${Head} title="Settings" lede="How Atrium looks and behaves, and how it shows your projects." />
     <div class="vbody" data-sc=${`settings:${cur}`}><div class="setwrap">
       <nav class="snav">${SNAV.map(([v, l]) => html`<button key=${v} class=${cur === v ? "on" : ""} aria-current=${cur === v} onClick=${() => setTab(v)}>${l}</button>`)}</nav>
@@ -199,8 +222,11 @@ export function Settings({ ctx, tab, setTab, conn, info, calendars, onRefresh })
     </div></div>`;
 }
 
-/** Connection: which hub, whether it answers, what waits, and pairing. @param {{ conn: Connection, info: AppInfo|null, onRefresh: () => void }} p */
-function ConnectionPane({ conn, info, onRefresh }) {
+/**
+ * Connection: which hub, whether it answers, what waits, and pairing.
+ * @param {{ conn: Connection, info: AppInfo|null, onRefresh: () => void, settings: SettingsInfo|null, save: SaveSettings }} p
+ */
+function ConnectionPane({ conn, info, onRefresh, settings, save }) {
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(/** @type {string|null} */ (null));
@@ -221,7 +247,11 @@ function ConnectionPane({ conn, info, onRefresh }) {
   };
   return html`<h2 class="sh">Connection</h2>
     <div class=${`cstat ${s.cls}`}><span class=${`sdot ${s.cls}`}></span><b>${s.title}</b><span>${s.detail}</span></div>
-    <${Row} label="Hub"><code>${conn.hub_url ?? "none"}</code><//>
+    <${Row} label="Hub address" desc="Where the hub answers, e.g. http://hermes-live:7410. The token stays as it is; a new hub needs pairing.">
+      ${settings
+        ? html`<${Commit} id="hub-url" value=${settings.settings.hub_url ?? conn.hub_url ?? ""} placeholder="http://hermes-live:7410" label="The hub's address"
+            onCommit=${(/** @type {string} */ v) => save((s) => (s.hub_url = v || null), v ? `The hub is now ${v}` : "Hub address removed")} />`
+        : html`<code>${conn.hub_url ?? "none"}</code>`}<//>
     <${Row} label="Last sync">${ago(conn.synced_at)}<//>
     <${Row} label="Live updates" desc=${conn.live ? "" : "Off: refreshing when you open a screen and every minute."}>${conn.live ? "On" : "Off"}<//>
     <${Row} label="Waiting to send" desc="Changes made offline are kept on this device and sent when the hub is back.">${conn.queued ? `${conn.queued} ${pl(conn.queued, "change")}` : "Nothing"}<//>
@@ -235,4 +265,115 @@ function ConnectionPane({ conn, info, onRefresh }) {
     </form>
     ${error && html`<p class="err" role="alert">${error}</p>`}
     <p class="sp" style="margin-top:22px">Atrium ${info?.version ?? ""} on ${info?.os ?? ""}${info?.hotkey ? ` · capture with ${info.hotkey}` : ""}</p>`;
+}
+
+/** A key press in Tauri's hotkey syntax (`Ctrl+Alt+T`), once it has a key and a modifier. @param {KeyboardEvent} e */
+export function accel(e) {
+  const code = e.code;
+  if (!code || /^(Shift|Control|Alt|Meta|OS|Fn)(Left|Right)?$/.test(code)) return null;
+  const mods = [e.metaKey && "Cmd", e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift"].filter(Boolean);
+  if (!mods.length) return null;
+  const key = /^Key([A-Z])$/.exec(code)?.[1] ?? /^Digit(\d)$/.exec(code)?.[1] ?? code;
+  return [...mods, key].join("+");
+}
+
+/** A hotkey: click, then press the new keys (Esc stops). @param {{ value: string, label: string, onCommit: (v: string) => void }} p */
+function HotkeyField({ value, label, onCommit }) {
+  const [rec, setRec] = useState(false);
+  const [hint, setHint] = useState("");
+  return html`<button class=${`pill hk${rec ? " rec" : ""}`} aria-label=${label} title=${rec ? "Press the keys, with Ctrl, Alt, Shift or ⌘; Esc stops" : "Click, then press the new keys"}
+      onClick=${() => { setRec(!rec); setHint(""); }} onBlur=${() => setRec(false)}
+      onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+        if (!rec) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") return setRec(false);
+        const k = accel(e);
+        if (!k) return setHint("Add Ctrl, Alt, Shift or ⌘");
+        setRec(false);
+        if (k !== value) onCommit(k);
+      }}>${rec ? hint || "Press the keys…" : value}</button>`;
+}
+
+/** A whole number that commits on blur or Enter. @param {{ value: number, min: number, label: string, onCommit: (v: number) => void }} p */
+function NumberField({ value, min, label, onCommit }) {
+  const [v, setV] = useState(/** @type {string|null} */ (null));
+  const done = () => {
+    const n = Number(v);
+    if (v !== null && Number.isInteger(n) && n >= min && n !== value) onCommit(n);
+    setV(null);
+  };
+  return html`<input class="sinput num" type="number" min=${min} step="1" aria-label=${label} value=${v ?? String(value)}
+    onInput=${(/** @type {any} */ e) => setV(e.currentTarget.value)} onBlur=${done}
+    onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && /** @type {HTMLElement} */ (e.currentTarget).blur()} />`;
+}
+
+/** Whether Atrium may read other apps' text; asks again when the window comes back. @param {{ initial: boolean }} p */
+function Accessibility({ initial }) {
+  const [on, setOn] = useState(initial);
+  useEffect(() => {
+    const check = () => api.accessibility(false).then((v) => v !== null && setOn(v), () => {});
+    addEventListener("focus", check);
+    return () => removeEventListener("focus", check);
+  }, []);
+  return html`<${Row} label="Accessibility permission" desc="Lets the hotkey read the selection, the text around it, the window and the page's address in other apps. Without it, Atrium copies the selection with ⌘C and gets less context.">
+    <span class=${`access ${on ? "ok" : "no"}`}>${on ? html`${ICON.check}Allowed` : "Not allowed"}</span>
+    ${!on && html`<button class="btn" onClick=${() => api.accessibility(true).then((v) => v !== null && setOn(v))}>Allow in System Settings…</button>`}
+  <//>`;
+}
+
+/**
+ * Capture and Start chat: edge.yaml, edited here and applied at once.
+ * @param {{ ctx: Ctx, info: SettingsInfo|null, error: string|null, save: SaveSettings }} p
+ */
+function CapturePane({ ctx, info, error, save }) {
+  const [models, setModels] = useState(/** @type {ChatModel[]|null} */ (null));
+  if (!info) return html`<h2 class="sh">Capture</h2><p class=${error ? "err" : "none"}>${error ? `The settings could not be read: ${error}` : "Reading the settings…"}</p>`;
+  const s = info.settings;
+  const rows = models ?? s.chat.models;
+  /** @param {number} i @param {keyof ChatModel} k @param {string} v */
+  const setModel = (i, k, v) => setModels(rows.map((x, n) => (n === i ? { ...x, [k]: k === "lite_provider" ? v.trim() || null : v } : x)));
+  const saveModels = () => {
+    const next = rows.map((x) => ({ ...x, label: x.label.trim(), provider: x.provider.trim(), model: x.model.trim() }));
+    save((d) => {
+      d.chat.models = next;
+      if (!next.some((x) => x.label === d.chat.default_model)) d.chat.default_model = next[0]?.label ?? "";
+    }, "Chat models saved");
+    setModels(null);
+  };
+  return html`<h2 class="sh">Capture</h2>
+    <p class="sp">Select text in any app and press the hotkey: the task form opens with the hub's guesses. Changes here apply at once.</p>
+    <${Row} label="Capture the selection as a task" desc="A global hotkey, so it works in every app. Choose one no other app uses.">
+      <${HotkeyField} value=${s.hotkey} label="Capture hotkey" onCommit=${(/** @type {string} */ v) => save((d) => (d.hotkey = v), `Capture hotkey: ${v}`)} /><//>
+    <${Row} label="Text around the selection" desc="Characters read on each side, which help the hub guess the project and the date.">
+      <${NumberField} value=${s.context_chars} min=${0} label="Characters on each side" onCommit=${(/** @type {number} */ v) => save((d) => (d.context_chars = v), `Reads ${v} characters around a selection`)} /><//>
+    <${Row} label="Longest selection" desc="Longer selections are cut to this many characters.">
+      <${NumberField} value=${s.selection_chars} min=${1} label="Longest selection" onCommit=${(/** @type {number} */ v) => save((d) => (d.selection_chars = v), `Selections up to ${v} characters`)} /><//>
+    ${info.accessibility != null && html`<${Accessibility} initial=${info.accessibility} />`}
+    <h2 class="sh" style="margin-top:30px">Start chat</h2>
+    <p class="sp">A second hotkey starts a T3 chat about the selection, with one of these models.</p>
+    <${Row} label="Start a chat with the selection"><${HotkeyField} value=${s.chat.hotkey} label="Chat hotkey" onCommit=${(/** @type {string} */ v) => save((d) => (d.chat.hotkey = v), `Chat hotkey: ${v}`)} /><//>
+    <${Row} label="Model the popup starts with">
+      <${Choice} ctx=${ctx} value=${s.chat.default_model} opts=${s.chat.models.map((x) => /** @type {[string, string]} */ ([x.label, x.label]))} set=${(/** @type {string} */ v) => save((d) => (d.chat.default_model = v), `Chats start with ${v}`)} /><//>
+    <${Row} label="T3 command" desc="The t3 program; ~/ is your home folder.">
+      <${Commit} id="t3-command" value=${s.chat.t3.command} label="The t3 command" onCommit=${(/** @type {string} */ v) => v && save((d) => (d.chat.t3.command = v), "T3 command changed")} /><//>
+    <${Row} label="T3 project" desc="The folder of the T3 project new chats start in.">
+      <${Commit} id="t3-project" value=${s.chat.t3.project} label="The T3 project folder" onCommit=${(/** @type {string} */ v) => v && save((d) => (d.chat.t3.project = v), "T3 project changed")} /><//>
+    <div class="srow" style="display:block">
+      <b>Models</b><span class="faint small">Each is a T3 provider instance and a model slug. A lite provider runs the same model without T3's tools, and adds a switch to the popup.</span>
+      <div class="models">
+        <span class="caps mh">Name</span><span class="caps mh">Provider</span><span class="caps mh">Model</span><span class="caps mh">Lite provider</span><span class="mh"></span>
+        ${rows.map((x, i) => html`
+          <input key=${`l${i}`} class="sinput" value=${x.label} aria-label="Name" placeholder="Name" onInput=${(/** @type {any} */ e) => setModel(i, "label", e.currentTarget.value)} />
+          <input key=${`p${i}`} class="sinput" value=${x.provider} aria-label="Provider" placeholder="claudeAgent" onInput=${(/** @type {any} */ e) => setModel(i, "provider", e.currentTarget.value)} />
+          <input key=${`m${i}`} class="sinput" value=${x.model} aria-label="Model" placeholder="model slug" onInput=${(/** @type {any} */ e) => setModel(i, "model", e.currentTarget.value)} />
+          <input key=${`x${i}`} class="sinput" value=${x.lite_provider ?? ""} aria-label="Lite provider" placeholder="none" onInput=${(/** @type {any} */ e) => setModel(i, "lite_provider", e.currentTarget.value)} />
+          <button key=${`r${i}`} class="mini" disabled=${rows.length < 2} onClick=${() => setModels(rows.filter((_, n) => n !== i))} aria-label=${`Remove ${x.label}`}>Remove</button>`)}
+      </div>
+      <div class="actions" style="margin-top:8px">
+        <button class="btn quiet" onClick=${() => setModels([...rows, { label: "", provider: "claudeAgent", model: "" }])}>Add a model</button>
+        ${models && html`<button class="btn primary" onClick=${saveModels}>Save the models</button><button class="btn quiet" onClick=${() => setModels(null)}>Cancel</button>`}
+      </div>
+    </div>
+    <p class="sp sfile" style="margin-top:14px">Kept in <code>${info.file}</code>.</p>`;
 }

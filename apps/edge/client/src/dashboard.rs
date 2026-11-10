@@ -280,6 +280,17 @@ impl Dashboard {
         self.begin(Write::CreateTask { request })
     }
 
+    /// Deletes a task (to Notion's trash). It leaves every view at once;
+    /// hold it ([`Dashboard::hold`]) for an Undo, since the hub has no
+    /// inverse.
+    pub fn delete_task(&self, task_ref: String) -> Uuid {
+        let idempotency_key = self.key();
+        self.begin(Write::DeleteTask {
+            task_ref,
+            idempotency_key,
+        })
+    }
+
     /// Creates a calendar entry. Shows at once (as a placeholder).
     pub fn create_meeting(&self, mut request: CreateMeetingRequest) -> Uuid {
         request.idempotency_key = Some(self.key());
@@ -434,6 +445,9 @@ impl Dashboard {
                 }
                 if let Write::Accept { suggestion, .. } | Write::Dismiss { suggestion } = write {
                     self.store.forget_suggestion(*suggestion);
+                }
+                if let Write::DeleteTask { task_ref, .. } = write {
+                    self.store.remove_task(task_ref);
                 }
                 self.store.remove_pending(id);
                 let creates = matches!(

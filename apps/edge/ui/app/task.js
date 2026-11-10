@@ -79,8 +79,8 @@ export function TaskPane({ task: t, ctx, onClose }) {
         <dt class="caps">Status</dt>
         <dd>
           <button class="pill" id="task-status" disabled=${ro} onClick=${menu("t-status")}><${StatusBox} s=${t.status ?? "todo"} sm />${t.status_option ?? STATUS[t.status ?? "todo"]}${!ro && ICON.down}</button>
-          ${open && !ro && html`<button class="mini" onClick=${() => ctx.tick(t)}>Mark done</button>`}
-          ${!open && !ro && html`<button class="mini" onClick=${() => ctx.tick(t)}>Reopen</button>`}
+          ${open && !ro && html`<button class="mini" onClick=${() => ctx.finish(t)}>Mark done</button>`}
+          ${!open && !ro && html`<button class="mini" onClick=${() => ctx.finish(t)}>Reopen</button>`}
           ${statuses.length > 0 && !ro && html`<span class="faint small">${statuses.length} statuses in this database</span>`}
         </dd>
         <dt class="caps">Priority</dt>
@@ -96,12 +96,16 @@ export function TaskPane({ task: t, ctx, onClose }) {
             : !who.length && html`<span class="faint">${P.people.length || ro ? "Nobody" : "Yours: this database has no people field"}</span>`}
         </dd>
         <dt class="caps">Project</dt>
-        <dd><${PMark} m=${m} id=${t.project} /> ${P.name}${P.alias && html`<span class="faint">· ${P.full} in Notion</span>`}<span class="faint">· ${t.account}</span></dd>
+        <dd>${ro
+          ? html`<${PMark} m=${m} id=${t.project} /> ${P.name}`
+          : html`<button class="pill" id="task-project" onClick=${menu("t-move")} title="Move to another project (M)"><${PMark} m=${m} id=${t.project} />${P.name}${ICON.down}</button>`}
+          ${P.alias && html`<span class="faint">· ${P.full} in Notion</span>`}<span class="faint">· ${t.account}</span></dd>
         <${Properties} task=${t} details=${details} ro=${ro} ctx=${ctx} />
       </dl>
       <${Notes} key=${t.ref} task=${t} details=${details} ro=${ro} ctx=${ctx} />
     </div>
-    <div class="dfoot"><span>Edited ${ago(t.updated_at)}</span><span class="grow">Notion · ${t.account}</span></div>`;
+    <div class="dfoot"><span>Edited ${ago(t.updated_at)}</span><span class="grow">Notion · ${t.account}</span>
+      ${!ro && !t.ref.startsWith("new:") && html`<button class="mini danger" onClick=${() => ctx.remove(t)} title="Delete the task: it goes to Notion's trash (⌘⌫)">Delete</button>`}</div>`;
 }
 
 /** @param {unknown} v @param {string} type @param {Ctx} ctx @returns {string} */

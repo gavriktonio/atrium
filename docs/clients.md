@@ -189,9 +189,10 @@ REST reach all of them.
 | `get_task` | `tasks:read:<account>` | `ref`: the task's key (`VOP-42`), ref, Notion URL or page id | One task, with `status_option` and its database's other `properties` |
 | `get_task_body` | `tasks:read:<account>` | `ref` | The page body as Markdown, whether `update_task` can replace it (`editable`, else a `reason`) and its `version` |
 | `get_database` | `tasks:read:<account>` | `ref`: a database ref | Every property of a task database: `type`, the `field` it fills, `writable`, `options` |
-| `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref`, `writable` and `statuses`) and assignable people |
+| `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref`, `writable`, `project_field` and `statuses`) and assignable people |
 | `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status` or `status_option`, `priority`, `due`, `assignees`, `properties`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
-| `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status` or `status_option`, `priority`, `due`, `clear_due`, `assignees`, `properties`, `body` (with `body_version`) or `append_body`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text |
+| `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status` or `status_option`, `priority`, `due`, `clear_due`, `assignees`, `project`, `properties`, `body` (with `body_version`) or `append_body`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text. `project` moves it, only where its database has `project_field` |
+| `delete_task` | `tasks:write:<account>` | `ref`, `expect_title`, `idempotency_key` | Deletes a task (Notion: to the trash, where it can be restored) |
 | `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
 | `search_context` | `search` | `query`, `project`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
 | `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
@@ -208,7 +209,7 @@ REST reach all of them.
 - A task's `ref` is `<connector>:<account>:<database>:<id>`, e.g.
   `notion:personal:d5000000-…:c0000000-…`; a database's is
   `<connector>:<account>:<database>`. Pass them back unchanged.
-- `create_task` and `update_task` answer `sent` (with the task), `queued`
+- `create_task`, `update_task` and `delete_task` answer `sent` (with the task), `queued`
   (with the outbox id; the hub keeps retrying) or `failed` (with an error).
   They wait up to 20 s for Notion. Retrying with the same `idempotency_key`
   never writes twice; without one, every call is a new write.

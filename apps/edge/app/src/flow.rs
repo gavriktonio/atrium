@@ -6,7 +6,7 @@
 //! listens for the `form` event after that.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use atrium_capture::{Limits, Platform};
@@ -71,19 +71,18 @@ pub enum SubmitStatus {
 }
 
 pub struct Paths {
-    pub settings: PathBuf,
     pub queue: PathBuf,
     pub options: PathBuf,
 }
 
 pub struct Edge {
-    pub settings: Settings,
+    /// `edge.yaml` as read at start, or as last saved in Settings.
+    settings: RwLock<Settings>,
     pub paths: Paths,
     /// Shared with the dashboard; pairing replaces the client.
     pub hub: Arc<SharedClient>,
     pub queue: Queue,
     pub platform: Arc<dyn Platform>,
-    pub limits: Limits,
     form: Mutex<Option<Form>>,
 }
 
@@ -95,20 +94,33 @@ impl Edge {
         platform: Arc<dyn Platform>,
     ) -> std::io::Result<Self> {
         let queue = Queue::open(&paths.queue)?;
-        let limits = Limits {
-            selection: settings.selection_chars,
-            before: settings.context_chars,
-            after: settings.context_chars,
-        };
         Ok(Self {
-            settings,
+            settings: RwLock::new(settings),
             paths,
             hub,
             queue,
             platform,
-            limits,
             form: Mutex::new(None),
         })
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().expect("settings lock").clone()
+    }
+
+    /// Takes settings saved in Settings; the next capture uses them.
+    pub fn set_settings(&self, settings: Settings) {
+        *self.settings.write().expect("settings lock") = settings;
+    }
+
+    /// How much text a capture reads.
+    pub fn limits(&self) -> Limits {
+        let s = self.settings.read().expect("settings lock");
+        Limits {
+            selection: s.selection_chars,
+            before: s.context_chars,
+            after: s.context_chars,
+        }
     }
 
     pub fn client(&self) -> Option<HubClient> {
@@ -198,7 +210,7 @@ fn hide_form(app: &AppHandle) {
 /// Reads the selection from the frontmost app, off the main thread.
 pub async fn read_capture(edge: &Edge) -> Option<CapturePayload> {
     let platform = edge.platform.clone();
-    let limits = edge.limits;
+    let limits = edge.limits();
     tauri::async_runtime::spawn_blocking(move || {
         atrium_capture::capture(platform.as_ref(), &limits)
     })
@@ -230,8 +242,8 @@ pub async fn open_capture(app: AppHandle, edge: Arc<Edge>, capture: CapturePaylo
             } else {
                 Phase::Guessing
             },
-            note: offline.then(|| "No hub_url in edge.yaml, or no hub token".to_owned()),
-            hotkey: edge.settings.hotkey.clone(),
+            note: offline.then(|| "Not paired with a hub (Settings → Connection)".to_owned()),
+            hotkey: edge.settings().hotkey,
             review: false,
             refused: None,
         }),
@@ -313,7 +325,7 @@ pub async fn review_pending(app: AppHandle, edge: Arc<Edge>) {
             suggestion: Some(suggestion),
             phase: Phase::Ready,
             note: None,
-            hotkey: edge.settings.hotkey.clone(),
+            hotkey: edge.settings().hotkey,
             review: true,
             refused,
         }),

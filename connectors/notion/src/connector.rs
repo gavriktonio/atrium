@@ -1222,6 +1222,23 @@ impl TaskSink for NotionConnector {
         mapper.to_task(&page, &self.directory())
     }
 
+    /// Moves the task's page to the trash, like [`NotionConnector::delete_event`].
+    async fn delete_task(&self, task: &SourceRef) -> Result<Option<Task>> {
+        self.ensure_writable(&task.container.account)?;
+        let mapper = self.mapper(&task.container).await?;
+        let client = self.client(&task.container.account)?;
+        match client
+            .update_page(&task.external_id, &json!({ "in_trash": true }))
+            .await
+        {
+            // The page as Notion answered; its relations may be cut short,
+            // which does not matter for a deleted task.
+            Ok(page) => Ok(mapper.to_task(&page, &self.directory()).ok()),
+            Err(NotionError::Api { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     async fn task_body(&self, task: &SourceRef) -> Result<PageBody> {
         let client = self.client(&task.container.account)?;
         let loaded = crate::body::load(client, &task.external_id).await?;

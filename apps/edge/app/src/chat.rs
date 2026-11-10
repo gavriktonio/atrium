@@ -106,7 +106,7 @@ pub async fn capture_selection(app: AppHandle, edge: Arc<Edge>) {
 
 /// Opens the popup for a capture.
 pub fn open(app: &AppHandle, edge: &Edge, capture: CapturePayload) {
-    let settings = &edge.settings.chat;
+    let settings = edge.settings().chat;
     let form = ChatForm {
         id: Uuid::new_v4(),
         capture,
@@ -179,7 +179,7 @@ pub async fn start_chat(app: AppHandle, request: ChatRequest) -> Result<(), Stri
         .get()
         .ok_or("there is no capture to chat about")?;
     let edge = edge(&app);
-    let settings = &edge.settings.chat;
+    let settings = edge.settings().chat;
     let model = settings
         .model(&request.model)
         .ok_or_else(|| format!("unknown model {:?}", request.model))?
@@ -196,7 +196,7 @@ pub async fn start_chat(app: AppHandle, request: ChatRequest) -> Result<(), Stri
     if !std::path::Path::new(&project).is_dir() {
         return Err(format!(
             "{project} does not exist: create it and add it to T3 (t3 project add {project}), \
-             or set chat.t3.project in Settings"
+             or choose another T3 project in Settings → Capture"
         ));
     }
     let title = chat::title(&form.capture, &request.instructions);

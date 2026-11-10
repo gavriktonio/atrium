@@ -7,7 +7,7 @@
 import { html } from "../vendor/preact-htm.js";
 import { isOpen } from "./format.js";
 import { focusLabel, idsOf } from "./model.js";
-import { ICON, PMark } from "./parts.js";
+import { dropOn, ICON, PMark } from "./parts.js";
 import { statusLine } from "./settings.js";
 
 /**
@@ -15,6 +15,9 @@ import { statusLine } from "./settings.js";
  * @typedef {import("./parts.js").Screen} Screen
  * @typedef {import("../types/views").Connection} Connection
  */
+
+/** The app's logo (app/icons/icon.svg), drawn inline so it needs no file. */
+export const LOGO = html`<svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="228" fill="#124f4e"/><polygon points="272,182 752,182 636.8,354.4 387.2,354.4" fill="#053a3c"/><polygon points="272,182 387.2,354.4 335.2,697.6 172,842" fill="#1d6865"/><polygon points="752,182 852,842 688.8,697.6 636.8,354.4" fill="#1d6865"/><polygon points="172,842 335.2,697.6 688.8,697.6 852,842" fill="#08413f"/><polygon points="387.2,354.4 636.8,354.4 688.8,697.6 335.2,697.6" fill="#f4e8d6"/></svg>`;
 
 /** @param {{ ctx: Ctx, project: string|null, inbox: number, conn: Connection }} p */
 export function Sidebar({ ctx, project, inbox, conn }) {
@@ -25,19 +28,31 @@ export function Sidebar({ ctx, project, inbox, conn }) {
   /** @param {Screen} v @param {string} label @param {number} [n] @param {boolean} [hot] */
   const nav = (v, label, n, hot) => html`<button class=${`nav${ctx.screen === v ? " on" : ""}`} aria-current=${ctx.screen === v ? "page" : undefined}
       onClick=${() => ctx.go(v)} title=${label}>${ICON[/** @type {keyof typeof ICON} */ (v)]}<span class="lbl">${label}</span>${n ? html`<span class=${`n${hot ? " hot" : ""}`}>${n}</span>` : null}</button>`;
-  /** The funnel that shows on hover: show only this, on every screen. @param {"account"|"group"|"project"} kind @param {string} id @param {string} name */
-  const only = (kind, id, name) => html`<button class="fonly" onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.setFocus(kind, id, true); }}
-      title=${`Show only ${name}, on every screen`} aria-label=${`Show only ${name}`}>${ICON.filter}</button>`;
   /** @param {string[]} ids */
   const inAll = (ids) => m.focus.size > 0 && ids.length > 0 && ids.every((i) => m.focus.has(i));
-  /** @param {import("./model.js").Project} P @param {boolean} ind */
-  const p = (P, ind) => html`<div key=${P.id} class=${`nav${ctx.screen === "project" && project === P.id ? " on" : ""}${m.inFocus(P.id) ? "" : " dim"}`}
-      style=${ind ? "padding-left:24px" : undefined} role="link" tabindex="0" title=${P.name}
-      onClick=${() => ctx.openProject(P.id)} onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && ctx.openProject(P.id)}>
+  /** The filter is exactly these. @param {string[]} ids */
+  const isOnly = (ids) => inAll(ids) && ids.length === m.focus.size;
+  /**
+   * The funnel that shows on hover: show only this, on every screen. It
+   * stays lit while it is the filter, and a second click shows all again.
+   * @param {"account"|"group"|"project"} kind @param {string} id @param {string} name
+   */
+  const only = (kind, id, name) => {
+    const on = isOnly(idsOf(m.tree, kind, id));
+    return html`<button class=${`fonly${on ? " on" : ""}`} aria-pressed=${on} onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.setFocus(kind, id, true); }}
+      title=${on ? "Show all projects again" : `Show only ${name}, on every screen`} aria-label=${on ? "Show all projects again" : `Show only ${name}`}>${ICON.filter}</button>`;
+  };
+  /** A project: opens its page, and takes a task dragged onto it. @param {import("./model.js").Project} P @param {boolean} ind */
+  const p = (P, ind) => {
+    const d = dropOn(ctx, P.id);
+    return html`<div key=${P.id} class=${`nav${ctx.screen === "project" && project === P.id ? " on" : ""}${m.inFocus(P.id) ? "" : " dim"}${d.cls}`}
+      style=${ind ? "padding-left:24px" : undefined} role="link" tabindex="0" title=${d.why ?? (ctx.drag ? `Move to ${P.name}` : P.name)}
+      onClick=${() => ctx.openProject(P.id)} onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && ctx.openProject(P.id)} ...${d.on}>
     <${PMark} m=${m} id=${P.id} /><span class="lbl">${P.name}</span><span class="n">${m.openIn([P.id]) || ""}</span>${only("project", P.id, P.name)}
   </div>`;
-  return html`<aside class="side">
-    <div class="brand"><i class="mark"></i><span>Atrium</span></div>
+  };
+  return html`<aside class=${`side${ctx.drag ? " dragging" : ""}`}>
+    <div class="brand">${LOGO}<span>Atrium</span></div>
     ${nav("today", "Today", nToday)}${nav("inbox", "Inbox", inbox, true)}${nav("tasks", "Tasks")}${nav("calendar", "Calendar")}${nav("review", "Review")}
     <div class="plist">
       ${m.tree.map((a) => {

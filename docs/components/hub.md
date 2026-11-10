@@ -141,8 +141,15 @@ operation that takes a ref also accepts ([ADR 0015](../adr/0015-task-keys.md)).
   the task's source. Keys, URLs and page ids only find tasks in accounts
   the caller may read or write. The outbox, audit log and events keep
   full refs.
-- `tasks.update` refuses with 409, before queueing anything, when
-  `expect_title` is set and the task's title does not contain it.
+- `tasks.update` and `tasks.delete` refuse with 409, before queueing
+  anything, when `expect_title` is set and the task's title does not
+  contain it.
+- `tasks.update` with `project` moves a task to another project in its
+  database. The database must map a project property Atrium can write
+  (`project_field` in `projects.list`), and the project must be in the
+  same workspace. Otherwise it is refused with 409 ([ADR 0019](../adr/0019-delete-move-and-app-settings.md)).
+- `tasks.delete` queues `task.delete`: the page goes to Notion's trash,
+  the cached task is dropped and `task.changed` is announced.
 
 ## Write path
 
@@ -156,7 +163,7 @@ sequenceDiagram
   participant O as Outbox
   participant N as Notion
   participant A as Audit log
-  C->>S: create_task / update_task / accept suggestion
+  C->>S: create_task / update_task / delete_task / accept suggestion
   S->>S: check scope and writable account
   S->>O: enqueue(idempotency key)
   O->>N: send (worker holds a lease)

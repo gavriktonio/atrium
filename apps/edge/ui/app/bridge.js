@@ -16,6 +16,8 @@
  * @typedef {import("../types/views").TaskDetails} TaskDetails
  * @typedef {import("../types/views").CreateTaskRequest} CreateTaskRequest
  * @typedef {import("../types/views").Prefs} Prefs
+ * @typedef {import("../types/views").SettingsInfo} SettingsInfo
+ * @typedef {import("../types/views").EdgeSettings} EdgeSettings
  */
 
 // @ts-ignore: injected by Tauri (app.withGlobalTauri).
@@ -40,6 +42,8 @@ export const api = {
   updateTask: (task_ref, change) => call("dash_update_task", { task_ref, change }),
   /** @param {CreateTaskRequest} request @returns {Promise<string>} */
   createTask: (request) => call("dash_create_task", { request }),
+  /** Deletes a task (to Notion's trash), sent after `hold_ms` (its Undo) unless cancelled. @param {string} task_ref @param {number} [hold_ms] @returns {Promise<string>} */
+  deleteTask: (task_ref, hold_ms) => call("dash_delete_task", { task_ref, hold_ms }),
   /** Takes back a held write before it is sent; false when it went already. @param {string} id @returns {Promise<boolean>} */
   cancel: (id) => call("dash_cancel", { id }),
   /** @param {CreateMeetingRequest} request @returns {Promise<string>} */
@@ -68,6 +72,12 @@ export const api = {
   prefs: () => call("dash_prefs"),
   /** @param {Prefs} prefs @returns {Promise<Prefs>} */
   savePrefs: (prefs) => call("dash_save_prefs", { prefs }),
+  /** The app's own settings (edge.yaml): hotkeys, capture, chat, the hub address. @returns {Promise<SettingsInfo>} */
+  settings: () => call("dash_settings"),
+  /** Saves and applies them at once. @param {EdgeSettings} settings @returns {Promise<SettingsInfo>} */
+  saveSettings: (settings) => call("dash_save_settings", { settings }),
+  /** The Accessibility permission; `ask` shows macOS's prompt and System Settings. @param {boolean} ask @returns {Promise<boolean|null>} */
+  accessibility: (ask) => call("dash_accessibility", { ask }),
 };
 
 export const events = {
@@ -81,6 +91,8 @@ export const events = {
   pairFailed: (fn) => on("pair:failed", fn),
   /** @param {(p: Prefs) => void} fn */
   prefsChanged: (fn) => on("prefs:changed", fn),
+  /** The menu bar asks for a screen (`settings/capture`). @param {(route: string) => void} fn */
+  route: (fn) => on("route", fn),
 };
 
 /** Tauri rejects a command with the error's message. @param {unknown} e */

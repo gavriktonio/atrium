@@ -32,12 +32,14 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
   if (st && st.writable) {
     /** @type {[string, () => void][]} */
     const acts = [
-      [isOpen(st.status) ? "Mark done" : "Reopen", () => ctx.tick(st)],
+      [isOpen(st.status) ? "Mark done" : "Reopen", () => ctx.finish(st)],
       ["Set a date…", () => rowFor("t-due")],
       ["Set the priority…", () => rowFor("t-pri")],
       ["Change the status…", () => rowFor("t-status")],
+      ["Move to project…", () => rowFor("t-move")],
     ];
     if (m.project(st.project).people.length) acts.push(["Assign…", () => rowFor("t-who")]);
+    acts.push(["Delete the task", () => ctx.remove(st)]);
     for (const [l, run] of acts) if (hit(l)) out.push({ ic: html`<${StatusBox} s=${st.status ?? "todo"} sm />`, l, hint: out.length ? "the same task" : short(st.title, 30), run });
   }
   for (const [v, l] of /** @type {[import("./parts.js").Screen, string][]} */ ([["today", "Today"], ["inbox", "Inbox"], ["tasks", "Tasks"], ["calendar", "Calendar"], ["review", "Review"], ["settings", "Settings"]])) {

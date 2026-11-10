@@ -17,11 +17,11 @@
 use std::fmt;
 
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, HubEvent, PersonLoad, PersonOption,
-    ProjectInfo, ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskBody,
-    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse,
-    UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
-    task_ref,
+    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HubEvent,
+    PersonLoad, PersonOption, ProjectInfo, ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit,
+    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
+    TaskWarning, TodayResponse, UpdateTaskRequest, WriteResult, WriteStatus, database_ref,
+    parse_database_ref, parse_task_ref, task_ref,
 };
 use atrium_core::connector::{BodyEdit, TaskSink};
 use atrium_core::model::{
@@ -764,6 +764,7 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
         account: t.container.account.clone(),
         project: t.project_id.clone(),
         writable,
+        project_field: writable && t.project_field,
         people: if writable {
             t.people.clone()
         } else {
@@ -1025,6 +1026,8 @@ async fn written(api: &Api, outbox_id: i64, w: &Write) -> Result<Option<TaskItem
     let container = match w {
         Write::Create { draft } => draft.target.clone(),
         Write::Update { task, .. } => Some(task.container.clone()),
+        // Gone: nothing to read back.
+        Write::Delete { .. } => None,
     };
     let Some(container) = container else {
         return Ok(None);
@@ -1126,6 +1129,13 @@ pub async fn update_task(
             return bad(format!("unknown person {p:?}"));
         }
     }
+    let project = req
+        .project
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty());
+    if let Some(id) = &project {
+        check_move(&api.registry(), &source.container, id)?;
+    }
     let status_option = req
         .status_option
         .map(|o| o.trim().to_owned())
@@ -1157,11 +1167,12 @@ pub async fn update_task(
         && req.due.is_none()
         && !req.clear_due
         && req.assignees.is_none()
+        && project.is_none()
         && req.properties.is_empty()
         && body.is_none()
     {
         return bad(
-            "nothing to change: give title, status, status_option, priority, due, clear_due, assignees, properties, body or append_body",
+            "nothing to change: give title, status, status_option, priority, due, clear_due, assignees, project, properties, body or append_body",
         );
     }
     let (tasks, c) = (api.tasks.clone(), source.container.clone());
@@ -1196,8 +1207,86 @@ pub async fn update_task(
         status_option,
         properties: req.properties,
         body,
+        project,
     };
     write(api, p, &account, "task.update", &w, &key).await
+}
+
+/// Whether a task in `container` can move to project `id`: the database
+/// writes a project property, and the project could be named there (its
+/// page is in the same account, or it lists the database).
+fn check_move(reg: &Registry, container: &ContainerRef, id: &str) -> Result<()> {
+    let Some(project) = reg.project(id) else {
+        return bad(format!("unknown project {id:?}"));
+    };
+    let Some(target) = reg.target(container) else {
+        return bad("the task's database is not a writable, mapped task database");
+    };
+    if !target.project_field {
+        return Err(Error::Conflict(format!(
+            "tasks in {} cannot change project: the database has no project property, so its tasks belong to its project",
+            target.name
+        )));
+    }
+    let here = project
+        .page
+        .as_ref()
+        .is_some_and(|p| p.container.account == container.account)
+        || project.task_containers.contains(container);
+    if !here {
+        return Err(Error::Conflict(format!(
+            "{} is not in the same workspace as {}: a task cannot move between Notion workspaces",
+            project.name, target.name
+        )));
+    }
+    Ok(())
+}
+
+/// Moves a task to the trash of its source (Notion keeps it there, to
+/// restore), through the outbox.
+pub async fn delete_task(
+    api: &Api,
+    p: &Principal,
+    r: &str,
+    q: DeleteTaskQuery,
+) -> Result<WriteResult> {
+    may_write_somewhere(p)?;
+    let expect = match q.expect_title.as_deref().map(collapse) {
+        Some(e) if e.is_empty() => return bad("expect_title is empty"),
+        other => other,
+    };
+    let (tasks, accounts, r_) = (api.tasks.clone(), reachable(api, p), r.to_owned());
+    let source = db::blocking(move || resolve(&tasks, &accounts, &r_)).await?;
+    let account = source.container.account.clone();
+    p.require(&Scope::TasksWrite(Some(account.clone())))?;
+    if !api.hub.is_writable(&account) {
+        return Err(Error::Conflict(format!(
+            "account {account:?} is read-only: the hub never writes to it"
+        )));
+    }
+    let (tasks, cached) = (api.tasks.clone(), source.clone());
+    let Some(current) = db::blocking(move || tasks.get(&cached)).await? else {
+        return Err(Error::NotFound(format!("no task {r}")));
+    };
+    if let Some(e) = expect
+        && !collapse(&current.title).contains(&e)
+    {
+        return Err(Error::Conflict(format!(
+            "{} is {:?}, which does not contain {e:?}: nothing was deleted",
+            r.trim(),
+            current.title
+        )));
+    }
+    let key = write_key(p, q.idempotency_key.as_deref())?;
+    write(
+        api,
+        p,
+        &account,
+        "task.delete",
+        &Write::Delete { task: source },
+        &key,
+    )
+    .await
 }
 
 /// `s` in lowercase with runs of whitespace collapsed to one space, for

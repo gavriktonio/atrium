@@ -515,6 +515,11 @@ pub struct DatabaseInfo {
     pub project: Option<ProjectId>,
     /// Whether tasks can be created here (mapped, in a writable account).
     pub writable: bool,
+    /// Whether a task here can move to another project (`tasks.update`
+    /// with `project`): the database is writable and has a project
+    /// property. Without one, its tasks belong to the database's project.
+    #[serde(default)]
+    pub project_field: bool,
     /// Who can be assigned a task here (writable databases only).
     #[serde(default)]
     pub people: Vec<PersonId>,
@@ -599,6 +604,11 @@ pub struct UpdateTaskRequest {
     pub clear_due: bool,
     /// Replaces the assignees (person ids); an empty list removes them all.
     pub assignees: Option<Vec<PersonId>>,
+    /// Moves the task to another project (a project id from
+    /// `projects.list`). Only in a database whose `project_field` is true:
+    /// the task stays in its database, which has to be able to name that
+    /// project.
+    pub project: Option<ProjectId>,
     /// Other properties by name, as `tasks.get` shows them; `null` clears
     /// one. See `databases.get` for which are writable.
     pub properties: Map<String, Value>,
@@ -842,6 +852,17 @@ pub struct UpdateMeetingRequest {
     /// Removes the location (`location` must then be absent).
     pub clear_location: bool,
     pub idempotency_key: Option<String>,
+}
+
+/// Query of `DELETE /v1/tasks/{ref}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct DeleteTaskQuery {
+    pub idempotency_key: Option<String>,
+    /// Refuse unless the task's current title contains this
+    /// (case-insensitive, spaces collapsed), as in `tasks.update`.
+    pub expect_title: Option<String>,
 }
 
 /// Query of `DELETE /v1/meetings/{ref}`.

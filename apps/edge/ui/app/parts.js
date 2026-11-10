@@ -32,8 +32,13 @@ import { dueCls } from "./model.js";
  *   mark: (target: string) => Mark|undefined,
  *   menu: (req: MenuReq) => void,
  *   change: (t: TaskItem, change: UpdateTaskRequest, msg: string, inverse?: UpdateTaskRequest|null) => void,
- *   tick: (t: TaskItem) => void,
+ *   tick: (t: TaskItem, back?: boolean) => void,
+ *   finish: (t: TaskItem) => void,
  *   start: (t: TaskItem) => void,
+ *   remove: (t: TaskItem) => void,
+ *   move: (t: TaskItem, project: string) => void,
+ *   drag: string|null,
+ *   setDrag: (ref: string|null) => void,
  *   updateMeeting: (m: MeetingItem, change: UpdateMeetingRequest, msg: string) => void,
  *   deleteMeeting: (m: MeetingItem) => void,
  *   newTask: (preset?: import("./newtask.js").Preset) => void,
@@ -162,6 +167,82 @@ export function PendingTag({ mark }) {
   return html`<span class="saving" title=${mark.state === "saving" ? "The hub is writing it to Notion" : "Sending"}><i></i>Saving</span>`;
 }
 
+/**
+ * The status one click on the box moves a task to: To do → In progress →
+ * Done, and Shift steps back. Done reopens as In progress; null: no step.
+ * @param {string|null|undefined} s @param {boolean} [back]
+ * @returns {import("../types/views").TaskStatus|null}
+ */
+export function stepOf(s, back = false) {
+  const st = s ?? "todo";
+  if (back) return st === "done" ? "in_progress" : st === "todo" ? null : "todo";
+  return st === "todo" || st === "blocked" || st === "done" ? "in_progress" : st === "in_progress" ? "done" : "todo";
+}
+
+/** What that step says, for the box's title. @param {string|null|undefined} s @param {boolean} [back] */
+export function stepLabel(s, back = false) {
+  const to = stepOf(s, back);
+  if (!to) return "Already to do";
+  if (to === "done") return "Mark done";
+  if (to === "in_progress") return isOpen(/** @type {any} */ (s ?? "todo")) ? "Start" : "Reopen, in progress";
+  return isOpen(/** @type {any} */ (s ?? "todo")) ? "Back to to do" : "Reopen";
+}
+
+/** The drag type of a task, for the sidebar's projects and the board. */
+export const DRAG = "text/x-atrium-task";
+
+/** A task row or card that drags (onto a project, or a board column). @param {Ctx} ctx @param {TaskItem} t */
+export function dragTask(ctx, t) {
+  if (ctx.tier === "narrow" || !t.writable || t.ref.startsWith("new:")) return {};
+  return {
+    draggable: true,
+    onDragStart: (/** @type {DragEvent} */ e) => {
+      e.dataTransfer?.setData(DRAG, t.ref);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      // After the drag image is taken: the sidebar greys what cannot take it.
+      setTimeout(() => ctx.setDrag(t.ref));
+    },
+    onDragEnd: () => ctx.setDrag(null),
+  };
+}
+
+/**
+ * A project that takes a dragged task: the class says whether it can
+ * (`drop-no` greys it, with the reason as its title).
+ * @param {Ctx} ctx @param {string} pid
+ * @returns {{ cls: string, why: string|null, on: Record<string, (e: DragEvent) => void> }}
+ */
+export function dropOn(ctx, pid) {
+  const t = ctx.drag ? ctx.m.task(ctx.drag) : undefined;
+  if (!t) return { cls: "", why: null, on: {} };
+  const why = ctx.m.whyNotMove(t, pid);
+  const here = t.project === pid;
+  const el = (/** @type {DragEvent} */ e) => /** @type {HTMLElement} */ (e.currentTarget);
+  return {
+    cls: here ? " drop-here" : why ? " drop-no" : " drop-ok",
+    why,
+    on: why
+      ? {}
+      : {
+          onDragOver: (e) => {
+            if (!e.dataTransfer?.types.includes(DRAG)) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            el(e).classList.add("over");
+          },
+          onDragLeave: (e) => {
+            if (!el(e).contains(/** @type {Node} */ (e.relatedTarget))) el(e).classList.remove("over");
+          },
+          onDrop: (e) => {
+            e.preventDefault();
+            el(e).classList.remove("over");
+            ctx.setDrag(null);
+            ctx.move(t, pid);
+          },
+        },
+  };
+}
+
 /** Stops a click from reaching the row. @param {(e: Event) => void} fn */
 export const own = (fn) => (/** @type {Event} */ e) => {
   e.stopPropagation();
@@ -201,8 +282,8 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe }) {
         </span>`
       : null;
   return html`
-    <div class=${`row${sel ? " sel" : ""}${open ? "" : " done"}`} style=${`--c:${pcolor(m, t.project)}`} tabindex="0"
-      data-row=${`task:${t.ref}`} role="button"
+    <div class=${`row${sel ? " sel" : ""}${open ? "" : " done"}${ctx.drag === t.ref ? " dragging" : ""}`} style=${`--c:${pcolor(m, t.project)}`} tabindex="0"
+      data-row=${`task:${t.ref}`} role="button" ...${dragTask(ctx, t)}
       onClick=${() => !placeholder && ctx.select({ kind: "task", ref: t.ref })}
       onContextMenu=${(/** @type {MouseEvent} */ e) => {
         if (placeholder) return;
@@ -210,8 +291,8 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe }) {
         ctx.menu({ kind: "ctx", at: { x: e.clientX, y: e.clientY }, ref: t.ref });
       }}
       ...${longPress(() => !placeholder && ctx.menu({ kind: "ctx", at: { x: innerWidth / 2, y: innerHeight - 40 }, ref: t.ref }))}>
-      <${StatusBox} s=${t.status ?? "todo"} onClick=${own(() => ctx.tick(t))} disabled=${ro || placeholder}
-        label=${ro ? "Read-only" : open ? "Mark done (X)" : "Reopen"} />
+      <${StatusBox} s=${t.status ?? "todo"} onClick=${own((e) => ctx.tick(t, /** @type {MouseEvent} */ (e).shiftKey))} disabled=${ro || placeholder}
+        label=${ro ? "Read-only" : `${stepLabel(t.status)} (click) · ${stepLabel(t.status, true)} (Shift-click)`} />
       <div class="rmain">
         <div class="rtitle">${t.title || "Untitled"}</div>
         <div class="rmeta">

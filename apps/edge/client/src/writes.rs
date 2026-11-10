@@ -12,8 +12,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use atrium_core::api::{
-    CreateMeetingRequest, CreateTaskRequest, MeetingWriteResult, UpdateMeetingRequest,
-    UpdateTaskRequest, WriteStatus,
+    CreateMeetingRequest, CreateTaskRequest, DeleteTaskQuery, MeetingWriteResult,
+    UpdateMeetingRequest, UpdateTaskRequest, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -33,6 +33,11 @@ pub enum Write {
     },
     /// `tasks.create`; `request.idempotency_key` is always set.
     CreateTask { request: CreateTaskRequest },
+    /// `tasks.delete`: the task goes to Notion's trash.
+    DeleteTask {
+        task_ref: String,
+        idempotency_key: String,
+    },
     /// `suggestions.accept`
     Accept { suggestion: Uuid, draft: TaskDraft },
     /// `suggestions.dismiss`
@@ -79,7 +84,9 @@ impl Write {
     /// What the write is about: a task ref or a suggestion id.
     pub fn target(&self) -> String {
         match self {
-            Self::UpdateTask { task_ref, .. } => task_ref.clone(),
+            Self::UpdateTask { task_ref, .. } | Self::DeleteTask { task_ref, .. } => {
+                task_ref.clone()
+            }
             Self::CreateTask { request } => {
                 new_task_ref(request.idempotency_key.as_deref().unwrap_or_default())
             }
@@ -184,6 +191,19 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
             },
             Err(e) => Outcome::from_error(e),
         },
+        Write::DeleteTask {
+            task_ref,
+            idempotency_key,
+        } => {
+            let q = DeleteTaskQuery {
+                idempotency_key: Some(idempotency_key.clone()),
+                expect_title: None,
+            };
+            match client.delete_task(task_ref, &q).await {
+                Ok(res) => Outcome::from_status(res.status, res.error, Some(res.outbox_id)),
+                Err(e) => Outcome::from_error(e),
+            }
+        }
         Write::Accept { suggestion, draft } => match client.accept(*suggestion, draft).await {
             Ok(res) => Outcome::from_status(res.status, res.error, None),
             Err(e) => Outcome::from_error(e),

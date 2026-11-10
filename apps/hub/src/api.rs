@@ -28,10 +28,10 @@ use atrium_ai::jobs::{GuessInput, guess_task_properties};
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList,
-    MeetingListQuery, MeetingWriteResult, ProjectsResponse, SearchResponse, TaskBody, TaskItem,
-    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
-    UpdateTaskRequest, WriteResult, WriteStatus,
+    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectsResponse,
+    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
+    TodayResponse, UpdateMeetingRequest, UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::{Task, TaskDraft};
@@ -146,6 +146,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "meetings.create" => on(m, create_meeting),
         "meetings.update" => on(m, update_meeting),
         "meetings.delete" => on(m, delete_meeting),
+        "tasks.delete" => on(m, delete_task),
         "calendar.status" => on(m, calendar_status),
         "events.stream" => on(m, events),
         "openapi.get" => on(m, openapi),
@@ -938,6 +939,16 @@ async fn update_meeting(
     ))
 }
 
+async fn delete_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(r): Path<String>,
+    q: Result<Query<DeleteTaskQuery>, QueryRejection>,
+) -> ApiResult<WriteResult> {
+    let Query(q) = q?;
+    Ok(Json(service::delete_task(&api, &caller, &r, q).await?))
+}
+
 async fn delete_meeting(
     State(api): State<Arc<Api>>,
     caller: Principal,
@@ -1212,6 +1223,7 @@ mod tests {
                 people: vec!["anton".into()],
                 project_id: Some("pixengine".into()),
                 key_prefix: None,
+                project_field: false,
             }],
             read_only: vec![],
             discovered: vec![],

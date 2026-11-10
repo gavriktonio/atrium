@@ -171,3 +171,30 @@ export type Prefs = {
 };
 
 export type AppInfo = { os: string; version: string; hotkey?: string | null };
+
+/** One model of the Start chat popup (`chat.models` in edge.yaml). */
+export type ChatModel = { label: string; provider: string; model: string; lite_provider?: string | null };
+
+/** edge.yaml (apps/edge/client/src/settings.rs), as dash_settings sends it. */
+export type EdgeSettings = {
+  hub_url?: string | null;
+  hotkey: string;
+  context_chars: number;
+  selection_chars: number;
+  chat: {
+    hotkey: string;
+    default_model: string;
+    models: ChatModel[];
+    t3: { command: string; project: string };
+  };
+};
+
+/** dash_settings: the settings, where they are kept, and the permissions. */
+export type SettingsInfo = {
+  settings: EdgeSettings;
+  file: string;
+  /** macOS Accessibility; null where the OS has no such permission. */
+  accessibility?: boolean | null;
+  /** The desktop: the hotkeys and Start chat apply. */
+  capture: boolean;
+};

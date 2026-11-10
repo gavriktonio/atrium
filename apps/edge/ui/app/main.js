@@ -19,7 +19,7 @@ import { Menu } from "./menu.js";
 import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js";
 import { NewTask } from "./newtask.js";
 import { Palette } from "./palette.js";
-import { Empty, HELD } from "./parts.js";
+import { Empty, HELD, stepOf } from "./parts.js";
 import { Project, Projects } from "./project.js";
 import { Review } from "./review.js";
 import { Settings, statusLine } from "./settings.js";
@@ -101,6 +101,11 @@ function inverseOf(t, c) {
     else inv.clear_due = true;
   }
   if (c.assignees !== undefined) inv.assignees = t.assignees ?? [];
+  if (c.project !== undefined) {
+    // A project cannot be cleared, so a task without one has no way back.
+    if (!t.project) return null;
+    inv.project = t.project;
+  }
   if (c.properties) {
     inv.properties = {};
     for (const k of Object.keys(c.properties)) inv.properties[k] = t.properties?.[k] ?? null;
@@ -137,6 +142,8 @@ function App() {
   const [drafts, setDrafts] = useState(/** @type {Map<string, TaskDraft>} */ (new Map()));
   const [edited, setEdited] = useState(/** @type {Map<string, Set<string>>} */ (new Map()));
   const [fresh, setFresh] = useState(/** @type {{ id: string, ref?: string }[]} */ ([]));
+  // The task being dragged, so the sidebar greys the projects it cannot go to.
+  const [drag, setDrag] = useState(/** @type {string|null} */ (null));
   const [, bump] = useState(0);
 
   // What the event listeners need to see without re-subscribing.
@@ -144,10 +151,12 @@ function App() {
   const history = useRef(/** @type {UndoEntry[]} */ ([]));
   const byWrite = useRef(/** @type {Map<string, UndoEntry>} */ (new Map()));
   const kept = useRef(/** @type {Map<string, Kept>} */ (new Map()));
+  // When something was last selected or a menu closed: the click that did it does not close the pane.
+  const quiet = useRef(0);
   // Review flags cleared with "Still relevant", for this session.
   const relevant = useRef(/** @type {Set<string>} */ (new Set())).current;
-  const live = useRef({ toast, prefs, sel, route });
-  live.current = { toast, prefs, sel, route };
+  const live = useRef({ toast, prefs, sel, route, menu });
+  live.current = { toast, prefs, sel, route, menu };
 
   const put = (/** @type {View} */ v) => setViews((prev) => ({ ...prev, [v.key]: v }));
   /** @param {string} name */
@@ -206,7 +215,20 @@ function App() {
   }, [note]);
 
   // ---- Start: app info, connection, preferences, the main views, live events ----
+  /** A screen the menu bar asks for, as `screen/tab` (Settings… opens `settings/capture`). @param {string} r */
+  const routeTo = (r) => {
+    const [screen, tab] = r.split("/");
+    if (!SCREENS.includes(/** @type {Screen} */ (screen))) return;
+    setRoute({ screen: /** @type {Screen} */ (screen), project: null });
+    setSel(null);
+    if (screen === "settings" && tab) setSettingsTab(tab);
+  };
   useEffect(() => {
+    const asked = location.hash.slice(1);
+    if (asked) {
+      routeTo(asked);
+      window.history.replaceState(window.history.state, "", location.pathname);
+    }
     api.info().then(setInfo);
     api.connection().then((c) => {
       setConn(c);
@@ -218,7 +240,7 @@ function App() {
     api.prefs().then((p) => {
       setPrefs(p);
       const opens = /** @type {Screen|undefined} */ (p.ui.opens);
-      if (opens && SCREENS.includes(opens)) setRoute((r) => (r.screen === "today" ? { ...r, screen: opens } : r));
+      if (opens && SCREENS.includes(opens) && !asked) setRoute((r) => (r.screen === "today" ? { ...r, screen: opens } : r));
     }, () => {});
     api.formOptions().then(setOptions);
     for (const v of ["today", "tasks", "inbox", "projects", "calendar", "review"]) load(v);
@@ -250,6 +272,7 @@ function App() {
       }),
       events.pairFailed((e) => say(`Pairing failed: ${e}`, true)),
       events.prefsChanged((p) => setPrefs(p)),
+      events.route(routeTo),
     ];
     return () => subs.forEach((p) => p.then((off) => off()));
   }, []);
@@ -272,7 +295,6 @@ function App() {
   const today = todayData?.date ?? localToday();
   const marks = Object.values(views)[0]?.pending ?? [];
   const ui = prefs.ui;
-  const keepDone = ui.keepDone !== false;
   for (const [ref, k] of kept.current) if (k.day !== today) kept.current.delete(ref);
 
   const people = useMemo(() => {
@@ -285,7 +307,7 @@ function App() {
   const focus = useMemo(() => new Set(/** @type {string[]} */ (ui.focus ?? [])), [ui.focus]);
   const projectViews = Object.entries(views).filter(([k]) => k.startsWith("project:")).map(([, v]) => /** @type {ProjectView|null} */ (dataOf(v))?.tasks);
   const allTasks = mergeTasks([
-    keepDone ? [...kept.current.values()].map((k) => k.task) : [],
+    [...kept.current.values()].map((k) => k.task),
     reviewData?.done,
     reviewData?.flagged,
     ...projectViews,
@@ -303,7 +325,7 @@ function App() {
     return out;
   }, [reviewData]);
   const projects = useMemo(() => projectsOf(projectsData?.projects ?? [], projectsData?.databases ?? [], prefs), [projectsData, prefs]);
-  const m = makeModel({ projects, groups: prefs.groups, me, today, tasks: allTasks, focus, mineRule: ui.mineRule !== false, people, flags });
+  const m = makeModel({ projects, groups: prefs.groups, me, today, tasks: allTasks, focus, mineRule: ui.mineRule !== false, people, flags, databases: projectsData?.databases ?? [] });
 
   // Calendar months for the Calendar screen.
   const weekStart = weekOf(/** @type {any} */ ({ ui }), cal.week);
@@ -361,6 +383,7 @@ function App() {
   };
   /** @param {Selected|null} s */
   const select = (s) => {
+    quiet.current = Date.now();
     if (s && !live.current.sel) push({ ...live.current.route, sel: s });
     if (!s && narrow && live.current.sel && (window.history.state?.depth ?? 0) > 0) {
       window.history.back();
@@ -403,7 +426,8 @@ function App() {
     /** @type {Set<string>} */
     let next;
     if (kind === "all") next = new Set();
-    else if (only) next = new Set(ids);
+    // "Only" on what is already the whole filter takes the filter away.
+    else if (only) next = ids.length === prev.size && ids.every((i) => prev.has(i)) ? new Set() : new Set(ids);
     else {
       // No filter means all are shown, so the first untick takes one away from all of them.
       next = new Set(prev.size ? prev : everyId);
@@ -468,34 +492,79 @@ function App() {
       (e) => say(message(e), true),
     );
   };
-  /** @param {TaskItem} t */
-  const tick = (t) => {
-    if (isOpen(t.status)) {
-      const was = { was: t.status ?? "todo", option: t.status_option ?? null };
-      if (keepDone) kept.current.set(t.ref, { ...was, task: { ...t, status: "done", status_option: null, updated_at: new Date().toISOString() }, day: today });
-      bump((n) => n + 1);
-      change(t, { status: "done" }, `Done: ${short(t.title)}`, was.option ? { status_option: was.option } : { status: was.was });
-      const entry = history.current[history.current.length - 1];
-      if (entry) {
-        const undo = entry.undo;
-        entry.undo = () => {
-          kept.current.delete(t.ref);
-          bump((n) => n + 1);
-          undo();
-        };
-      }
-    } else {
-      // Reopening puts a task back where it was, not always in To do.
-      const k = kept.current.get(t.ref);
-      kept.current.delete(t.ref);
-      bump((n) => n + 1);
-      change(t, k?.option ? { status_option: k.option } : { status: k?.was ?? "todo" }, `Reopened: ${short(t.title)}`, { status: "done" });
+  /**
+   * A status change that remembers a task finished here, so it shows under
+   * Done at once (the hub's open lists no longer carry it), and forgets it
+   * when it is reopened.
+   * @param {TaskItem} t @param {import("../types/views").TaskStatus} to @param {string} msg
+   */
+  const setStatus = (t, to, msg) => {
+    const was = t.status_option ? { status_option: t.status_option } : { status: t.status ?? "todo" };
+    if (to === "done") kept.current.set(t.ref, { was: t.status ?? "todo", option: t.status_option ?? null, task: { ...t, status: "done", status_option: null, updated_at: new Date().toISOString() }, day: today });
+    else kept.current.delete(t.ref);
+    bump((n) => n + 1);
+    change(t, { status: to }, msg, was);
+    const entry = history.current[history.current.length - 1];
+    if (entry?.msg === msg) {
+      const undo = entry.undo;
+      entry.undo = () => {
+        kept.current.delete(t.ref);
+        bump((n) => n + 1);
+        undo();
+      };
     }
+  };
+  /** The status box: To do → In progress → Done; Shift steps back. @param {TaskItem} t @param {boolean} [back] */
+  const tick = (t, back = false) => {
+    if (!t.writable) {
+      say("This task's account is read-only in Atrium.", true);
+      return;
+    }
+    const to = stepOf(t.status, back);
+    if (!to) {
+      say("Already to do. Click to start it.");
+      return;
+    }
+    const verb = to === "done" ? "Done" : to === "in_progress" ? (isOpen(t.status) ? "Started" : "Reopened") : isOpen(t.status) ? "Back to to do" : "Reopened";
+    setStatus(t, to, `${verb}: ${short(t.title)}`);
+  };
+  /** X and "Mark done": straight to Done, or reopened where it was. @param {TaskItem} t */
+  const finish = (t) => {
+    if (isOpen(t.status)) {
+      setStatus(t, "done", `Done: ${short(t.title)}`);
+      return;
+    }
+    const k = kept.current.get(t.ref);
+    kept.current.delete(t.ref);
+    bump((n) => n + 1);
+    change(t, k?.option ? { status_option: k.option } : { status: k?.was ?? "todo" }, `Reopened: ${short(t.title)}`, { status: "done" });
   };
   /** @param {TaskItem} t */
   const start = (t) => change(t, { status: "in_progress" }, `Started: ${short(t.title)}`);
   /** @param {TaskItem} t */
-  const cur = (t) => (!isOpen(t.status) && keepDone && kept.current.has(t.ref) ? /** @type {Kept} */ (kept.current.get(t.ref)).was : t.status ?? "todo");
+  const cur = (t) => t.status ?? "todo";
+  /** Deletes a task (to Notion's trash), held for its Undo: the hub cannot bring it back. @param {TaskItem} t */
+  const remove = (t) => {
+    if (!t.writable || t.ref.startsWith("new:")) {
+      say(t.writable ? "Still being created; delete it in a moment." : "This task's account is read-only in Atrium.", true);
+      return;
+    }
+    if (live.current.sel?.kind === "task" && live.current.sel.ref === t.ref) closePane();
+    kept.current.delete(t.ref);
+    api.deleteTask(t.ref, UNDO_MS).then((id) => {
+      act(`Deleted: ${short(t.title)}`, () => api.cancel(id).then((ok) => !ok && say("Already deleted: restore it from Notion's trash.", true)), { write: id });
+    }, (e) => say(message(e), true));
+  };
+  /** Moves a task to another project, in its database. @param {TaskItem} t @param {string} pid */
+  const move = (t, pid) => {
+    const why = m.whyNotMove(t, pid);
+    if (why) {
+      say(why, true);
+      return;
+    }
+    change(t, { project: pid }, `Moved to ${m.project(pid).name}: ${short(t.title, 30)}`);
+    if (!m.inFocus(pid)) say(`${m.project(pid).name} is outside the project filter, so the task left this list.`);
+  };
 
   /** @param {MeetingItem} x @param {UpdateMeetingRequest} c @param {string} msg */
   const updateMeeting = (x, c, msg) => {
@@ -572,9 +641,8 @@ function App() {
     /** @type {UndoEntry|null} */
     const entry = act(conn.reachable === false ? `Saved on this device: ${short(req.title, 30)}` : `Created in ${m.project(project).name}: ${short(req.title, 30)}`, () => {
       setFresh((f) => f.filter((x) => x.id !== id));
-      // Atrium cannot delete a task: the Undo marks it cancelled.
-      if (entry?.created) api.updateTask(entry.created, { status: "cancelled" }).catch((e) => say(message(e), true));
-      else say("Still being created; mark it cancelled from its pane in a moment.", true);
+      if (entry?.created) api.deleteTask(entry.created).catch((e) => say(message(e), true));
+      else say("Still being created; delete it from its pane in a moment.", true);
     }, { write: id, open: id });
   };
 
@@ -594,7 +662,7 @@ function App() {
     // The same button again closes its menu.
     menu: (req) => setMenu((cur) => (cur && cur.kind === req.kind && cur.ref === req.ref && cur.at === req.at && req.at instanceof HTMLElement ? null : req)),
     closeMenu: () => setMenu(null),
-    change, tick, start, updateMeeting, deleteMeeting,
+    change, tick, finish, start, remove, move, drag, setDrag, updateMeeting, deleteMeeting,
     newTask: (preset) => {
       setMenu(null);
       setPalette(false);
@@ -655,6 +723,16 @@ function App() {
         ctx.newTask();
         return;
       }
+      // ⌘⌫ deletes the focused row's task, else the open one.
+      if (mod && k === "backspace" && !typing && !menu && !palette && !newTask && !newMeeting) {
+        const r = el.closest?.("[data-row]")?.getAttribute("data-row");
+        const t = r?.startsWith("task:") ? m.task(r.slice(5)) : sel?.kind === "task" ? m.task(sel.ref) : undefined;
+        if (t) {
+          e.preventDefault();
+          remove(t);
+        }
+        return;
+      }
       if (k === "escape") {
         if (menu) closeMenu();
         else if (palette) setPalette(false);
@@ -691,9 +769,10 @@ function App() {
           e.preventDefault();
           setMenu({ kind: "focus", at });
         }
-      } else if (kt && kt.writable && k.length === 1 && "xsdtpa".includes(k)) {
+      } else if (kt && kt.writable && k.length === 1 && "xsdtpam".includes(k)) {
         e.preventDefault();
-        if (k === "x") tick(kt);
+        if (k === "x") finish(kt);
+        else if (k === "m") rowMenu("t-move", kt);
         else if (k === "t") change(kt, { due: today }, "Due today");
         else if (k === "s" && kt.status === "todo") start(kt);
         else rowMenu({ d: "t-due", p: "t-pri", a: "t-who", s: "t-status" }[k] ?? "t-status", kt);
@@ -731,6 +810,7 @@ function App() {
   };
   /** Closing a menu gives the focus back to what opened it. */
   const closeMenu = () => {
+    quiet.current = Date.now();
     const at = menu?.at;
     const ref = menu?.ref;
     setMenu(null);
@@ -776,6 +856,19 @@ function App() {
         ? html`<${SuggestionPane} key=${selSugg.id} s=${selSugg} ctx=${ctx} onClose=${closePane} />`
         : null;
   const paneCls = paneMode === "full" ? "full" : paneMode === "docked" ? "" : paneMode === "cal" ? `drawer cal${paneLeft ? " left" : ""}` : "drawer";
+  // A click outside the pane closes it, after whatever the click did: one
+  // that opened another task or entry, or closed a menu, leaves it be.
+  useEffect(() => {
+    if (!pane || paneMode === "full") return;
+    const click = (/** @type {MouseEvent} */ e) => {
+      const t = /** @type {HTMLElement} */ (e.target);
+      if (!t.isConnected || t.closest(".detail, .pop, .scrim, .veil, .toast, [data-row]")) return;
+      if (live.current.menu || Date.now() - quiet.current < 400) return;
+      closePane();
+    };
+    document.addEventListener("click", click);
+    return () => document.removeEventListener("click", click);
+  }, [!!pane, paneMode]);
 
   // ---- The main column ----
   const inboxCount = inboxData ? inboxData.suggestions.filter((s) => !s.action.project || m.inFocus(s.action.project, s.action.target?.account ?? "")).length : todayData?.inbox ?? 0;

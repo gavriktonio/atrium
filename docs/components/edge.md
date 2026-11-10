@@ -85,11 +85,21 @@ Calendar merges the month views it shows.
   reverted by dropping it, and the UI shows the hub's reason.
 - Every action says what it did, with Undo for seven seconds and ⌘Z
   behind it. Undo is the inverse write (`dash_update_task` with the old
-  values, an entry created again after a delete, a created task marked
-  cancelled). Accepting and dismissing a suggestion have no inverse on the
-  hub, so they are held (`hold_ms`) and sent when the message goes;
-  `dash_cancel` takes one back unsent. `write:settled` carries the ref a
-  create made.
+  values, an entry created again after a delete, a created task deleted).
+  Deleting a task (`dash_delete_task`, to Notion's trash) and accepting or
+  dismissing a suggestion have no inverse on the hub, so they are held
+  (`hold_ms`) and sent when the message goes; `dash_cancel` takes one back
+  unsent. `write:settled` carries the ref a create made.
+- A task moves to another project with `dash_update_task` and `project`,
+  only where its database has `project_field` ([ADR 0019](../adr/0019-delete-move-and-app-settings.md)).
+  Dragging a row or card onto a project in the sidebar (or onto a project
+  group) does it; while a task is dragged, the projects it cannot go to
+  are greyed out with the reason. "Move to project…" does the same from
+  the menu, the pane and the M key.
+- The status box steps a task forward (To do → In progress → Done) and
+  Shift-click steps back. A task finished here moves at once to Done
+  today, to the folded Done group of a list grouped by status, or to the
+  board's Done column; other lists drop it.
 - New task writes `tasks.create` (`dash_create_task`); the task shows as a
   placeholder (`new:<key>`) until the hub answers, pinned under "Just
   added".
@@ -112,6 +122,18 @@ Calendar merges the month views it shows.
   ([calendars](calendar.md#access)).
 - Phones close the event stream in the background; the app reconnects and
   refreshes when it comes back to the front.
+
+### The app's settings
+`edge.yaml` (the hotkeys, how much text a capture reads, Start chat, the
+hub address) is read and saved with `dash_settings` and
+`dash_save_settings`, from Settings → Capture and keys and Connection. A
+save is validated, written, and applied at once: the hotkeys are
+registered again (the old ones come back if a new one is taken) and the
+menu bar menu names them; a new hub address reconnects with the same
+token. `dash_accessibility` reads the macOS Accessibility permission, and
+with `ask` shows macOS's prompt and opens System Settings. The menu bar's
+**Settings…** opens the dashboard at Settings → Capture and keys
+(`app.html#settings/capture`, or a `route` event to an open window).
 
 ### Preferences
 How projects are shown (alias, icon, colour, group, archived) and the

@@ -31,7 +31,9 @@ export function Review({ ctx, data, scope, setScope }) {
   const flagged = m.shown.filter((t) => isOpen(t.status) && m.flags.has(t.ref) && !ctx.relevant.has(t.ref) && m.scopeOk(t, scope));
   /** @param {TaskWarning} b */
   const of = (b) => flagged.filter((t) => (m.flags.get(t.ref) ?? []).includes(b)).sort(SORT.pri);
-  const done = (data?.done ?? []).filter((t) => m.inFocus(t.project, t.account) && m.scopeOk(t, scope)).sort(SORT.upd);
+  // The hub's recently done tasks, and those finished here since it was read.
+  const kept = [...ctx.kept.values()].map((k) => k.task).filter((t) => !(data?.done ?? []).some((d) => d.ref === t.ref));
+  const done = [...kept, ...(data?.done ?? [])].filter((t) => m.inFocus(t.project, t.account) && m.scopeOk(t, scope)).sort(SORT.upd);
   const here = flagged.filter((t) => BUCKETS.some(([b]) => (m.flags.get(t.ref) ?? []).includes(b)));
   const compact = ctx.ui.rows === "compact" && ctx.tier !== "narrow";
   const lede = !data

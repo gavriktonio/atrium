@@ -251,6 +251,23 @@ impl ViewData {
         }
     }
 
+    /// Drops a task from the view; true when it was in it.
+    pub fn drop_task(&mut self, task_ref: &str) -> bool {
+        let keep = |t: &TaskItem| t.task_ref != task_ref;
+        let before = self.tasks().len();
+        match self {
+            Self::Today(v) => v.tasks.retain(keep),
+            Self::Project(v) => v.tasks.retain(keep),
+            Self::Tasks(v) => v.tasks.retain(keep),
+            Self::Review(v) => {
+                v.flagged.retain(|f| keep(&f.task));
+                v.done.retain(keep);
+            }
+            Self::Inbox(_) | Self::Projects(_) | Self::Calendar(_) => {}
+        }
+        self.tasks().len() != before
+    }
+
     /// Every calendar entry in the view, and the days it covers.
     pub fn meetings_mut(&mut self) -> Option<(&mut Vec<MeetingItem>, NaiveDate, NaiveDate)> {
         match self {

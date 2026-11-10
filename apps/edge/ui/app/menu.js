@@ -16,7 +16,7 @@ import { Avatars, flagOk, ICON, PMark, PriBars, PROJECT_ICONS, StatusBox } from 
  * @typedef {import("./parts.js").MenuReq} MenuReq
  * @typedef {import("../types/views").TaskItem} TaskItem
  * @typedef {import("../types/views").Priority} Priority
- * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string }} Item
+ * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string, off?: string|null }} Item
  * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown }} Built
  * @typedef {{ project: string|null, due: string|null, priority: Priority|null, assignees: string[] }} Draft
  */
@@ -59,7 +59,7 @@ export function build(req, ctx) {
         { v: "open", l: "Open", n: "↵", run: () => ctx.select({ kind: "task", ref: t.ref }) },
       ];
       if (!ro) {
-        items.push({ v: "done", l: open ? "Mark done" : "Reopen", n: "X", run: () => ctx.tick(t) });
+        items.push({ v: "done", l: open ? "Mark done" : "Reopen", n: "X", run: () => ctx.finish(t) });
         if (open && t.status === "todo") items.push({ v: "start", l: "Start", n: "S", run: () => ctx.start(t) });
         if (flagged) items.push({ v: "ok", l: "Still relevant", run: () => ctx.act(`Still relevant: ${t.title.slice(0, 30)}`, flagOk(ctx, t.ref)) });
         items.push(
@@ -70,8 +70,10 @@ export function build(req, ctx) {
           { v: "t-pri", l: "Priority…", n: "P", run: () => ctx.menu({ ...req, kind: "t-pri" }) },
         );
         if (m.project(t.project).people.length) items.push({ v: "t-who", l: "Assign…", n: "A", run: () => ctx.menu({ ...req, kind: "t-who" }) });
+        items.push({ v: "t-move", l: "Move to project…", n: "M", run: () => ctx.menu({ ...req, kind: "t-move" }) });
       }
       if (t.url) items.push({ v: "notion", l: "Open in Notion", run: () => t.url && ctx.open(t.url) });
+      if (!ro) items.push({ v: "delete", l: "Delete", n: "⌘⌫", cls: "danger", run: () => ctx.remove(t) });
       return { items, single: true, title: t.title };
     }
     case "t-status": {
@@ -142,6 +144,23 @@ export function build(req, ctx) {
       return {
         title: t?.title,
         items: ids.map((id) => ({ v: id, l: m.person(id) + (id === m.me ? " (me)" : ""), ic: html`<${Avatars} ids=${[id]} m=${m} />`, on: o.assignees.includes(id), run: toggle(id) })),
+      };
+    }
+    case "t-move": {
+      if (!t) return { items: [] };
+      const others = m.live.filter((p) => p.id !== t.project);
+      const why = others.map((p) => m.whyNotMove(t, p.id));
+      /** @type {Item[]} */
+      const items = others.map((p, i) => ({
+        v: p.id, l: p.name, ic: html`<${PMark} m=${m} id=${p.id} />`, off: why[i], title: why[i] ?? `Move to ${p.name}`,
+        run: () => ctx.move(t, p.id),
+      }));
+      const none = why.length > 0 && why.every((w) => w && w === why[0]);
+      return {
+        items,
+        single: true,
+        title: t.title,
+        note: none ? why[0] : "The task stays in its Notion database; greyed projects cannot be named there.",
       };
     }
     case "t-pr": {
@@ -354,8 +373,9 @@ export function Menu({ req, ctx, onClose }) {
   /** @param {Item} it */
   const pick = (it) => {
     if (!("run" in it)) return;
-    it.run();
+    // Closed first, so a line that opens another menu (Status…) keeps it open.
     if (built.single) onClose();
+    it.run();
   };
   /** @param {KeyboardEvent} e */
   const keys = (e) => {
@@ -383,9 +403,10 @@ export function Menu({ req, ctx, onClose }) {
       continue;
     }
     const tick = it.on === true ? "✓" : it.on === "mixed" ? "–" : "";
-    const line = html`<button key=${it.v} class=${`mi${it.cls ? ` ${it.cls}` : ""}`} role=${built.single ? "menuitemradio" : "menuitemcheckbox"}
+    const line = html`<button key=${it.v} class=${`mi${it.cls ? ` ${it.cls}` : ""}${it.off ? " off" : ""}`} role=${built.single ? "menuitemradio" : "menuitemcheckbox"}
         aria-checked=${it.on === "mixed" ? "mixed" : !!it.on} style=${it.ind ? `padding-left:${8 + it.ind * 14}px` : undefined}
-        onClick=${() => pick(it)}>
+        aria-disabled=${it.off ? "true" : undefined} title=${it.off ?? undefined}
+        onClick=${() => !it.off && pick(it)}>
       <span class="tick">${tick}</span>${it.ic}<span class="l">${it.l}</span>${it.n !== undefined && it.n !== "" && !(narrow && req.kind === "ctx") ? html`<em>${it.n}</em>` : null}
     </button>`;
     cur.push(it.only ? html`<div class="mrow" key=${`r${it.v}`}>${line}<button class="only" onClick=${it.only} aria-label=${`Show only ${it.title ?? ""}`}>Only</button></div>` : line);

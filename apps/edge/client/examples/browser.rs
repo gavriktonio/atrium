@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use atrium_edge_client::views::ViewKey;
 use atrium_edge_client::{
-    Connection, Dashboard, FilePrefs, HubClient, PrefsStore, Settled, SharedClient, Sink, Store,
-    WriteQueue,
+    Connection, Dashboard, FilePrefs, HubClient, PrefsStore, Settings, Settled, SharedClient, Sink,
+    Store, WriteQueue,
 };
 use axum::Router;
 use axum::extract::{Path as UrlPath, State};
@@ -68,6 +68,8 @@ struct App {
     dash: Arc<Dashboard>,
     hub: Arc<SharedClient>,
     prefs: FilePrefs,
+    /// `edge.yaml` for the Settings screen; nothing captures here.
+    settings: PathBuf,
     events: broadcast::Sender<String>,
     ui: PathBuf,
 }
@@ -131,6 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dash,
         hub,
         prefs: FilePrefs::new(data.join("prefs.json")),
+        settings: data.join("edge.yaml"),
         events: tx,
         ui,
     });
@@ -268,6 +271,10 @@ async fn run(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
             let id = d.create_task(arg(a, "request")?);
             send(app, id, None)
         }
+        "dash_delete_task" => {
+            let id = d.delete_task(arg(a, "task_ref")?);
+            send(app, id, hold)
+        }
         "dash_cancel" => json!(d.cancel(arg(a, "id")?)),
         "dash_create_meeting" => {
             let id = d.create_meeting(arg(a, "request")?);
@@ -319,6 +326,16 @@ async fn run(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
             Events(app.events.clone()).send("prefs:changed", &saved);
             json!(saved)
         }
+        "dash_settings" => {
+            let s = Settings::load_or_create(&app.settings)?;
+            json!({ "settings": s, "file": app.settings.display().to_string(), "accessibility": null, "capture": true })
+        }
+        "dash_save_settings" => {
+            let s: Settings = arg(a, "settings")?;
+            s.save(&app.settings)?;
+            json!({ "settings": s, "file": app.settings.display().to_string(), "accessibility": null, "capture": true })
+        }
+        "dash_accessibility" => Value::Null,
         "dash_open_url" => {
             let url: String = arg(a, "url")?;
             tracing::info!(url, "would open");

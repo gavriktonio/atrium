@@ -634,6 +634,11 @@
               "null"
             ]
           },
+          "project_field": {
+            "default": false,
+            "description": "Whether a task here can move to another project (`tasks.update`\nwith `project`): the database is writable and has a project\nproperty. Without one, its tasks belong to the database's project.",
+            "type": "boolean"
+          },
           "properties": {
             "description": "Every property, from `databases.get` only.",
             "items": {
@@ -2414,6 +2419,14 @@
             ],
             "default": null
           },
+          "project": {
+            "default": null,
+            "description": "Moves the task to another project (a project id from\n`projects.list`). Only in a database whose `project_field` is true:\nthe task stays in its database, which has to be able to name that\nproject.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "properties": {
             "additionalProperties": true,
             "default": {},
@@ -3707,6 +3720,66 @@
       }
     },
     "/v1/tasks/{ref}": {
+      "delete": {
+        "description": "Scope: `tasks:write:<account>`. Effect: external.",
+        "operationId": "tasks.delete",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Refuse unless the task's current title contains this\n(case-insensitive, spaces collapsed), as in `tasks.update`.",
+            "in": "query",
+            "name": "expect_title",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idempotency_key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Delete a task the user asked to delete (Notion: to the trash, where it can be restored) through the outbox",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "tasks:write:<account>"
+      },
       "get": {
         "description": "Scope: `tasks:read`. Effect: read.",
         "operationId": "tasks.get",
@@ -3796,7 +3869,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Change a task's title, status, priority, due date, assignees, other properties or page body (through the outbox)",
+        "summary": "Change a task's title, status, priority, due date, assignees, project, other properties or page body (through the outbox)",
         "tags": [
           "tasks"
         ],

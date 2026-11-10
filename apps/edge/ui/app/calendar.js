@@ -11,7 +11,7 @@ import {
   addDays, ago, clock, daysFrom, daysOf, deviceZone, dnum, dom, dow, dur, hhmm, isOpen, isPast, KIND, localInput,
   longDate, minutes, MO, MOL, mon, pl, shortDate, short, WD, weekNo, whenLabel, withOffset,
 } from "./format.js";
-import { Empty, Head, ICON, None, PendingTag, pcolor, PMark, StatusBox, TaskRow } from "./parts.js";
+import { Empty, Head, ICON, None, PendingTag, pcolor, PMark, StatusBox, stepLabel, TaskRow } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").MeetingItem} MeetingItem
@@ -146,7 +146,8 @@ function TaskChip({ t, ctx, style }) {
       draggable=${t.writable} data-row=${`task:${t.ref}`} title=${t.title}
       onDragStart=${(/** @type {DragEvent} */ e) => e.dataTransfer?.setData("text/x-atrium-task", t.ref)}
       onClick=${() => ctx.select({ kind: "task", ref: t.ref })}>
-    <${StatusBox} s=${t.status ?? "todo"} onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.tick(t); }} disabled=${!t.writable} label="Mark done" />
+    <${StatusBox} s=${t.status ?? "todo"} onClick=${(/** @type {MouseEvent} */ e) => { e.stopPropagation(); ctx.tick(t, e.shiftKey); }} disabled=${!t.writable}
+      label=${`${stepLabel(t.status)} (click) · ${stepLabel(t.status, true)} (Shift-click)`} />
     <span>${t.title}</span>
   </div>`;
 }

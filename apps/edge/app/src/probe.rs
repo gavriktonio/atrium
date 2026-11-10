@@ -96,7 +96,7 @@ pub async fn start(app: AppHandle) {
     );
     tokio::time::sleep(COUNTDOWN).await;
     // The edge app's own limits, so the payload is what a capture sends.
-    let limits = app.state::<Arc<Edge>>().limits;
+    let limits = app.state::<Arc<Edge>>().limits();
     let report = match tauri::async_runtime::spawn_blocking(move || probe_now(limits)).await {
         Ok(r) => r,
         Err(e) => {

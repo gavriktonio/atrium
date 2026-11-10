@@ -46,6 +46,7 @@
   - [0016 Calendars and the Google projection](adr/0016-calendars-and-google-projection.md)
   - [0017 Rich tasks](adr/0017-rich-tasks.md)
   - [0018 The dashboard redesign](adr/0018-dashboard-redesign.md)
+  - [0019 Delete, move and the app's settings](adr/0019-delete-move-and-app-settings.md)
 - [Open questions](open-questions.md)
 
 # Background

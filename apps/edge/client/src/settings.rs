@@ -68,16 +68,49 @@ impl Settings {
 
     pub fn from_yaml(text: &str) -> Result<Self, String> {
         let s: Self = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
-        if s.hotkey.trim().is_empty() {
-            return Err("hotkey is empty".into());
-        }
-        s.chat.validate()?;
-        if s.chat.hotkey.trim() == s.hotkey.trim() {
-            return Err("chat.hotkey is the same as hotkey".into());
-        }
+        s.validate()?;
         Ok(s)
     }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.hotkey.trim().is_empty() {
+            return Err("hotkey is empty".into());
+        }
+        self.chat.validate()?;
+        if self.chat.hotkey.trim() == self.hotkey.trim() {
+            return Err("chat.hotkey is the same as hotkey".into());
+        }
+        if self.selection_chars == 0 {
+            return Err("selection_chars is 0".into());
+        }
+        if let Some(url) = &self.hub_url
+            && !(url.starts_with("http://") || url.starts_with("https://"))
+        {
+            return Err(format!("hub_url {url:?} is not an http(s) address"));
+        }
+        Ok(())
+    }
+
+    /// Writes the settings to `path` (the app's Settings screen saves them
+    /// here). Comments in the file are not kept.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let yaml = serde_yaml_ng::to_string(self).map_err(|e| e.to_string())?;
+        let out = format!("{SAVED_HEADER}{yaml}");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, out).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    }
 }
+
+/// The first lines of a file the Settings screen wrote.
+const SAVED_HEADER: &str = "\
+# atrium edge app settings, saved by Atrium (Settings → Capture). Edit them
+# there; the hub token is kept in the keychain, not here.
+";
 
 /// Sets `hub_url` in the settings file (from pairing), keeping the rest of
 /// the file and its comments as they are.
@@ -176,6 +209,24 @@ mod tests {
             Settings::load_or_create(&fresh).unwrap().hub_url.as_deref(),
             Some("http://h:1")
         );
+    }
+
+    #[test]
+    fn saved_settings_read_back_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edge.yaml");
+        let mut s = Settings::from_yaml(TEMPLATE).unwrap();
+        s.hotkey = "CmdOrCtrl+Shift+T".into();
+        s.context_chars = 800;
+        s.chat.default_model = "Sol".into();
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load_or_create(&path).unwrap(), s);
+        save_hub_url(&path, "http://h:2").unwrap();
+        assert_eq!(Settings::load_or_create(&path).unwrap().hotkey, s.hotkey);
+
+        s.chat.hotkey = s.hotkey.clone();
+        assert!(s.save(&path).is_err(), "the same hotkey twice");
+        assert_eq!(Settings::load_or_create(&path).unwrap().context_chars, 800);
     }
 
     #[test]

@@ -17,10 +17,10 @@ use std::sync::OnceLock;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList,
-    MeetingListQuery, MeetingWriteResult, ProjectsResponse, SearchResponse, TaskBody, TaskItem,
-    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
-    UpdateTaskRequest, WriteResult,
+    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
+    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectsResponse,
+    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
+    TodayResponse, UpdateMeetingRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -236,9 +236,21 @@ pub const OPS: &[Op] = &[
             "tasks:write:<account>",
             External,
             Json(s::<WriteResult>),
-            "Change a task's title, status, priority, due date, assignees, other properties or page body (through the outbox)",
+            "Change a task's title, status, priority, due date, assignees, project, other properties or page body (through the outbox)",
         ),
         s::<UpdateTaskRequest>,
+    ),
+    query(
+        op(
+            "tasks.delete",
+            Delete,
+            "/v1/tasks/{ref}",
+            "tasks:write:<account>",
+            External,
+            Json(s::<WriteResult>),
+            "Delete a task the user asked to delete (Notion: to the trash, where it can be restored) through the outbox",
+        ),
+        inline::<DeleteTaskQuery>,
     ),
     op(
         "projects.list",
@@ -623,7 +635,11 @@ mod tests {
             assert!(o.path.starts_with("/v1/"), "{}", o.path);
             assert_eq!(
                 o.body.is_some(),
-                o.method != Get && !matches!(o.id, "suggestions.dismiss" | "meetings.delete"),
+                o.method != Get
+                    && !matches!(
+                        o.id,
+                        "suggestions.dismiss" | "meetings.delete" | "tasks.delete"
+                    ),
                 "{}: writes take a body, reads do not",
                 o.id
             );
