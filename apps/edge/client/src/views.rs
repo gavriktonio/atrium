@@ -2,30 +2,35 @@
 //! from the hub. A view is built only from `/v1` operations (ADR 0012); the
 //! UI gets it as JSON through a Tauri command.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use atrium_core::api::{
-    CalendarInfo, MeetingItem, MeetingListQuery, ProjectsResponse, SearchHit, TaskItem,
-    TaskListQuery,
+    CalendarInfo, MeetingItem, MeetingListQuery, PersonLoad, ProjectsResponse, ReviewCounts,
+    ReviewedTask, SearchHit, TaskItem, TaskListQuery, TaskReviewQuery,
 };
-use atrium_core::model::{PersonId, ProjectId, TaskStatus};
+use atrium_core::model::{AccountId, PersonId, ProjectId, TaskStatus};
 use atrium_core::suggestion::Suggestion;
-use chrono::{Days, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
 use crate::{ClientError, HubClient};
 
-/// How far ahead Today looks, after today.
-pub const UPCOMING_DAYS: u64 = 7;
-/// Days the Calendar shows, today included.
+/// Days the Calendar view shows, today included (the Schedule on Today
+/// and the next days come from it too).
 pub const CALENDAR_DAYS: u64 = 14;
 /// The most tasks one `tasks.list` returns.
-const LIST_LIMIT: usize = 200;
+pub const LIST_LIMIT: usize = 200;
 /// Background snippets on a project's page.
 const BACKGROUND_HITS: usize = 3;
+/// How far back Review and the Done lists look.
+pub const DONE_DAYS: u32 = 14;
+/// Days a month view reaches beyond its month on each side, so the grid's
+/// first and last weeks and a three-week agenda are covered.
+const MONTH_MARGIN: u64 = 7;
 
-/// One cached view. Its name (`today`, `project:<id>`) is what the UI
-/// passes to the commands and gets back in `views:changed`.
+/// One cached view. Its name (`today`, `project:<id>`, `month:2026-11`) is
+/// what the UI passes to the commands and gets back in `views:changed`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ViewKey {
     Today,
@@ -33,6 +38,12 @@ pub enum ViewKey {
     Projects,
     Project(ProjectId),
     Calendar,
+    /// Every open task the token may read, everyone's.
+    Tasks,
+    /// `tasks.review` for every project.
+    Review,
+    /// Calendar entries for one month (its first day), with a margin.
+    Month(NaiveDate),
 }
 
 impl ViewKey {
@@ -43,6 +54,9 @@ impl ViewKey {
             Self::Projects => "projects".into(),
             Self::Project(id) => format!("project:{id}"),
             Self::Calendar => "calendar".into(),
+            Self::Tasks => "tasks".into(),
+            Self::Review => "review".into(),
+            Self::Month(d) => format!("month:{}", d.format("%Y-%m")),
         }
     }
 
@@ -52,10 +66,18 @@ impl ViewKey {
             "inbox" => Some(Self::Inbox),
             "projects" => Some(Self::Projects),
             "calendar" => Some(Self::Calendar),
-            _ => s
-                .strip_prefix("project:")
-                .filter(|id| !id.is_empty())
-                .map(|id| Self::Project(id.to_owned())),
+            "tasks" => Some(Self::Tasks),
+            "review" => Some(Self::Review),
+            _ => {
+                if let Some(m) = s.strip_prefix("month:") {
+                    return NaiveDate::parse_from_str(&format!("{m}-01"), "%Y-%m-%d")
+                        .ok()
+                        .map(Self::Month);
+                }
+                s.strip_prefix("project:")
+                    .filter(|id| !id.is_empty())
+                    .map(|id| Self::Project(id.to_owned()))
+            }
         }
     }
 
@@ -87,15 +109,15 @@ impl<'de> Deserialize<'de> for ViewKey {
     }
 }
 
-/// Today: the user's open tasks due up to [`UPCOMING_DAYS`] ahead. The UI
-/// splits them into overdue, today and upcoming by `date`.
+/// Today: the hub's date and the user, the Inbox count and today's
+/// calendar entries. The task sections are built from [`TasksView`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodayView {
     /// Today in the hub's time zone.
     pub date: NaiveDate,
     pub timezone: String,
     pub me: Option<PersonId>,
-    /// Earliest due first, then by priority.
+    /// `tasks.today`: the user's open tasks due today or earlier.
     pub tasks: Vec<TaskItem>,
     /// Pending suggestions, for the Inbox prompt.
     pub inbox: usize,
@@ -108,8 +130,18 @@ pub struct TodayView {
     pub calendar: bool,
 }
 
-/// The Calendar: entries for [`CALENDAR_DAYS`] from today, and the
-/// calendars a New entry can go to.
+/// Every open task, everyone's: the lists on Today, Tasks and the project
+/// pages filter it in the UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TasksView {
+    pub tasks: Vec<TaskItem>,
+    /// Some open tasks may be missing: a list the hub cut at
+    /// [`LIST_LIMIT`] could not be split further.
+    pub truncated: bool,
+}
+
+/// Calendar entries from `from` to `to`, and (for `calendar`, not for a
+/// month) the calendars a New entry can go to.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalendarView {
     pub from: NaiveDate,
@@ -120,6 +152,9 @@ pub struct CalendarView {
     pub calendars: Vec<CalendarInfo>,
     /// False when the token may not read calendar entries.
     pub available: bool,
+    /// The month this is, for a month view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month: Option<NaiveDate>,
 }
 
 /// The Inbox: pending suggestions, newest first.
@@ -128,21 +163,11 @@ pub struct InboxView {
     pub suggestions: Vec<Suggestion>,
 }
 
-/// The projects, their databases and people, and open task counts.
+/// The projects, their databases and people.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectsView {
     #[serde(flatten)]
     pub directory: ProjectsResponse,
-    pub counts: Vec<ProjectCount>,
-    /// The counts are from the first [`LIST_LIMIT`] open tasks only.
-    pub truncated: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProjectCount {
-    pub project: ProjectId,
-    pub open: usize,
-    pub overdue: usize,
 }
 
 /// One project: its open tasks and background from the knowledge base.
@@ -154,6 +179,34 @@ pub struct ProjectView {
     pub background: Vec<SearchHit>,
 }
 
+/// One project's counts and people from `tasks.review`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectReview {
+    pub project: ProjectId,
+    pub counts: ReviewCounts,
+    pub people: Vec<PersonLoad>,
+}
+
+/// Review: every project's flagged open tasks and recently finished ones.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewView {
+    /// The hub's date the day counts are relative to.
+    pub date: Option<NaiveDate>,
+    pub idle_days: u32,
+    pub stale_days: u32,
+    pub done_days: u32,
+    /// Open tasks with their warnings, every project's.
+    pub flagged: Vec<ReviewedTask>,
+    /// Done and cancelled tasks last edited within `done_days`, most
+    /// recent first.
+    pub done: Vec<TaskItem>,
+    /// A project had more recently done tasks than the hub lists.
+    pub done_truncated: bool,
+    pub projects: Vec<ProjectReview>,
+    /// Projects the hub would not review (an older hub, a missing scope).
+    pub failed: Vec<ProjectId>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "view", rename_all = "snake_case")]
 pub enum ViewData {
@@ -162,23 +215,39 @@ pub enum ViewData {
     Projects(ProjectsView),
     Project(ProjectView),
     Calendar(CalendarView),
+    Tasks(TasksView),
+    Review(ReviewView),
 }
 
 impl ViewData {
     /// Every task in the view.
-    pub fn tasks_mut(&mut self) -> &mut [TaskItem] {
+    pub fn tasks_mut(&mut self) -> Vec<&mut TaskItem> {
         match self {
-            Self::Today(v) => &mut v.tasks,
-            Self::Project(v) => &mut v.tasks,
-            Self::Inbox(_) | Self::Projects(_) | Self::Calendar(_) => &mut [],
+            Self::Today(v) => v.tasks.iter_mut().collect(),
+            Self::Project(v) => v.tasks.iter_mut().collect(),
+            Self::Tasks(v) => v.tasks.iter_mut().collect(),
+            Self::Review(v) => v
+                .flagged
+                .iter_mut()
+                .map(|f| &mut f.task)
+                .chain(v.done.iter_mut())
+                .collect(),
+            Self::Inbox(_) | Self::Projects(_) | Self::Calendar(_) => Vec::new(),
         }
     }
 
-    pub fn tasks(&self) -> &[TaskItem] {
+    pub fn tasks(&self) -> Vec<&TaskItem> {
         match self {
-            Self::Today(v) => &v.tasks,
-            Self::Project(v) => &v.tasks,
-            Self::Inbox(_) | Self::Projects(_) | Self::Calendar(_) => &[],
+            Self::Today(v) => v.tasks.iter().collect(),
+            Self::Project(v) => v.tasks.iter().collect(),
+            Self::Tasks(v) => v.tasks.iter().collect(),
+            Self::Review(v) => v
+                .flagged
+                .iter()
+                .map(|f| &f.task)
+                .chain(v.done.iter())
+                .collect(),
+            Self::Inbox(_) | Self::Projects(_) | Self::Calendar(_) => Vec::new(),
         }
     }
 
@@ -203,13 +272,14 @@ pub fn sort_tasks(tasks: &mut [TaskItem]) {
     });
 }
 
-fn is_open(t: &TaskItem) -> bool {
+/// Not done or cancelled.
+pub fn is_open(t: &TaskItem) -> bool {
     !matches!(t.status, Some(TaskStatus::Done | TaskStatus::Cancelled))
 }
 
-/// Fetches one view. `today` is the date to count overdue tasks from when
-/// the view itself does not say (the projects list); `project_name` is what
-/// a project's background is searched for (its id when unknown).
+/// Fetches one view. `today` is the date the Calendar starts on;
+/// `project_name` is what a project's background is searched for (its id
+/// when unknown).
 pub async fn fetch(
     client: &HubClient,
     key: &ViewKey,
@@ -221,12 +291,33 @@ pub async fn fetch(
         ViewKey::Inbox => ViewData::Inbox(InboxView {
             suggestions: client.pending().await?,
         }),
-        ViewKey::Projects => ViewData::Projects(fetch_projects(client, today).await?),
+        ViewKey::Projects => ViewData::Projects(ProjectsView {
+            directory: client.projects().await?,
+        }),
         ViewKey::Project(id) => {
             ViewData::Project(fetch_project(client, id, project_name.unwrap_or(id)).await?)
         }
-        ViewKey::Calendar => ViewData::Calendar(fetch_calendar(client, today).await?),
+        ViewKey::Calendar => {
+            let to = today + Days::new(CALENDAR_DAYS - 1);
+            ViewData::Calendar(fetch_calendar(client, today, to, true, None).await?)
+        }
+        ViewKey::Month(first) => {
+            let (from, to) = month_range(*first);
+            ViewData::Calendar(fetch_calendar(client, from, to, false, Some(*first)).await?)
+        }
+        ViewKey::Tasks => ViewData::Tasks(fetch_tasks(client).await?),
+        ViewKey::Review => ViewData::Review(fetch_review(client).await?),
     })
+}
+
+/// The days a month view covers: the month and [`MONTH_MARGIN`] on each side.
+pub fn month_range(first: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let first = first.with_day(1).unwrap_or(first);
+    let last = first + Months::new(1) - Days::new(1);
+    (
+        first - Days::new(MONTH_MARGIN),
+        last + Days::new(MONTH_MARGIN),
+    )
 }
 
 /// Earliest day first; all-day entries before timed ones on a day.
@@ -264,55 +355,47 @@ async fn meetings(
     }
 }
 
-async fn fetch_calendar(client: &HubClient, today: NaiveDate) -> Result<CalendarView, ClientError> {
-    let to = today + Days::new(CALENDAR_DAYS - 1);
-    let (list, status) = tokio::join!(meetings(client, today, to), client.calendar_status());
-    let (available, meetings, truncated) = match list? {
+async fn fetch_calendar(
+    client: &HubClient,
+    from: NaiveDate,
+    to: NaiveDate,
+    with_calendars: bool,
+    month: Option<NaiveDate>,
+) -> Result<CalendarView, ClientError> {
+    let status = async {
+        if with_calendars {
+            Some(client.calendar_status().await)
+        } else {
+            None
+        }
+    };
+    let (list, status) = tokio::join!(meetings(client, from, to), status);
+    let (available, mut meetings, truncated) = match list? {
         Some((m, t)) => (true, m, t),
         None => (false, Vec::new(), false),
     };
     let (calendars, timezone) = match status {
-        Ok(s) => (s.calendars, s.timezone),
-        Err(e) if e.is_rejected() => (Vec::new(), String::new()),
-        Err(e) => return Err(e),
+        Some(Ok(s)) => (s.calendars, s.timezone),
+        Some(Err(e)) if !e.is_rejected() => return Err(e),
+        _ => (Vec::new(), String::new()),
     };
-    let mut meetings = meetings;
     sort_meetings(&mut meetings);
     Ok(CalendarView {
-        from: today,
+        from,
         to,
         timezone,
         meetings,
         truncated,
         calendars,
         available,
+        month,
     })
 }
 
 async fn fetch_today(client: &HubClient) -> Result<TodayView, ClientError> {
     let today = client.today().await?;
-    let upcoming = TaskListQuery {
-        // Without `hub.me`, `tasks.today` is everyone's; match it.
-        assignee: today.me.as_ref().map(|_| "me".to_owned()),
-        due_on_or_after: today.date.checked_add_days(Days::new(1)),
-        due_on_or_before: today.date.checked_add_days(Days::new(UPCOMING_DAYS)),
-        limit: Some(LIST_LIMIT),
-        ..TaskListQuery::default()
-    };
-    let (upcoming, pending, schedule) = tokio::join!(
-        client.list_tasks(&upcoming),
-        client.pending(),
-        meetings(client, today.date, today.date)
-    );
-    let mut tasks = today.tasks;
-    let mut seen: HashSet<String> = tasks.iter().map(|t| t.task_ref.clone()).collect();
-    tasks.extend(
-        upcoming?
-            .tasks
-            .into_iter()
-            .filter(|t| seen.insert(t.task_ref.clone())),
-    );
-    sort_tasks(&mut tasks);
+    let (pending, schedule) =
+        tokio::join!(client.pending(), meetings(client, today.date, today.date));
     let (calendar, mut meetings) = match schedule? {
         Some((m, _)) => (true, m),
         None => (false, Vec::new()),
@@ -322,7 +405,7 @@ async fn fetch_today(client: &HubClient) -> Result<TodayView, ClientError> {
         date: today.date,
         timezone: today.timezone,
         me: today.me,
-        tasks,
+        tasks: today.tasks,
         inbox: pending?.len(),
         note: today.note,
         meetings,
@@ -330,38 +413,126 @@ async fn fetch_today(client: &HubClient) -> Result<TodayView, ClientError> {
     })
 }
 
-async fn fetch_projects(client: &HubClient, today: NaiveDate) -> Result<ProjectsView, ClientError> {
-    let open = TaskListQuery {
-        limit: Some(LIST_LIMIT),
-        ..TaskListQuery::default()
-    };
-    let (directory, open) = tokio::join!(client.projects(), client.list_tasks(&open));
-    let (directory, open) = (directory?, open?);
-    let counts = directory
-        .projects
+/// `tasks.list` stops at [`LIST_LIMIT`]. Every open task is read one
+/// account at a time; an account the hub cuts is read again one project at
+/// a time. What still cannot be read whole (a project over the limit, or
+/// tasks without a project in a cut account) makes the view `truncated`.
+async fn fetch_tasks(client: &HubClient) -> Result<TasksView, ClientError> {
+    let directory = client.projects().await?;
+    let accounts: BTreeSet<AccountId> = directory
+        .databases
         .iter()
-        .map(|p| {
-            let mine = open
-                .tasks
-                .iter()
-                .filter(|t| t.project.as_deref() == Some(p.id.as_str()) && is_open(t));
-            let (mut n, mut overdue) = (0, 0);
-            for t in mine {
-                n += 1;
-                overdue += usize::from(t.due.is_some_and(|d| d < today));
-            }
-            ProjectCount {
-                project: p.id.clone(),
-                open: n,
-                overdue,
-            }
-        })
+        .map(|d| d.account.clone())
+        .chain(directory.projects.iter().filter_map(|p| p.account.clone()))
         .collect();
-    Ok(ProjectsView {
-        directory,
-        counts,
-        truncated: open.truncated,
-    })
+    let list = |account: Option<AccountId>, project: Option<ProjectId>| {
+        let q = TaskListQuery {
+            account,
+            project,
+            limit: Some(LIST_LIMIT),
+            ..TaskListQuery::default()
+        };
+        async move { client.list_tasks(&q).await }
+    };
+    let firsts = join_all(accounts.iter().map(|a| list(Some(a.clone()), None))).await;
+    let mut tasks = Vec::new();
+    let mut seen = HashSet::new();
+    let mut truncated = false;
+    let mut keep = |list: Vec<TaskItem>, tasks: &mut Vec<TaskItem>| {
+        for t in list {
+            if seen.insert(t.task_ref.clone()) {
+                tasks.push(t);
+            }
+        }
+    };
+    for (account, first) in accounts.iter().zip(firsts) {
+        let first = first?;
+        if !first.truncated {
+            keep(first.tasks, &mut tasks);
+            continue;
+        }
+        let loose = first.tasks.iter().any(|t| t.project.is_none());
+        truncated |= loose;
+        keep(first.tasks, &mut tasks);
+        let projects: Vec<ProjectId> = directory
+            .projects
+            .iter()
+            .filter(|p| p.account.as_ref() == Some(account))
+            .map(|p| p.id.clone())
+            .collect();
+        let parts = join_all(
+            projects
+                .into_iter()
+                .map(|p| list(Some(account.clone()), Some(p))),
+        )
+        .await;
+        for part in parts {
+            let part = part?;
+            truncated |= part.truncated;
+            keep(part.tasks, &mut tasks);
+        }
+    }
+    sort_tasks(&mut tasks);
+    Ok(TasksView { tasks, truncated })
+}
+
+/// `tasks.review` for every project, merged. A project the hub will not
+/// review is listed in `failed`; an unreachable hub fails the view.
+async fn fetch_review(client: &HubClient) -> Result<ReviewView, ClientError> {
+    let directory = client.projects().await?;
+    let reviews = join_all(directory.projects.iter().map(|p| {
+        let q = TaskReviewQuery {
+            project: p.id.clone(),
+            done_days: Some(DONE_DAYS),
+            ..TaskReviewQuery::default()
+        };
+        async move { (q.project.clone(), client.review_tasks(&q).await) }
+    }))
+    .await;
+    let mut view = ReviewView {
+        date: None,
+        idle_days: 14,
+        stale_days: 30,
+        done_days: DONE_DAYS,
+        flagged: Vec::new(),
+        done: Vec::new(),
+        done_truncated: false,
+        projects: Vec::new(),
+        failed: Vec::new(),
+    };
+    let mut seen = HashSet::new();
+    for (project, r) in reviews {
+        match r {
+            Ok(r) => {
+                view.date = Some(r.date);
+                (view.idle_days, view.stale_days, view.done_days) =
+                    (r.idle_days, r.stale_days, r.done_days);
+                view.done_truncated |= r.recently_done_truncated;
+                view.flagged.extend(
+                    r.flagged
+                        .into_iter()
+                        .filter(|f| seen.insert(f.task.task_ref.clone())),
+                );
+                view.done.extend(
+                    r.recently_done
+                        .into_iter()
+                        .filter(|t| seen.insert(t.task_ref.clone())),
+                );
+                view.projects.push(ProjectReview {
+                    project,
+                    counts: r.counts,
+                    people: r.people,
+                });
+            }
+            Err(e) if e.is_unreachable() => return Err(e),
+            Err(e) => {
+                tracing::debug!(project, error = %e, "no review for the project");
+                view.failed.push(project);
+            }
+        }
+    }
+    view.done.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+    Ok(view)
 }
 
 async fn fetch_project(
@@ -429,14 +600,32 @@ pub(crate) mod tests {
             ViewKey::Projects,
             ViewKey::Project("home".into()),
             ViewKey::Calendar,
+            ViewKey::Tasks,
+            ViewKey::Review,
+            ViewKey::Month("2026-11-01".parse().unwrap()),
         ] {
             assert_eq!(ViewKey::parse(&k.name()), Some(k));
         }
         assert_eq!(ViewKey::parse("project:"), None);
-        assert_eq!(ViewKey::parse("tasks"), None);
+        assert_eq!(ViewKey::parse("tasks"), Some(ViewKey::Tasks));
+        assert_eq!(ViewKey::parse("month:2026-13"), None);
+        assert_eq!(ViewKey::parse("planner"), None);
+        assert_eq!(
+            ViewKey::Month("2026-11-01".parse().unwrap()).file_name(),
+            "month%3a2026-11.json"
+        );
         let evil = ViewKey::Project("../../etc".into());
         assert_eq!(evil.file_name(), "project%3a%2e%2e%2f%2e%2e%2fetc.json");
         assert_eq!(ViewKey::Today.file_name(), "today.json");
+    }
+
+    #[test]
+    fn a_month_view_covers_its_grid() {
+        let (from, to) = month_range("2026-02-01".parse().unwrap());
+        assert_eq!(
+            (from.to_string(), to.to_string()),
+            ("2026-01-25".into(), "2026-03-07".into())
+        );
     }
 
     #[test]

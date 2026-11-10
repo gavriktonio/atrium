@@ -6,11 +6,13 @@
 //! The app shell owns a [`Dashboard`] and passes a [`Sink`] that forwards
 //! changes to the UI as Tauri events.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use atrium_core::api::{
-    CreateMeetingRequest, HubEvent, UpdateMeetingRequest, UpdateTaskRequest, WriteStatus,
+    CreateMeetingRequest, CreateTaskRequest, DatabaseInfo, HubEvent, TaskBody, TaskItem,
+    UpdateMeetingRequest, UpdateTaskRequest, WriteStatus, database_ref, parse_task_ref,
 };
 use atrium_core::capture::{CaptureMethod, CapturePayload};
 use atrium_core::model::TaskDraft;
@@ -75,6 +77,20 @@ pub struct Settled {
     pub target: String,
     pub ok: bool,
     pub error: Option<String>,
+    /// What a create made, when known: the new task's or entry's ref (for
+    /// an Undo, which deletes or cancels it).
+    pub created: Option<String>,
+}
+
+/// What the task pane shows beyond the cached task, read from the hub now:
+/// its other properties, its page body and its database's properties.
+#[derive(Debug, Default, Serialize)]
+pub struct TaskDetails {
+    pub task: Option<TaskItem>,
+    pub body: Option<TaskBody>,
+    pub database: Option<DatabaseInfo>,
+    /// What could not be read (offline, an older hub).
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -106,6 +122,8 @@ pub struct Dashboard {
     kick: tokio::sync::Notify,
     /// One flush at a time, so queued writes go out in order.
     flushing: tokio::sync::Mutex<()>,
+    /// Writes shown but not sent yet: they go out when their Undo expires.
+    held: Mutex<HashSet<Uuid>>,
 }
 
 impl Dashboard {
@@ -140,6 +158,7 @@ impl Dashboard {
             connection: Mutex::new(connection),
             kick: tokio::sync::Notify::new(),
             flushing: tokio::sync::Mutex::new(()),
+            held: Mutex::new(HashSet::new()),
         }
     }
 
@@ -211,11 +230,25 @@ impl Dashboard {
         res.map_err(|e| e.to_string())
     }
 
-    /// Refreshes every cached view, plus the three main ones.
+    /// Refreshes the main views and every cached one, except months more
+    /// than one away from today (they are read again when shown).
     pub async fn refresh_all(&self) {
-        let mut keys = vec![ViewKey::Today, ViewKey::Inbox, ViewKey::Projects];
+        let mut keys = vec![
+            ViewKey::Today,
+            ViewKey::Tasks,
+            ViewKey::Inbox,
+            ViewKey::Projects,
+        ];
+        let today = self
+            .store
+            .date()
+            .unwrap_or_else(|| chrono::Local::now().date_naive());
         for k in self.store.keys() {
-            if !keys.contains(&k) {
+            let near = match &k {
+                ViewKey::Month(m) => (*m - today).num_days().abs() <= 62,
+                _ => true,
+            };
+            if near && !keys.contains(&k) {
                 keys.push(k);
             }
         }
@@ -239,6 +272,12 @@ impl Dashboard {
     pub fn update_task(&self, task_ref: String, mut change: UpdateTaskRequest) -> Uuid {
         change.idempotency_key = Some(self.key());
         self.begin(Write::UpdateTask { task_ref, change })
+    }
+
+    /// Creates a task. Shows at once (as a placeholder) in every task list.
+    pub fn create_task(&self, mut request: CreateTaskRequest) -> Uuid {
+        request.idempotency_key = Some(self.key());
+        self.begin(Write::CreateTask { request })
     }
 
     /// Creates a calendar entry. Shows at once (as a placeholder).
@@ -301,6 +340,31 @@ impl Dashboard {
         id
     }
 
+    /// Keeps a begun write on screen without sending it, until
+    /// [`Dashboard::release`] (its Undo expired) or [`Dashboard::cancel`].
+    /// For writes whose inverse the hub does not offer (dismissing or
+    /// accepting a suggestion). A held write is not saved to disk: if the
+    /// app quits first, the write is not made.
+    pub fn hold(&self, id: Uuid) {
+        self.held.lock().expect("held lock").insert(id);
+    }
+
+    /// Ends the hold; true when it was still held (then send it).
+    pub fn release(&self, id: Uuid) -> bool {
+        self.held.lock().expect("held lock").remove(&id)
+    }
+
+    /// Takes back a held write before it is sent. False when it is gone
+    /// already (sent, or never held).
+    pub fn cancel(&self, id: Uuid) -> bool {
+        if !self.release(id) {
+            return false;
+        }
+        self.store.remove_pending(id);
+        self.changed_everywhere();
+        true
+    }
+
     fn changed_everywhere(&self) {
         self.sink.views_changed(&self.store.keys());
     }
@@ -340,6 +404,7 @@ impl Dashboard {
                 target: w.write.target(),
                 ok: false,
                 error: Some(format!("cannot save the change on this device: {e}")),
+                created: None,
             });
         } else {
             self.store.set_state(id, PendingState::Waiting, None);
@@ -359,19 +424,28 @@ impl Dashboard {
                 self.changed_everywhere();
                 return;
             }
-            Outcome::Done { task } => {
+            Outcome::Done { task, created } => {
                 if let Some(t) = task {
-                    self.store.replace_task(&t);
+                    if matches!(write, Write::CreateTask { .. }) {
+                        self.store.insert_task(&t);
+                    } else {
+                        self.store.replace_task(&t);
+                    }
                 }
                 if let Write::Accept { suggestion, .. } | Write::Dismiss { suggestion } = write {
                     self.store.forget_suggestion(*suggestion);
                 }
                 self.store.remove_pending(id);
+                let creates = matches!(
+                    write,
+                    Write::CreateTask { .. } | Write::CreateMeeting { .. }
+                );
                 self.sink.write_settled(&Settled {
                     id,
                     target: write.target(),
                     ok: true,
                     error: None,
+                    created: created.filter(|_| creates),
                 });
             }
             Outcome::HubQueued { outbox_id: None } => {
@@ -385,6 +459,7 @@ impl Dashboard {
                     target: write.target(),
                     ok: true,
                     error: None,
+                    created: None,
                 });
             }
             Outcome::Failed(error) => {
@@ -394,6 +469,7 @@ impl Dashboard {
                     target: write.target(),
                     ok: false,
                     error: Some(error),
+                    created: None,
                 });
             }
             Outcome::Retry(_) => unreachable!("handled by the caller"),
@@ -403,6 +479,9 @@ impl Dashboard {
         if matches!(write, Write::Accept { .. } | Write::Capture { .. }) {
             let _ = self.refresh(&ViewKey::Inbox).await;
             let _ = self.refresh(&ViewKey::Today).await;
+        }
+        if matches!(write, Write::Accept { .. }) {
+            let _ = self.refresh(&ViewKey::Tasks).await;
         }
         if write.is_meeting() {
             self.meetings_changed().await;
@@ -484,6 +563,7 @@ impl Dashboard {
                 if let Some(id) = self.store.pending_for_outbox(outbox_id)
                     && let Some(p) = self.store.remove_pending(id)
                 {
+                    let creates = matches!(p.write, Write::CreateTask { .. });
                     self.sink.write_settled(&Settled {
                         id,
                         target: p.write.target(),
@@ -495,6 +575,9 @@ impl Dashboard {
                                 "the hub could not write the change to Notion".into()
                             }
                         }),
+                        created: task
+                            .clone()
+                            .filter(|_| creates && status == WriteStatus::Sent),
                     });
                     self.changed_everywhere();
                     if p.write.is_meeting() {
@@ -513,11 +596,52 @@ impl Dashboard {
 
     /// Calendar entries changed: refetch the views that show them.
     async fn meetings_changed(&self) {
-        let keys = self.store.keys();
-        for k in [ViewKey::Today, ViewKey::Calendar] {
-            if keys.contains(&k) {
+        let today = self
+            .store
+            .date()
+            .unwrap_or_else(|| chrono::Local::now().date_naive());
+        for k in self.store.keys() {
+            let shows = match &k {
+                ViewKey::Today | ViewKey::Calendar => true,
+                ViewKey::Month(m) => (*m - today).num_days().abs() <= 62,
+                _ => false,
+            };
+            if shows {
                 let _ = self.refresh(&k).await;
             }
+        }
+    }
+
+    /// What the task pane shows beyond the cached task, read from the hub
+    /// now (`tasks.get`, `tasks.body`, `databases.get`).
+    pub async fn task_details(&self, task_ref: &str) -> TaskDetails {
+        let Some(client) = self.hub.get() else {
+            return TaskDetails {
+                error: Some("Not paired with a hub.".into()),
+                ..TaskDetails::default()
+            };
+        };
+        let db_ref = parse_task_ref(task_ref).map(|s| database_ref(&s.container));
+        let database = async {
+            match &db_ref {
+                Some(r) => Some(client.database(r).await),
+                None => None,
+            }
+        };
+        let (task, body, database) = tokio::join!(
+            client.get_task(task_ref),
+            client.task_body(task_ref),
+            database
+        );
+        let mut errors = Vec::new();
+        let task = kept(task, &mut errors);
+        let body = kept(body, &mut errors);
+        let database = database.and_then(|d| kept(d, &mut errors));
+        TaskDetails {
+            task,
+            body,
+            database,
+            error: (!errors.is_empty()).then(|| errors.join("; ")),
         }
     }
 
@@ -599,13 +723,18 @@ impl Dashboard {
     }
 }
 
+/// The value, or None with the error noted.
+fn kept<T>(r: Result<T, ClientError>, errors: &mut Vec<String>) -> Option<T> {
+    r.map_err(|e| errors.push(e.to_string())).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::views::tests::task;
     use atrium_core::model::TaskStatus;
     use serde_json::json;
-    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::matchers::{method, path, path_regex, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[derive(Default)]
@@ -662,24 +791,280 @@ mod tests {
         )
     }
 
+    fn tasks_of(d: &Dashboard, key: &ViewKey) -> Vec<atrium_core::api::TaskItem> {
+        let data = d.view(key).data.unwrap();
+        data.tasks().into_iter().cloned().collect()
+    }
+
     fn today_tasks(d: &Dashboard) -> Vec<atrium_core::api::TaskItem> {
-        d.view(&ViewKey::Today).data.unwrap().tasks().to_vec()
+        tasks_of(d, &ViewKey::Today)
     }
 
     #[tokio::test]
-    async fn today_merges_overdue_and_upcoming() {
+    async fn today_is_the_hubs_today() {
         let server = hub().await;
         let dir = tempfile::tempdir().unwrap();
         let rec = Arc::new(Recorder::default());
         let d = dashboard(&server.uri(), dir.path(), &rec);
         d.refresh(&ViewKey::Today).await.unwrap();
         let refs: Vec<_> = today_tasks(&d).into_iter().map(|t| t.task_ref).collect();
-        assert_eq!(refs, ["notion:personal:d1:a", "notion:personal:d1:b"]);
+        assert_eq!(refs, ["notion:personal:d1:a"]);
         assert_eq!(*rec.views.lock().unwrap(), ["today"]);
         assert_eq!(d.connection().reachable, Some(true));
         // The same answer again changes nothing.
         d.refresh(&ViewKey::Today).await.unwrap();
         assert_eq!(rec.views.lock().unwrap().len(), 1);
+    }
+
+    fn in_project(r: &str, project: Option<&str>) -> atrium_core::api::TaskItem {
+        let mut t = task(r, None, None);
+        t.project = project.map(Into::into);
+        t
+    }
+
+    async fn list(
+        server: &MockServer,
+        account: &str,
+        project: Option<&str>,
+        body: serde_json::Value,
+    ) {
+        let m = Mock::given(method("GET"))
+            .and(path("/v1/tasks"))
+            .and(query_param("account", account));
+        let m = match project {
+            Some(p) => m.and(query_param("project", p)),
+            None => m.and(query_param_is_missing("project")),
+        };
+        m.respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn every_task_is_read_per_account_and_a_cut_account_per_project() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "projects": [
+                    { "id": "home", "name": "Home", "account": "personal", "databases": [] },
+                    { "id": "w1", "name": "One", "account": "work", "databases": [] },
+                    { "id": "w2", "name": "Two", "account": "work", "databases": [] },
+                ],
+                "databases": [], "people": [], "me": "anton",
+            })))
+            .mount(&server)
+            .await;
+        let (p1, wa, wb, wc) = (
+            in_project("notion:personal:d1:p1", Some("home")),
+            in_project("notion:work:d2:a", Some("w1")),
+            in_project("notion:work:d2:b", Some("w1")),
+            in_project("notion:work:d3:c", Some("w2")),
+        );
+        list(
+            &server,
+            "personal",
+            None,
+            json!({ "tasks": [p1], "truncated": false }),
+        )
+        .await;
+        list(
+            &server,
+            "work",
+            None,
+            json!({ "tasks": [wa], "truncated": true }),
+        )
+        .await;
+        list(
+            &server,
+            "work",
+            Some("w1"),
+            json!({ "tasks": [wa, wb], "truncated": false }),
+        )
+        .await;
+        list(
+            &server,
+            "work",
+            Some("w2"),
+            json!({ "tasks": [wc], "truncated": false }),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        let d = dashboard(&server.uri(), dir.path(), &rec);
+        d.refresh(&ViewKey::Tasks).await.unwrap();
+        let mut refs: Vec<_> = tasks_of(&d, &ViewKey::Tasks)
+            .into_iter()
+            .map(|t| t.task_ref)
+            .collect();
+        refs.sort();
+        assert_eq!(
+            refs,
+            [
+                "notion:personal:d1:p1",
+                "notion:work:d2:a",
+                "notion:work:d2:b",
+                "notion:work:d3:c"
+            ]
+        );
+        let Some(crate::views::ViewData::Tasks(v)) = d.view(&ViewKey::Tasks).data else {
+            panic!("not the tasks view");
+        };
+        assert!(!v.truncated, "every project was read whole");
+    }
+
+    #[tokio::test]
+    async fn a_cut_list_that_cannot_be_split_says_so() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "projects": [{ "id": "w1", "name": "One", "account": "work", "databases": [] }],
+                "databases": [], "people": [], "me": null,
+            })))
+            .mount(&server)
+            .await;
+        let loose = in_project("notion:work:d9:x", None);
+        list(
+            &server,
+            "work",
+            None,
+            json!({ "tasks": [loose], "truncated": true }),
+        )
+        .await;
+        list(
+            &server,
+            "work",
+            Some("w1"),
+            json!({ "tasks": [], "truncated": false }),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        let d = dashboard(&server.uri(), dir.path(), &rec);
+        d.refresh(&ViewKey::Tasks).await.unwrap();
+        let Some(crate::views::ViewData::Tasks(v)) = d.view(&ViewKey::Tasks).data else {
+            panic!("not the tasks view");
+        };
+        assert!(v.truncated, "tasks without a project may be missing");
+        assert_eq!(v.tasks.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn review_merges_projects_and_lists_the_ones_it_could_not_read() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "projects": [
+                    { "id": "home", "name": "Home", "account": "personal", "databases": [] },
+                    { "id": "secret", "name": "Secret", "account": "work", "databases": [] },
+                ],
+                "databases": [], "people": [], "me": null,
+            })))
+            .mount(&server)
+            .await;
+        let mut done = task("notion:personal:d1:done", None, None);
+        done.status = Some(TaskStatus::Done);
+        let mut flagged = serde_json::to_value(task("notion:personal:d1:f", None, None)).unwrap();
+        flagged["warnings"] = json!(["stale", "unassigned"]);
+        Mock::given(method("GET"))
+            .and(path("/v1/tasks/review"))
+            .and(query_param("project", "home"))
+            .and(query_param("done_days", "14"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "project": "home", "date": "2026-11-10", "stale_days": 30, "idle_days": 14, "done_days": 14,
+                "counts": { "open": 1, "todo": 1, "in_progress": 0, "blocked": 0, "no_status": 0, "no_due": 1, "unassigned": 1 },
+                "people": [], "flagged": [flagged], "recently_done": [done], "recently_done_truncated": false,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/tasks/review"))
+            .and(query_param("project", "secret"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "no access" })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        let d = dashboard(&server.uri(), dir.path(), &rec);
+        d.refresh(&ViewKey::Review).await.unwrap();
+        let Some(crate::views::ViewData::Review(v)) = d.view(&ViewKey::Review).data else {
+            panic!("not the review view");
+        };
+        assert_eq!(v.flagged.len(), 1);
+        assert_eq!(v.flagged[0].warnings.len(), 2);
+        assert_eq!(v.done[0].task_ref, "notion:personal:d1:done");
+        assert_eq!(v.failed, ["secret"]);
+        assert_eq!(v.projects.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_held_write_is_shown_and_can_be_taken_back_unsent() {
+        let server = hub().await;
+        Mock::given(method("POST"))
+            .and(path_regex("^/v1/suggestions/.*/dismiss$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        let d = dashboard(&server.uri(), dir.path(), &rec);
+        let id = d.dismiss(Uuid::new_v4());
+        d.hold(id);
+        assert_eq!(d.view(&ViewKey::Inbox).pending.len(), 1);
+        assert!(d.cancel(id));
+        assert!(d.view(&ViewKey::Inbox).pending.is_empty());
+        assert!(!d.release(id), "nothing left to send");
+        assert!(!d.cancel(id));
+        assert!(rec.settled.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_created_task_joins_the_lists_with_its_ref() {
+        let server = hub().await;
+        let made = in_project("notion:personal:d1:new", Some("home"));
+        Mock::given(method("POST"))
+            .and(path("/v1/tasks"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "status": "sent", "outbox_id": 4, "task": made })),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        let d = dashboard(&server.uri(), dir.path(), &rec);
+        d.store.put(
+            &ViewKey::Tasks,
+            crate::views::ViewData::Tasks(crate::views::TasksView {
+                tasks: vec![],
+                truncated: false,
+            }),
+        );
+        let id = d.create_task(atrium_core::api::CreateTaskRequest {
+            title: "Buy chalk".into(),
+            project: Some("home".into()),
+            ..Default::default()
+        });
+        assert!(
+            tasks_of(&d, &ViewKey::Tasks)[0]
+                .task_ref
+                .starts_with("new:")
+        );
+        d.send(id).await;
+        let refs: Vec<_> = tasks_of(&d, &ViewKey::Tasks)
+            .into_iter()
+            .map(|t| t.task_ref)
+            .collect();
+        assert_eq!(refs, ["notion:personal:d1:new"]);
+        let settled = rec.settled.lock().unwrap();
+        assert_eq!(
+            settled[0].created.as_deref(),
+            Some("notion:personal:d1:new")
+        );
     }
 
     #[tokio::test]

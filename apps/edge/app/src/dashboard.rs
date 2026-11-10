@@ -5,6 +5,7 @@
 //! - `views:changed`: names of views with new data (`["today"]`).
 //! - `write:settled`: a write is done, or failed for good.
 //! - `connection:changed`: reachability, last sync, queued writes.
+//! - `prefs:changed`: project and display settings were saved.
 //!
 //! `dash_view` answers from the cache at once and fetches in the background;
 //! a changed view arrives as `views:changed`, and `dash_peek` reads it.
@@ -14,12 +15,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atrium_core::api::{
-    CreateMeetingRequest, DatabaseInfo, FormOptions, TaskBody, TaskItem, UpdateMeetingRequest,
-    UpdateTaskRequest, database_ref, parse_task_ref,
+    CreateMeetingRequest, CreateTaskRequest, FormOptions, UpdateMeetingRequest, UpdateTaskRequest,
 };
 use atrium_core::model::TaskDraft;
 use atrium_edge_client::{
-    Connection, Dashboard, HubClient, Settled, SharedClient, Sink, View, ViewKey,
+    Connection, Dashboard, HubClient, Prefs, PrefsStore, Settled, SharedClient, Sink, TaskDetails,
+    View, ViewKey,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -38,6 +39,7 @@ pub struct State {
     pub settings: PathBuf,
     pub data_dir: PathBuf,
     pub options: PathBuf,
+    pub prefs: Arc<dyn PrefsStore>,
 }
 
 fn state(app: &AppHandle) -> tauri::State<'_, State> {
@@ -137,6 +139,41 @@ fn send(app: &AppHandle, id: Uuid) -> Uuid {
     id
 }
 
+/// Shows a write at once and sends it after `hold_ms`, unless
+/// `dash_cancel` takes it back first (an Undo the hub has no inverse for).
+fn send_later(app: &AppHandle, id: Uuid, hold_ms: Option<u64>) -> Uuid {
+    let Some(ms) = hold_ms else {
+        return send(app, id);
+    };
+    let dash = state(app).dash.clone();
+    dash.hold(id);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(ms.min(60_000))).await;
+        if dash.release(id) {
+            dash.send(id).await;
+        }
+    });
+    id
+}
+
+/// Takes back a held write before it is sent; false when it went already.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_cancel(app: AppHandle, id: Uuid) -> bool {
+    state(&app).dash.cancel(id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_create_task(app: AppHandle, request: CreateTaskRequest) -> Result<Uuid, String> {
+    if request.title.trim().is_empty() {
+        return Err("give the task a title".into());
+    }
+    if request.database.is_none() && request.project.is_none() {
+        return Err("choose a project for the task".into());
+    }
+    let id = state(&app).dash.create_task(request);
+    Ok(send(&app, id))
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn dash_update_task(app: AppHandle, task_ref: String, change: UpdateTaskRequest) -> Uuid {
     let id = state(&app).dash.update_task(task_ref, change);
@@ -169,15 +206,20 @@ pub fn dash_delete_meeting(app: AppHandle, meeting_ref: String) -> Uuid {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dash_accept(app: AppHandle, suggestion: Uuid, draft: TaskDraft) -> Uuid {
+pub fn dash_accept(
+    app: AppHandle,
+    suggestion: Uuid,
+    draft: TaskDraft,
+    hold_ms: Option<u64>,
+) -> Uuid {
     let id = state(&app).dash.accept(suggestion, draft);
-    send(&app, id)
+    send_later(&app, id, hold_ms)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dash_dismiss(app: AppHandle, suggestion: Uuid) -> Uuid {
+pub fn dash_dismiss(app: AppHandle, suggestion: Uuid, hold_ms: Option<u64>) -> Uuid {
     let id = state(&app).dash.dismiss(suggestion);
-    send(&app, id)
+    send_later(&app, id, hold_ms)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -194,53 +236,24 @@ pub fn dash_connection(app: AppHandle) -> Connection {
     state(&app).dash.connection()
 }
 
-/// What the task pane shows beyond the cached task, read from the hub now:
-/// its other properties, its page body and its database's properties.
-#[derive(Debug, Default, Serialize)]
-pub struct TaskDetails {
-    pub task: Option<TaskItem>,
-    pub body: Option<TaskBody>,
-    pub database: Option<DatabaseInfo>,
-    /// What could not be read (offline, an older hub).
-    pub error: Option<String>,
+/// What the task pane shows beyond the cached task, read from the hub now.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_task_details(app: AppHandle, task_ref: String) -> TaskDetails {
+    let dash = state(&app).dash.clone();
+    dash.task_details(&task_ref).await
+}
+
+/// How projects are shown and the dashboard's display settings.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_prefs(app: AppHandle) -> Prefs {
+    state(&app).prefs.load()
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dash_task_details(app: AppHandle, task_ref: String) -> TaskDetails {
-    let Some(client) = state(&app).hub.get() else {
-        return TaskDetails {
-            error: Some("Not paired with a hub.".into()),
-            ..TaskDetails::default()
-        };
-    };
-    let db_ref = parse_task_ref(&task_ref).map(|s| database_ref(&s.container));
-    let database = async {
-        match &db_ref {
-            Some(r) => Some(client.database(r).await),
-            None => None,
-        }
-    };
-    let (task, body, database) = tokio::join!(
-        client.get_task(&task_ref),
-        client.task_body(&task_ref),
-        database
-    );
-    let mut errors = Vec::new();
-    let details = TaskDetails {
-        task: kept(task, &mut errors),
-        body: kept(body, &mut errors),
-        database: database.and_then(|d| kept(d, &mut errors)),
-        error: None,
-    };
-    TaskDetails {
-        error: (!errors.is_empty()).then(|| errors.join("; ")),
-        ..details
-    }
-}
-
-/// The value, or None with the error noted.
-fn kept<T>(r: Result<T, atrium_edge_client::ClientError>, errors: &mut Vec<String>) -> Option<T> {
-    r.map_err(|e| errors.push(e.to_string())).ok()
+pub fn dash_save_prefs(app: AppHandle, prefs: Prefs) -> Result<Prefs, String> {
+    let saved = state(&app).prefs.save(prefs).map_err(|e| e.to_string())?;
+    let _ = app.emit("prefs:changed", &saved);
+    Ok(saved)
 }
 
 /// Projects, databases and people for editing a suggestion: the cached

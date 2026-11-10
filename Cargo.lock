@@ -400,13 +400,16 @@ version = "0.1.0"
 dependencies = [
  "atrium-client",
  "atrium-core",
+ "axum",
  "chrono",
+ "futures-util",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "wiremock",
 ]

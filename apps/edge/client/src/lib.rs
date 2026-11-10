@@ -9,9 +9,12 @@
 //! - [`chat`]: the "Start chat" popup's models, surfaces and first message.
 //! - [`Dashboard`]: the dashboard's cached [`views`], its [`writes`] and
 //!   the hub's live events.
+//! - [`prefs`]: how projects are shown (aliases, icons, groups, archiving)
+//!   and the dashboard's display settings.
 
 pub mod chat;
 mod dashboard;
+pub mod prefs;
 mod queue;
 mod settings;
 pub mod store;
@@ -19,7 +22,8 @@ pub mod views;
 pub mod writes;
 
 pub use atrium_client::{ClientError, HubClient};
-pub use dashboard::{Connection, Dashboard, Settled, SharedClient, Sink};
+pub use dashboard::{Connection, Dashboard, Settled, SharedClient, Sink, TaskDetails};
+pub use prefs::{FilePrefs, Prefs, PrefsStore};
 pub use queue::{Flushed, Queue, QueuedCapture, RefusedDraft, flush};
 pub use settings::{Settings, TEMPLATE, load_options, save_hub_url, save_options};
 pub use store::{Store, View};

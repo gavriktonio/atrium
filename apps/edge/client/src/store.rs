@@ -12,14 +12,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use atrium_core::api::{
-    CreateMeetingRequest, MeetingItem, TaskItem, UpdateMeetingRequest, parse_database_ref,
+    CreateMeetingRequest, CreateTaskRequest, MeetingItem, TaskItem, UpdateMeetingRequest,
+    parse_database_ref,
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::views::{ViewData, ViewKey, sort_meetings};
-use crate::writes::{Write, new_meeting_ref};
+use crate::views::{ViewData, ViewKey, is_open, sort_meetings};
+use crate::writes::{Write, new_meeting_ref, new_task_ref};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cached {
@@ -198,11 +199,12 @@ impl Store {
         }
     }
 
-    /// The views that show tasks of a database: Today, the projects list,
-    /// and the project the database belongs to.
+    /// The views that show tasks of a database: Today, every task, the
+    /// projects list, and the project the database belongs to. Review is
+    /// refreshed when it is opened and on reconnect, not per sync pass.
     pub fn views_for_database(&self, db_ref: &str) -> Vec<ViewKey> {
         let inner = self.lock();
-        let mut keys = vec![ViewKey::Today, ViewKey::Projects];
+        let mut keys = vec![ViewKey::Today, ViewKey::Tasks, ViewKey::Projects];
         if let Some(Cached {
             data: ViewData::Projects(p),
             ..
@@ -228,7 +230,7 @@ impl Store {
                 for t in cached
                     .data
                     .tasks_mut()
-                    .iter_mut()
+                    .into_iter()
                     .filter(|t| t.task_ref == item.task_ref)
                 {
                     *t = item.clone();
@@ -237,6 +239,32 @@ impl Store {
                 if hit {
                     touched.push((key.clone(), cached.clone()));
                 }
+            }
+        }
+        for (key, cached) in &touched {
+            self.save(key, cached);
+        }
+        touched.into_iter().map(|(k, _)| k).collect()
+    }
+
+    /// Adds a task the hub just created to the views that list it: every
+    /// task, and its project's page. The views it was added to.
+    pub fn insert_task(&self, item: &TaskItem) -> Vec<ViewKey> {
+        let mut touched = Vec::new();
+        {
+            let mut inner = self.lock();
+            let project = item.project.clone().map(ViewKey::Project);
+            for (key, cached) in inner.views.iter_mut() {
+                let list = match (&mut cached.data, key) {
+                    (ViewData::Tasks(v), _) => &mut v.tasks,
+                    (ViewData::Project(v), k) if Some(k) == project.as_ref() => &mut v.tasks,
+                    _ => continue,
+                };
+                if !is_open(item) || list.iter().any(|t| t.task_ref == item.task_ref) {
+                    continue;
+                }
+                list.insert(0, item.clone());
+                touched.push((key.clone(), cached.clone()));
             }
         }
         for (key, cached) in &touched {
@@ -305,7 +333,38 @@ fn key_of(data: &ViewData) -> ViewKey {
         ViewData::Inbox(_) => ViewKey::Inbox,
         ViewData::Projects(_) => ViewKey::Projects,
         ViewData::Project(p) => ViewKey::Project(p.project.clone()),
-        ViewData::Calendar(_) => ViewKey::Calendar,
+        ViewData::Calendar(c) => c.month.map_or(ViewKey::Calendar, ViewKey::Month),
+        ViewData::Tasks(_) => ViewKey::Tasks,
+        ViewData::Review(_) => ViewKey::Review,
+    }
+}
+
+/// What a new task will look like, until the hub answers.
+fn task_placeholder(req: &CreateTaskRequest) -> TaskItem {
+    TaskItem {
+        task_ref: new_task_ref(req.idempotency_key.as_deref().unwrap_or_default()),
+        key: None,
+        title: req.title.clone(),
+        status: Some(
+            req.status
+                .clone()
+                .unwrap_or(atrium_core::model::TaskStatus::Todo),
+        ),
+        status_option: req.status_option.clone(),
+        priority: req.priority,
+        due: req.due,
+        project: req.project.clone(),
+        assignees: req.assignees.clone(),
+        account: req
+            .database
+            .as_deref()
+            .and_then(parse_database_ref)
+            .map(|c| c.account)
+            .unwrap_or_default(),
+        writable: false,
+        url: None,
+        updated_at: Utc::now(),
+        properties: Default::default(),
     }
 }
 
@@ -415,7 +474,7 @@ fn apply(data: &mut ViewData, write: &Write) {
         Write::UpdateTask { task_ref, change } => {
             for t in data
                 .tasks_mut()
-                .iter_mut()
+                .into_iter()
                 .filter(|t| &t.task_ref == task_ref)
             {
                 if let Some(title) = &change.title {
@@ -450,6 +509,19 @@ fn apply(data: &mut ViewData, write: &Write) {
             ViewData::Today(today) => today.inbox = today.inbox.saturating_sub(1),
             _ => {}
         },
+        Write::CreateTask { request } => {
+            let list = match data {
+                ViewData::Tasks(v) => &mut v.tasks,
+                ViewData::Project(v) if request.project.as_ref() == Some(&v.project) => {
+                    &mut v.tasks
+                }
+                _ => return,
+            };
+            let t = task_placeholder(request);
+            if !list.iter().any(|x| x.task_ref == t.task_ref) {
+                list.insert(0, t);
+            }
+        }
         Write::Capture { .. } => {}
         Write::CreateMeeting { request } => {
             if let (Some((list, from, to)), Some(m)) = (data.meetings_mut(), placeholder(request))
@@ -510,6 +582,7 @@ mod tests {
             truncated: false,
             calendars: vec![],
             available: true,
+            month: None,
         })
     }
 
@@ -621,8 +694,56 @@ mod tests {
         }
     }
 
-    fn tasks_of(v: &View) -> &[TaskItem] {
-        v.data.as_ref().unwrap().tasks()
+    fn tasks_of(v: &View) -> Vec<TaskItem> {
+        v.data
+            .as_ref()
+            .unwrap()
+            .tasks()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_new_task_shows_until_the_hub_answers_and_then_for_real() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let tasks = |t| {
+            ViewData::Tasks(crate::views::TasksView {
+                tasks: t,
+                truncated: false,
+            })
+        };
+        store.put(&ViewKey::Tasks, tasks(vec![task("a", None, None)]));
+        store.put(&ViewKey::Today, today(vec![]));
+        let id = Uuid::new_v4();
+        store.add_pending(Pending {
+            id,
+            write: Write::CreateTask {
+                request: CreateTaskRequest {
+                    title: "Buy chalk".into(),
+                    database: Some("notion:personal:d1".into()),
+                    idempotency_key: Some("k".into()),
+                    ..CreateTaskRequest::default()
+                },
+            },
+            state: PendingState::Sending,
+            outbox_id: None,
+        });
+        let v = tasks_of(&store.view(&ViewKey::Tasks));
+        assert_eq!(
+            (v[0].task_ref.as_str(), v[0].account.as_str()),
+            ("new:k", "personal")
+        );
+        assert!(tasks_of(&store.view(&ViewKey::Today)).is_empty());
+        store.remove_pending(id);
+        let mut made = task("notion:personal:d1:n", None, None);
+        made.project = Some("home".into());
+        assert_eq!(store.insert_task(&made), vec![ViewKey::Tasks]);
+        assert!(store.insert_task(&made).is_empty(), "only once");
+        let v = tasks_of(&store.view(&ViewKey::Tasks));
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].task_ref, "notion:personal:d1:n");
     }
 
     #[test]

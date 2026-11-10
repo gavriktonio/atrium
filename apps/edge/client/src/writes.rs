@@ -12,7 +12,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use atrium_core::api::{
-    CreateMeetingRequest, MeetingWriteResult, UpdateMeetingRequest, UpdateTaskRequest, WriteStatus,
+    CreateMeetingRequest, CreateTaskRequest, MeetingWriteResult, UpdateMeetingRequest,
+    UpdateTaskRequest, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -30,6 +31,8 @@ pub enum Write {
         task_ref: String,
         change: UpdateTaskRequest,
     },
+    /// `tasks.create`; `request.idempotency_key` is always set.
+    CreateTask { request: CreateTaskRequest },
     /// `suggestions.accept`
     Accept { suggestion: Uuid, draft: TaskDraft },
     /// `suggestions.dismiss`
@@ -59,6 +62,11 @@ pub fn new_meeting_ref(key: &str) -> String {
     format!("new:{key}")
 }
 
+/// The placeholder ref of a task being created with `key`.
+pub fn new_task_ref(key: &str) -> String {
+    format!("new:{key}")
+}
+
 impl Write {
     /// A calendar write.
     pub fn is_meeting(&self) -> bool {
@@ -72,6 +80,9 @@ impl Write {
     pub fn target(&self) -> String {
         match self {
             Self::UpdateTask { task_ref, .. } => task_ref.clone(),
+            Self::CreateTask { request } => {
+                new_task_ref(request.idempotency_key.as_deref().unwrap_or_default())
+            }
             Self::Accept { suggestion, .. } | Self::Dismiss { suggestion } => {
                 suggestion.to_string()
             }
@@ -113,8 +124,10 @@ impl QueuedWrite {
 pub enum Outcome {
     /// Written (to Notion, or the suggestion is updated on the hub).
     Done {
-        /// The task as written, for a task update.
+        /// The task as written, for a task update or create.
         task: Option<Box<atrium_core::api::TaskItem>>,
+        /// What a create made: the new task's or entry's ref.
+        created: Option<String>,
     },
     /// The hub took it and keeps retrying the external write; it says when
     /// it is done with `write.finished` for this outbox entry.
@@ -128,7 +141,10 @@ pub enum Outcome {
 impl Outcome {
     fn from_status(status: WriteStatus, error: Option<String>, outbox_id: Option<i64>) -> Self {
         match status {
-            WriteStatus::Sent => Self::Done { task: None },
+            WriteStatus::Sent => Self::Done {
+                task: None,
+                created: None,
+            },
             WriteStatus::Queued => Self::HubQueued { outbox_id },
             WriteStatus::Failed => Self::Failed(error.unwrap_or_else(|| "the write failed".into())),
         }
@@ -151,22 +167,39 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
                 Ok(res) => match Outcome::from_status(res.status, res.error, Some(res.outbox_id)) {
                     Outcome::Done { .. } => Outcome::Done {
                         task: res.task.map(Box::new),
+                        created: None,
                     },
                     other => other,
                 },
                 Err(e) => Outcome::from_error(e),
             }
         }
+        Write::CreateTask { request } => match client.create_task(request).await {
+            Ok(res) => match Outcome::from_status(res.status, res.error, Some(res.outbox_id)) {
+                Outcome::Done { .. } => Outcome::Done {
+                    created: res.task.as_ref().map(|t| t.task_ref.clone()),
+                    task: res.task.map(Box::new),
+                },
+                other => other,
+            },
+            Err(e) => Outcome::from_error(e),
+        },
         Write::Accept { suggestion, draft } => match client.accept(*suggestion, draft).await {
             Ok(res) => Outcome::from_status(res.status, res.error, None),
             Err(e) => Outcome::from_error(e),
         },
         Write::Dismiss { suggestion } => match client.dismiss(*suggestion).await {
-            Ok(_) => Outcome::Done { task: None },
+            Ok(_) => Outcome::Done {
+                task: None,
+                created: None,
+            },
             Err(e) => Outcome::from_error(e),
         },
         Write::Capture { client_id, capture } => match client.capture(*client_id, capture).await {
-            Ok(_) => Outcome::Done { task: None },
+            Ok(_) => Outcome::Done {
+                task: None,
+                created: None,
+            },
             Err(e) => Outcome::from_error(e),
         },
         Write::CreateMeeting { request } => meeting(client.create_meeting(request).await),
@@ -187,7 +220,13 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
 
 fn meeting(res: Result<MeetingWriteResult, ClientError>) -> Outcome {
     match res {
-        Ok(r) => Outcome::from_status(r.status, r.error, Some(r.outbox_id)),
+        Ok(r) => match Outcome::from_status(r.status, r.error, Some(r.outbox_id)) {
+            Outcome::Done { .. } => Outcome::Done {
+                task: None,
+                created: r.meeting.map(|m| m.meeting_ref),
+            },
+            other => other,
+        },
         Err(e) => Outcome::from_error(e),
     }
 }
@@ -341,7 +380,7 @@ mod tests {
         let client = HubClient::new(&server.uri(), "t", Duration::from_secs(5));
         assert!(matches!(
             send(&client, &update("sent")).await,
-            Outcome::Done { task: Some(_) }
+            Outcome::Done { task: Some(_), .. }
         ));
         assert_eq!(
             send(&client, &update("queued")).await,
@@ -354,5 +393,35 @@ mod tests {
             send(&client, &update("down")).await,
             Outcome::Retry(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_create_answers_with_the_new_tasks_ref() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/tasks"))
+            .and(body_partial_json(json!({ "title": "Buy chalk", "idempotency_key": "k" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({ "status": "sent", "outbox_id": 2, "task": crate::views::tests::task("notion:personal:d1:new", None, None) }),
+            ))
+            .mount(&server)
+            .await;
+        let client = HubClient::new(&server.uri(), "t", Duration::from_secs(5));
+        let write = Write::CreateTask {
+            request: CreateTaskRequest {
+                title: "Buy chalk".into(),
+                project: Some("home".into()),
+                idempotency_key: Some("k".into()),
+                ..CreateTaskRequest::default()
+            },
+        };
+        assert_eq!(write.target(), "new:k");
+        match send(&client, &write).await {
+            Outcome::Done { created, task } => {
+                assert_eq!(created.as_deref(), Some("notion:personal:d1:new"));
+                assert!(task.is_some());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

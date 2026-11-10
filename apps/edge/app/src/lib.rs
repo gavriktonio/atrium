@@ -24,7 +24,9 @@ mod token;
 use std::sync::Arc;
 use std::time::Duration;
 
-use atrium_edge_client::{Dashboard, HubClient, Settings, SharedClient, Store, WriteQueue};
+use atrium_edge_client::{
+    Dashboard, FilePrefs, HubClient, Settings, SharedClient, Store, WriteQueue,
+};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tracing_subscriber::EnvFilter;
@@ -172,6 +174,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         settings: settings_path.clone(),
         data_dir: data_dir.clone(),
         options: options_path.clone(),
+        prefs: Arc::new(FilePrefs::new(data_dir.join("prefs.json"))),
     });
     tauri::async_runtime::spawn(dash.run_live());
 
@@ -233,6 +236,10 @@ pub fn run() {
         dashboard::dash_peek,
         dashboard::dash_refresh,
         dashboard::dash_update_task,
+        dashboard::dash_create_task,
+        dashboard::dash_cancel,
+        dashboard::dash_prefs,
+        dashboard::dash_save_prefs,
         dashboard::dash_create_meeting,
         dashboard::dash_update_meeting,
         dashboard::dash_delete_meeting,
@@ -252,6 +259,10 @@ pub fn run() {
         dashboard::dash_peek,
         dashboard::dash_refresh,
         dashboard::dash_update_task,
+        dashboard::dash_create_task,
+        dashboard::dash_cancel,
+        dashboard::dash_prefs,
+        dashboard::dash_save_prefs,
         dashboard::dash_create_meeting,
         dashboard::dash_update_meeting,
         dashboard::dash_delete_meeting,

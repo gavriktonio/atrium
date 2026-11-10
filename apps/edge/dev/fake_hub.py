@@ -14,17 +14,26 @@ Emulator: pair with  atrium://pair?hub=http%3A%2F%2F10.0.2.2%3A7411&token=dev
 
 Any bearer token is accepted except `refuse`, which gets 401 (to test
 pairing errors), and `nocal`, which may not read calendars (403 on
-/v1/meetings, as an older token). Tasks whose title contains "read-only"
-live in the read-only work account. Calendars: a Notion "Team calendar"
+/v1/meetings, as an older token). The "Team hiring" project is read-only,
+so its writes are refused (409). Calendars: a Notion "Team calendar"
 (work) and a Google "Personal" calendar with one invitation that cannot be
-edited. Nothing here is real data.
+edited, with entries over about five weeks.
+
+    --queued     task writes answer "queued" and finish a few seconds later
+                 (write.finished), to see the "Saving" mark
+    --many N     add N filler tasks to one project, to go past the 200-task
+                 limit of tasks.list
+
+Nothing here is real data.
 """
 
 import argparse
+import hashlib
 import json
 import queue
 import re
 import threading
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,26 +50,63 @@ def now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def ago(days, hours=0):
+    t = datetime.now(timezone.utc) - timedelta(days=days, hours=hours)
+    return t.isoformat().replace("+00:00", "Z")
+
+
+OPTS = argparse.Namespace(queued=False, many=0)
+
+
 def container(account, db):
     return {"connector": "notion", "account": account, "container_id": db}
 
 
 PEOPLE = [
     {"id": "alex", "name": "Alex Doe"},
-    {"id": "ana", "name": "Ana"},
-    {"id": "sam", "name": "Sam"},
-    {"id": "priya", "name": "Priya"},
+    {"id": "ana", "name": "Ana Lind"},
+    {"id": "sam", "name": "Sam Okafor"},
+    {"id": "priya", "name": "Priya Raman"},
+    {"id": "jonas", "name": "Jonas Berg"},
+    {"id": "mei", "name": "Mei Chen"},
 ]
 ME = "alex"
 
-# id, name, account, database id, writable, people
+# id, name, account, database id, writable, people (empty: the database has
+# no people field, as personal ones usually do)
 PROJECTS = [
-    ("atrium", "Atrium", "personal", "d1", True, ["alex"]),
+    ("atrium", "Atrium", "personal", "d1", True, []),
     ("flat", "Flat move", "personal", "d2", True, ["alex", "ana"]),
-    ("northwind", "Northwind app", "work", "d3", True, ["alex", "sam", "priya"]),
+    ("garden", "Allotment", "personal", "d5", True, []),
+    ("money", "Household finances", "personal", "d6", True, []),
+    ("northwind", "Northwind app", "work", "d3", True, ["alex", "sam", "priya", "mei"]),
+    ("orbit", "Orbit research platform", "work", "d7", True, ["alex", "jonas", "mei"]),
     ("hiring", "Team hiring", "work", "d4", False, ["alex", "priya"]),
 ]
 PROJ = {p[0]: p for p in PROJECTS}
+
+SIMPLE = [
+    {"name": "Not started", "status": "todo", "group": "To-do", "color": "default"},
+    {"name": "In progress", "status": "in_progress", "group": "In progress", "color": "blue"},
+    {"name": "Blocked", "status": "blocked", "group": "In progress", "color": "red"},
+    {"name": "Done", "status": "done", "group": "Complete", "color": "green"},
+    {"name": "Cancelled", "status": "cancelled", "group": "Complete", "color": "gray"},
+]
+TEAM = [
+    {"name": "Backlog", "status": "todo", "group": "To-do", "color": "default"},
+    {"name": "To do", "status": "todo", "group": "To-do", "color": "gray"},
+    {"name": "In progress", "status": "in_progress", "group": "In progress", "color": "blue"},
+    {"name": "In review", "status": "in_progress", "group": "In progress", "color": "purple"},
+    {"name": "Waiting for feedback", "status": "blocked", "group": "In progress", "color": "orange"},
+    {"name": "Done", "status": "done", "group": "Complete", "color": "green"},
+    {"name": "Won't do", "status": "cancelled", "group": "Complete", "color": "gray"},
+]
+STATUSES = {"northwind": TEAM, "orbit": TEAM}
+PREFIX = {"atrium": "ATR", "flat": "FLAT", "garden": "GARD", "money": "MON", "northwind": "NW", "orbit": "ORB", "hiring": "HIRE"}
+
+
+def statuses(project):
+    return STATUSES.get(project, SIMPLE)
 
 
 def db_ref(project_id):
@@ -69,38 +115,88 @@ def db_ref(project_id):
 
 
 TASKS = {}
+BODIES = {}
+CREATED = {}  # idempotency key -> ref, so a retried create makes no second task
 
 
 def add_task(title, project, due, **kw):
     n = len(TASKS) + 1
-    _, _, account, _, writable, _ = PROJ[project]
+    _, _, account, _, writable, people = PROJ[project]
     ref = f"{db_ref(project)}:t{n}"
+    status = kw.get("status", "todo")
+    option = kw.get("option") or next((o["name"] for o in statuses(project) if o["status"] == status), None)
     TASKS[ref] = {
         "ref": ref,
+        "key": f"{PREFIX[project]}-{sum(1 for t in TASKS.values() if t['project'] == project) + 1}",
         "title": title,
-        "status": kw.get("status", "todo"),
+        "status": status,
+        "status_option": option,
         "priority": kw.get("priority", "medium"),
         "due": due,
         "project": project,
-        "assignees": kw.get("assignees", [ME]),
+        "assignees": kw.get("assignees", [ME] if people else []),
         "account": account,
         "writable": writable,
         "url": f"https://www.notion.so/example-{n}",
-        "updated_at": now(),
+        "updated_at": kw.get("updated", now()),
+        "properties": kw.get("properties", {}),
     }
+    if "body" in kw:
+        BODIES[ref] = kw["body"]
+    return ref
 
 
-add_task("Send Northwind the sprint demo recording", "northwind", day(-3), priority="high")
+# Personal: no people field, so these are yours unassigned.
+add_task("Write ADR 0013: the Atrium app", "atrium", day(0), status="in_progress", priority="high",
+         body="Draft is in the repo.\n\n- [x] Context\n- [x] Decision\n- [ ] Consequences\n- [ ] Link it from the index")
+add_task("Try the Android build on the emulator", "atrium", day(2), updated=ago(3))
+add_task("Set up Tailscale on the phone", "atrium", None, priority="low", updated=ago(40))
+add_task("Rotate the hub's backup key", "atrium", None, priority="high", updated=ago(20))
+add_task("Sketch the weekly review screen", "atrium", None, status="in_progress", updated=ago(18))
+add_task("Read the SQLite WAL notes", "atrium", None, priority="low", updated=ago(2))
+add_task("Clean up old cache folders", "atrium", None, status="done", updated=ago(0, 2))
+add_task("Fix the tray icon in dark mode", "atrium", None, status="done", updated=ago(3))
 add_task("Book movers for the 28th", "flat", day(-1), priority="urgent", assignees=["alex", "ana"])
-add_task("Review Sam's onboarding PR", "northwind", day(0), status="in_progress")
-add_task("Write ADR 0013: the Atrium app", "atrium", day(0), status="in_progress", priority="high")
 add_task("Call the bank about the deposit", "flat", day(0))
-add_task("Prepare the interview loop for the Android role", "hiring", day(0), assignees=["alex", "priya"])
-add_task("Try the Android build on the emulator", "atrium", day(2))
-add_task("Draft the Q1 roadmap for Northwind", "northwind", day(4), priority="high", assignees=["alex", "sam"])
 add_task("Order shelves for the hallway", "flat", day(6), priority="low", assignees=["ana"])
-add_task("Staging API keys from Northwind IT", "northwind", None, status="blocked", priority="high", assignees=["sam"])
-add_task("Set up Tailscale on the phone", "atrium", None, priority="low")
+add_task("Measure the bedroom for the wardrobe", "flat", None, assignees=["ana"], updated=ago(9))
+add_task("Cancel the old internet contract", "flat", day(12), priority="high", assignees=[])
+add_task("Pack the books", "flat", None, status="in_progress", assignees=["alex", "ana"], updated=ago(1))
+add_task("Sow the broad beans", "garden", day(-4), priority="medium", updated=ago(12))
+add_task("Fix the shed door", "garden", None, priority="low", updated=ago(45))
+add_task("Order seed potatoes", "garden", day(9))
+add_task("Pay the allotment fee", "money", day(-2), priority="urgent", updated=ago(6))
+add_task("Send the invoices to the accountant", "money", day(0), priority="high")
+add_task("Compare home insurance quotes", "money", None, priority="high", status="blocked", updated=ago(16),
+         body="Waiting for the second quote.\n\n- [x] Ask three insurers\n- [ ] Compare the excess")
+add_task("File the October receipts", "money", day(3))
+add_task("Close the old savings account", "money", None, status="cancelled", updated=ago(2))
+# Work: people fields.
+add_task("Send Northwind the sprint demo recording", "northwind", day(-3), priority="high", updated=ago(4))
+add_task("Review Sam's onboarding PR", "northwind", day(0), status="in_progress", option="In review",
+         properties={"Estimate": 2, "Sprint": "Sprint 14"},
+         body="## Checklist\n\n- [x] Read the description\n- [x] Run it locally\n- [ ] Leave comments\n\nLinks: [the PR](https://example.org/pr/12)")
+add_task("Draft the Q1 roadmap for Northwind", "northwind", day(4), priority="high", assignees=["alex", "sam"],
+         properties={"Estimate": 5, "Sprint": "Sprint 15"})
+add_task("Staging API keys from Northwind IT", "northwind", None, status="blocked", option="Waiting for feedback",
+         priority="high", assignees=["sam"], updated=ago(21))
+add_task("Fix login redirect on Android", "northwind", day(1), status="in_progress", priority="urgent", assignees=["priya"])
+add_task("Write release notes for 2.4", "northwind", day(5), assignees=["mei"])
+add_task("Profile the dashboard query", "northwind", None, status="in_progress", assignees=["sam"], updated=ago(15))
+add_task("Decide on the analytics vendor", "northwind", None, priority="high", assignees=[], updated=ago(33))
+add_task("Rename the billing events", "northwind", None, priority="low", assignees=["mei"], option="Backlog", updated=ago(50))
+add_task("Ship the offline banner", "northwind", None, status="done", assignees=["priya"], updated=ago(1))
+add_task("Update the API client", "northwind", None, status="done", assignees=["alex"], updated=ago(0, 5))
+add_task("Plan the pilot interviews", "orbit", day(2), priority="high", assignees=["alex", "jonas"],
+         body="| a | table |\n\nThis body has a table, so it is read-only here.")
+add_task("Clean the survey export", "orbit", day(-1), assignees=["mei"])
+add_task("Compare the two sampling methods", "orbit", None, status="in_progress", assignees=["jonas"], updated=ago(4))
+add_task("Book the lab for December", "orbit", day(8), priority="low", assignees=["alex"])
+add_task("Draft the ethics form", "orbit", None, assignees=["alex"], updated=ago(31))
+add_task("Summarise the literature notes", "orbit", None, status="done", assignees=["jonas"], updated=ago(6))
+add_task("Prepare the interview loop for the Android role", "hiring", day(0), assignees=["alex", "priya"])
+add_task("Read-only: send the take-home to the candidate", "hiring", day(1), assignees=["priya"])
+add_task("Write the job post for the data role", "hiring", None, status="in_progress", assignees=["alex"], updated=ago(17))
 
 
 def capture_origin(text, app, before="", after=""):
@@ -163,6 +259,24 @@ SUGGESTIONS = dict(
             assignees=["alex"],
         ),
         suggestion(
+            "Send the meeting notes to Jonas",
+            "orbit",
+            {"kind": "meeting", "note_id": "note-1", "event_id": None},
+            [guess("project", "orbit", 0.95, "from an Orbit meeting"), guess("due", day(1), 0.8, "by tomorrow"),
+             guess("assignees", ["alex"], 0.9, "named in the note")],
+            due=day(1),
+            priority="medium",
+            assignees=["alex"],
+        ),
+        suggestion(
+            "Renew the bike insurance",
+            "money",
+            capture_origin("your bike insurance ends on the 30th", "Mail", "Hello, ", ". Renew online."),
+            [guess("project", "money", 0.71), guess("due", day(18), 0.6, "ends on the 30th")],
+            due=day(18),
+            priority="low",
+        ),
+        suggestion(
             "Update the roadmap after ADR 0013 merges",
             "atrium",
             {"kind": "agent", "client": "claude-code"},
@@ -209,7 +323,8 @@ def projects():
         ],
         "databases": [
             {"ref": db_ref(p[0]), "name": f"{p[1]} · Tasks", "account": p[2], "project": p[0],
-             "writable": p[4], "people": p[5]}
+             "writable": p[4], "people": p[5] if p[4] else [], "key_prefix": PREFIX[p[0]],
+             "statuses": statuses(p[0])}
             for p in PROJECTS
         ],
         "people": PEOPLE,
@@ -217,15 +332,44 @@ def projects():
     }
 
 
+def database(ref):
+    p = next((p for p in PROJECTS if db_ref(p[0]) == ref), None)
+    if not p:
+        return None
+    props = [
+        {"name": "Name", "type": "title", "field": "title", "writable": p[4]},
+        {"name": "Status", "type": "status", "field": "status", "writable": p[4],
+         "options": [{"name": o["name"], "color": o["color"]} for o in statuses(p[0])]},
+        {"name": "Priority", "type": "select", "field": "priority", "writable": p[4]},
+        {"name": "Due", "type": "date", "field": "due", "writable": p[4]},
+    ]
+    if p[5]:
+        props.append({"name": "Assignee", "type": "people", "field": "assignee", "writable": p[4]})
+    if p[0] in ("northwind", "orbit"):
+        props += [
+            {"name": "Estimate", "type": "number", "writable": p[4]},
+            {"name": "Sprint", "type": "select", "writable": p[4],
+             "options": [{"name": n, "color": "default"} for n in ("Sprint 14", "Sprint 15", "Sprint 16")]},
+            {"name": "Created", "type": "created_time", "writable": False},
+        ]
+    return {**next(d for d in projects()["databases"] if d["ref"] == ref), "properties": props}
+
+
 def open_task(t):
     return t["status"] not in ("done", "cancelled")
+
+
+def listed(t):
+    """Lists leave the other properties out, as the hub does."""
+    return {k: v for k, v in t.items() if k != "properties"}
 
 
 def list_tasks(q):
     get = lambda k: q.get(k, [None])[0]
     out = [t for t in TASKS.values() if get("include_done") == "true" or open_task(t)]
-    if get("project"):
-        out = [t for t in out if t["project"] == get("project")]
+    for k in ("project", "account"):
+        if get(k):
+            out = [t for t in out if t[k] == get(k)]
     if get("assignee"):
         who = ME if get("assignee") == "me" else get("assignee")
         out = [t for t in out if who in t["assignees"]]
@@ -235,9 +379,69 @@ def list_tasks(q):
         out = [t for t in out if t["due"] and t["due"] <= get("due_on_or_before")]
     if get("text"):
         out = [t for t in out if get("text").lower() in t["title"].lower()]
+    out.sort(key=lambda t: t["updated_at"], reverse=True)
     out.sort(key=lambda t: (t["due"] is None, t["due"] or ""))
-    limit = int(get("limit") or 50)
-    return {"tasks": out[:limit], "truncated": len(out) > limit}
+    limit = min(int(get("limit") or 50), 200)
+    return {"tasks": [listed(t) for t in out[:limit]], "truncated": len(out) > limit}
+
+
+def edited_days(t):
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(t["updated_at"].replace("Z", "+00:00"))).days
+
+
+def review(q):
+    get = lambda k: q.get(k, [None])[0]
+    project = get("project")
+    if project not in PROJ:
+        return None
+    stale, idle, done_days = int(get("stale_days") or 30), int(get("idle_days") or 14), int(get("done_days") or 14)
+    has_people = bool(PROJ[project][5])
+    mine = [t for t in TASKS.values() if t["project"] == project]
+    opened = [t for t in mine if open_task(t)]
+    flagged = []
+    for t in opened:
+        w = []
+        e = edited_days(t)
+        if t["due"] and t["due"] < day(0):
+            w.append("overdue")
+        if e >= stale:
+            w.append("stale")
+        if has_people and not t["assignees"]:
+            w.append("unassigned")
+        if t["priority"] in ("urgent", "high") and e >= idle:
+            w.append("idle_priority")
+        if t["status"] == "in_progress" and e >= idle:
+            w.append("idle_in_progress")
+        if t["status"] == "blocked":
+            w.append("blocked")
+        if w:
+            flagged.append({**listed(t), "warnings": w})
+    people = {}
+    for t in opened:
+        for a in t["assignees"]:
+            p = people.setdefault(a, {"person": a, "open": 0, "in_progress": 0})
+            p["open"] += 1
+            p["in_progress"] += t["status"] == "in_progress"
+    done = sorted((t for t in mine if not open_task(t) and edited_days(t) < done_days),
+                  key=lambda t: t["updated_at"], reverse=True)
+    count = lambda s: sum(1 for t in opened if t["status"] == s)
+    return {
+        "project": project, "date": day(0), "stale_days": stale, "idle_days": idle, "done_days": done_days,
+        "counts": {"open": len(opened), "todo": count("todo"), "in_progress": count("in_progress"),
+                   "blocked": count("blocked"), "no_status": 0, "no_due": sum(1 for t in opened if not t["due"]),
+                   "unassigned": sum(1 for f in flagged if "unassigned" in f["warnings"])},
+        "people": sorted(people.values(), key=lambda p: -p["open"]),
+        "flagged": flagged, "recently_done": [listed(t) for t in done[:50]],
+        "recently_done_truncated": len(done) > 50,
+    }
+
+
+def body_of(ref):
+    md = BODIES.get(ref, "")
+    editable = "| a |" not in md
+    return {"ref": ref, "markdown": md, "editable": editable,
+            "reason": None if editable else "the page has a table",
+            "version": hashlib.sha1(md.encode()).hexdigest()[:12]}
 
 
 # ---- Calendars (ADR 0016) ----
@@ -290,14 +494,31 @@ def add_meeting(title, cal, start, end, all_day=False, **kw):
     return ref
 
 
-add_meeting("Northwind standup", "notion:work:cal1", at(0, 9, 30), at(0, 9, 45), kind="meeting", attendees=["alex", "sam"])
+for n in range(-7, 29):
+    if (TODAY + timedelta(days=n)).weekday() < 5:
+        add_meeting("Northwind standup", "notion:work:cal1", at(n, 9, 30), at(n, 9, 45), kind="meeting",
+                    attendees=["alex", "sam", "priya"])
 add_meeting("Sprint review", "notion:work:cal1", at(0, 15), at(0, 16), kind="meeting", location="Room Atlas")
+add_meeting("Office day", "google:personal:you@example.org", at(0, 9), at(0, 17), url="https://calendar.google.com/e0")
+add_meeting("Lunch with Ana", "google:personal:you@example.org", at(0, 12, 30), at(0, 13, 30), location="Café Noord",
+            url="https://calendar.google.com/e3")
 add_meeting("Dentist", "google:personal:you@example.org", at(1, 8, 30), at(1, 9), url="https://calendar.google.com/e1")
 add_meeting("Board update", "google:personal:you@example.org", at(2, 17), at(2, 18), writable=False,
             attendees=["email:boss@example.org"], url="https://calendar.google.com/e2")
+add_meeting("Orbit pilot kickoff", "notion:work:cal1", at(2, 10), at(2, 11, 30), kind="meeting", project="orbit",
+            attendees=["alex", "jonas", "mei"])
+add_meeting("Interview: Android role", "notion:work:cal1", at(3, 11), at(3, 12), kind="meeting", project="hiring")
 add_meeting("Northwind release", "notion:work:cal1", day(4), day(4), all_day=True, kind="deadline")
 add_meeting("Ana's holiday", "notion:work:cal1", day(6), day(9), all_day=True, kind="time_off", project=None)
-add_meeting("Interview: Android role", "notion:work:cal1", at(3, 11), at(3, 12), kind="meeting", project="hiring")
+add_meeting("Climbing", "google:personal:you@example.org", at(-2, 18), at(-2, 20), url="https://calendar.google.com/e4")
+add_meeting("Climbing", "google:personal:you@example.org", at(5, 18), at(5, 20), url="https://calendar.google.com/e5")
+add_meeting("Moving day", "google:personal:you@example.org", day(11), day(11), all_day=True, url="https://calendar.google.com/e6")
+add_meeting("Retro", "notion:work:cal1", at(10, 14), at(10, 15), kind="meeting")
+add_meeting("Orbit lab session", "notion:work:cal1", at(16, 9), at(16, 12), kind="meeting", project="orbit")
+add_meeting("Quarter planning", "notion:work:cal1", at(23, 10), at(23, 16), kind="meeting", location="Room Atlas")
+add_meeting("Northwind 2.5 deadline", "notion:work:cal1", day(30), day(30), all_day=True, kind="deadline")
+add_meeting("Allotment open day", "google:personal:you@example.org", at(34, 11), at(34, 15),
+            url="https://calendar.google.com/e7")
 
 
 def meetings_changed(ref):
@@ -401,10 +622,21 @@ class Hub(BaseHTTPRequestHandler):
             return self.send_json({"date": day(0), "timezone": "Europe/Berlin", "me": ME, "tasks": tasks})
         if p == "/v1/tasks":
             return self.send_json(list_tasks(q))
+        if p == "/v1/tasks/review":
+            r = review(q)
+            return self.send_json(r) if r else self.error(404, "no such project")
+        m = re.fullmatch(r"/v1/tasks/(.+)/body", p)
+        if m:
+            ref = unquote(m.group(1))
+            return self.send_json(body_of(ref)) if ref in TASKS else self.error(404, "no such task")
         m = re.fullmatch(r"/v1/tasks/(.+)", p)
         if m:
             t = TASKS.get(unquote(m.group(1)))
             return self.send_json(t) if t else self.error(404, "no such task")
+        m = re.fullmatch(r"/v1/databases/(.+)", p)
+        if m:
+            d = database(unquote(m.group(1)))
+            return self.send_json(d) if d else self.error(404, "no such database")
         if p == "/v1/projects":
             return self.send_json(projects())
         if p == "/v1/form-options":
@@ -497,14 +729,42 @@ class Hub(BaseHTTPRequestHandler):
         if not t["writable"]:
             return self.error(409, f"account {t['account']!r} is read-only: the hub never writes to it")
         change = self.body()
+        if change.get("status") and change.get("status_option"):
+            return self.error(400, "give status or status_option, not both")
+        if change.get("body") is not None and change.get("body_version") not in (None, body_of(t["ref"])["version"]):
+            return self.error(409, "the page body changed in Notion since it was read")
+        if change.get("body") is not None and not body_of(t["ref"])["editable"]:
+            return self.error(409, "this page body cannot be replaced from Atrium")
+        apply = lambda: self.apply_task(t, change)
+        if OPTS.queued:
+            outbox = int(time.time() * 1000) % 100000
+            threading.Timer(3, lambda: (apply(), emit({"type": "write.finished", "outbox_id": outbox,
+                                                        "account": t["account"], "status": "sent",
+                                                        "task": t["ref"]}))).start()
+            return self.send_json({"status": "queued", "outbox_id": outbox})
+        apply()
+        self.send_json({"status": "sent", "task": t, "outbox_id": len(TASKS) + 100})
+
+    def apply_task(self, t, change):
         for k in ("title", "status", "priority", "due", "assignees"):
             if change.get(k) is not None:
                 t[k] = change[k]
+        if change.get("status"):
+            t["status_option"] = next((o["name"] for o in statuses(t["project"]) if o["status"] == change["status"]), None)
+        if change.get("status_option"):
+            o = next((o for o in statuses(t["project"]) if o["name"].lower() == change["status_option"].lower()), None)
+            if o:
+                t["status_option"], t["status"] = o["name"], o["status"]
         if change.get("clear_due"):
             t["due"] = None
+        for k, v in (change.get("properties") or {}).items():
+            t["properties"][k] = v
+        if change.get("body") is not None:
+            BODIES[t["ref"]] = change["body"]
+        if change.get("append_body"):
+            BODIES[t["ref"]] = (BODIES.get(t["ref"], "").rstrip() + "\n\n" + change["append_body"]).strip()
         t["updated_at"] = now()
         task_changed(t["ref"])
-        self.send_json({"status": "sent", "task": t, "outbox_id": len(TASKS) + 100})
 
     def do_POST(self):
         if not self.authorized():
@@ -530,6 +790,27 @@ class Hub(BaseHTTPRequestHandler):
             emit({"type": "suggestion.updated", "id": s["id"], "status": "accepted", "account": None})
             task_changed(ref)
             return self.send_json({"status": "sent", "url": TASKS[ref]["url"], "error": None})
+        if p == "/v1/tasks":
+            req = self.body()
+            project = req.get("project") or next((x[0] for x in PROJECTS if db_ref(x[0]) == req.get("database")), None)
+            if project not in PROJ:
+                return self.error(404, "no such project or database")
+            if not PROJ[project][4]:
+                return self.error(409, f"account {PROJ[project][2]!r} is read-only: the hub never writes to it")
+            if not (req.get("title") or "").strip():
+                return self.error(400, "a task needs a title")
+            existing = CREATED.get(req.get("idempotency_key") or "")
+            if existing:
+                return self.send_json({"status": "sent", "task": listed(TASKS[existing]), "outbox_id": 1})
+            ref = add_task(req["title"].strip(), project, req.get("due"), status=req.get("status") or "todo",
+                           priority=req.get("priority"), assignees=req.get("assignees") or [],
+                           option=req.get("status_option"))
+            if req.get("idempotency_key"):
+                CREATED[req["idempotency_key"]] = ref
+            if req.get("body"):
+                BODIES[ref] = req["body"]
+            task_changed(ref)
+            return self.send_json({"status": "sent", "task": listed(TASKS[ref]), "outbox_id": len(TASKS) + 400})
         if p == "/v1/meetings":
             req = self.body()
             cal = CAL.get(req.get("calendar") or "")
@@ -592,7 +873,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=7411)
+    ap.add_argument("--queued", action="store_true", help="task writes finish a few seconds after they are sent")
+    ap.add_argument("--many", type=int, default=0, help="add this many filler tasks to Northwind")
     a = ap.parse_args()
+    OPTS.queued, OPTS.many = a.queued, a.many
+    for i in range(a.many):
+        add_task(f"Filler task {i + 1}", "northwind", None, priority="low", assignees=["mei"], updated=ago(i % 40))
     print(f"fake hub on http://{a.host}:{a.port} (any token but 'refuse')", flush=True)
     ThreadingHTTPServer((a.host, a.port), Hub).serve_forever()
 
