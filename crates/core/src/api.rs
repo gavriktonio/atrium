@@ -18,6 +18,7 @@
 //! | `POST /v1/debug/llm-input` | [`LlmInputRequest`] | [`LlmInput`] |
 //! | `GET /v1/today` | | [`TodayResponse`] |
 //! | `GET /v1/tasks?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&limit=` | | [`TaskList`] |
+//! | `GET /v1/tasks/review?project=&stale_days=&idle_days=&done_days=` | | [`TaskReview`] |
 //! | `GET /v1/tasks/{ref}` | | [`TaskItem`] |
 //! | `POST /v1/tasks` | [`CreateTaskRequest`] | [`WriteResult`] |
 //! | `PATCH /v1/tasks/{ref}` | [`UpdateTaskRequest`] | [`WriteResult`] |
@@ -307,6 +308,104 @@ pub struct TaskList {
     pub tasks: Vec<TaskItem>,
     /// More tasks matched than `limit`.
     pub truncated: bool,
+}
+
+/// Parameters of `GET /v1/tasks/review`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskReviewQuery {
+    /// A project id from `GET /v1/projects`.
+    pub project: ProjectId,
+    /// An open task is `stale` after this many days without an edit
+    /// (default 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_days: Option<u32>,
+    /// A high-priority or in-progress open task is idle after this many
+    /// days without an edit (default 14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_days: Option<u32>,
+    /// Done and cancelled tasks edited within this many days are listed as
+    /// recently done (default 14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_days: Option<u32>,
+}
+
+/// Why [`TaskReview`] flags an open task. Each one is a plain fact about
+/// the task's fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TaskWarning {
+    /// Due before today.
+    Overdue,
+    /// No edit for `stale_days` or more.
+    Stale,
+    /// Nobody assigned, in a database that has an assignee field.
+    Unassigned,
+    /// Urgent or high priority, and no edit for `idle_days` or more.
+    IdlePriority,
+    /// In progress, and no edit for `idle_days` or more.
+    IdleInProgress,
+    /// Status `blocked`.
+    Blocked,
+}
+
+/// An open task with the warnings that apply to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewedTask {
+    #[serde(flatten)]
+    pub task: TaskItem,
+    pub warnings: Vec<TaskWarning>,
+}
+
+/// Open tasks in a [`TaskReview`] by status and by what they lack.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewCounts {
+    pub open: usize,
+    pub todo: usize,
+    pub in_progress: usize,
+    pub blocked: usize,
+    /// Open tasks without a status.
+    pub no_status: usize,
+    pub no_due: usize,
+    /// Open tasks flagged `unassigned`.
+    pub unassigned: usize,
+}
+
+/// One person's open tasks in a [`TaskReview`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PersonLoad {
+    pub person: PersonId,
+    pub open: usize,
+    pub in_progress: usize,
+}
+
+/// `GET /v1/tasks/review`: what in a project's task list needs attention,
+/// computed from the cached fields alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskReview {
+    pub project: ProjectId,
+    /// Today in the hub's time zone; the day counts are relative to it.
+    pub date: NaiveDate,
+    pub stale_days: u32,
+    pub idle_days: u32,
+    pub done_days: u32,
+    pub counts: ReviewCounts,
+    /// Open tasks per assignee, most first.
+    pub people: Vec<PersonLoad>,
+    /// Open tasks with at least one warning, by due date (undated last),
+    /// then most recently edited.
+    pub flagged: Vec<ReviewedTask>,
+    /// Done and cancelled tasks last edited within `done_days`, most recent
+    /// first. The hub keeps no history, so this is the last edit, not the
+    /// day the task was finished.
+    pub recently_done: Vec<TaskItem>,
+    /// More recently done tasks than the 50 listed.
+    pub recently_done_truncated: bool,
 }
 
 /// A task database in [`ProjectsResponse`].

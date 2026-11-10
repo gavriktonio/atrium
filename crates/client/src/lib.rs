@@ -11,8 +11,8 @@ use std::time::Duration;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
     CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
-    UpdateTaskRequest, WriteResult,
+    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -177,6 +177,12 @@ impl HubClient {
     /// `tasks.list`
     pub async fn list_tasks(&self, q: &TaskListQuery) -> Result<TaskList> {
         self.call::<_, (), _>(Method::GET, "/v1/tasks", Some(q), None)
+            .await
+    }
+
+    /// `tasks.review`
+    pub async fn review_tasks(&self, q: &TaskReviewQuery) -> Result<TaskReview> {
+        self.call::<_, (), _>(Method::GET, "/v1/tasks/review", Some(q), None)
             .await
     }
 

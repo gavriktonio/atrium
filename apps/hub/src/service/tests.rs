@@ -8,7 +8,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use atrium_core::config::Config;
-use atrium_core::model::{ContainerRef, Identity, Person, Project, SourceRef, Task, TaskStatus};
+use atrium_core::model::{
+    ContainerRef, Identity, Person, Priority, Project, SourceRef, Task, TaskStatus,
+};
 use atrium_notion::client::ClientOptions;
 use atrium_notion::content::{RenderLimits, Rendered};
 use atrium_notion::{NotionClient, NotionConnector, NotionOptions};
@@ -572,6 +574,7 @@ async fn reads_need_a_tasks_read_scope() {
     for uri in [
         "/v1/today",
         "/v1/tasks",
+        "/v1/tasks/review?project=home",
         "/v1/projects",
         "/v1/sync-status",
         "/v1/events",
@@ -590,6 +593,111 @@ async fn reads_need_a_tasks_read_scope() {
     assert!(body["tasks"].as_array().unwrap().is_empty());
     let (_, body) = s.call("GET", "/v1/tasks", &ghost, None).await;
     assert!(body["tasks"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_flags_open_tasks_by_their_fields_alone() {
+    let s = setup().await;
+    let ago = |d: i64| Utc::now() - chrono::Duration::days(d);
+    let add = |id: &str, title: &str, f: &dyn Fn(&mut Task)| {
+        let mut t = task(&s.personal, id, title, None);
+        t.project = Some("home".into());
+        t.updated_at = ago(1);
+        f(&mut t);
+        s.api.tasks.upsert(&t).unwrap();
+    };
+    add("r1", "Fresh", &|_| {});
+    add("r2", "Forgotten", &|t| {
+        t.updated_at = ago(40);
+        t.assignees.clear();
+    });
+    add("r3", "Idle and urgent", &|t| {
+        t.updated_at = ago(20);
+        t.priority = Some(Priority::High);
+        t.status = Some(TaskStatus::InProgress);
+    });
+    add("r4", "Late", &|t| {
+        t.due = Some(s.today - chrono::Duration::days(3))
+    });
+    add("r5", "Stuck", &|t| t.status = Some(TaskStatus::Blocked));
+    add("r6", "Shipped", &|t| {
+        t.updated_at = ago(3);
+        t.status = Some(TaskStatus::Done);
+    });
+    add("r7", "Shipped long ago", &|t| {
+        t.updated_at = ago(100);
+        t.status = Some(TaskStatus::Done);
+    });
+    let reader = s.token("reader", &["tasks:read:personal"]);
+
+    let (status, body) = s
+        .call("GET", "/v1/tasks/review?project=home", &reader, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let flagged: Vec<(String, Value)> = body["flagged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["title"].as_str().unwrap().to_owned(),
+                t["warnings"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flagged,
+        [
+            ("Late".to_owned(), json!(["overdue"])),
+            ("Stuck".to_owned(), json!(["blocked"])),
+            (
+                "Idle and urgent".to_owned(),
+                json!(["idle_priority", "idle_in_progress"])
+            ),
+            ("Forgotten".to_owned(), json!(["stale", "unassigned"])),
+        ]
+    );
+    assert!(body["flagged"][0]["ref"].as_str().unwrap().ends_with(":r4"));
+    assert_eq!(
+        body["counts"],
+        json!({ "open": 5, "todo": 3, "in_progress": 1, "blocked": 1, "no_status": 0,
+                "no_due": 4, "unassigned": 1 })
+    );
+    assert_eq!(
+        body["people"],
+        json!([{ "person": "anton", "open": 4, "in_progress": 1 }])
+    );
+    assert_eq!(titles(&body["recently_done"]), ["Shipped"]);
+    assert_eq!(body["stale_days"], 30);
+    assert_eq!(body["date"], s.today.to_string());
+
+    let (_, body) = s
+        .call(
+            "GET",
+            "/v1/tasks/review?project=home&stale_days=10&idle_days=30",
+            &reader,
+            None,
+        )
+        .await;
+    assert_eq!(body["flagged"][2]["warnings"], json!(["stale"]));
+
+    for (uri, want) in [
+        ("/v1/tasks/review?project=nowhere", StatusCode::BAD_REQUEST),
+        ("/v1/tasks/review", StatusCode::BAD_REQUEST),
+        (
+            "/v1/tasks/review?project=home&stale_days=0",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, body) = s.call("GET", uri, &reader, None).await;
+        assert_eq!(status, want, "{uri}: {body}");
+    }
+    // The project lives in the personal account.
+    let work = s.token("work-reader", &["tasks:read:work"]);
+    let (status, _) = s
+        .call("GET", "/v1/tasks/review?project=home", &work, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -1160,6 +1268,7 @@ async fn mcp_tools_run_as_the_calling_token() {
         [
             "today",
             "list_tasks",
+            "review_tasks",
             "get_task",
             "list_projects",
             "create_task",
@@ -1168,7 +1277,7 @@ async fn mcp_tools_run_as_the_calling_token() {
             "search_context"
         ]
     );
-    let create = &list["tools"][4];
+    let create = &list["tools"][5];
     assert!(create["inputSchema"]["properties"]["due"].is_object());
     assert_eq!(create["inputSchema"]["required"], json!(["title"]));
 

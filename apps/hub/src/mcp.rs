@@ -28,7 +28,7 @@
 use std::sync::Arc;
 
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, TaskListQuery, UpdateTaskRequest,
+    CreateSuggestionRequest, CreateTaskRequest, TaskListQuery, TaskReviewQuery, UpdateTaskRequest,
 };
 use atrium_core::model::{PersonId, Priority, ProjectId, TaskStatus};
 use axum::http::request::Parts;
@@ -198,6 +198,20 @@ struct CreateSuggestionArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ReviewTasksArgs {
+    /// A project id from list_projects.
+    project: ProjectId,
+    /// Days without an edit before an open task is stale (default 30).
+    stale_days: Option<u32>,
+    /// Days without an edit before a high-priority or in-progress task is
+    /// idle (default 14).
+    idle_days: Option<u32>,
+    /// How far back to list done and cancelled tasks (default 14 days).
+    done_days: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SearchArgs {
     /// What to look for, in words.
     query: String,
@@ -211,6 +225,7 @@ struct SearchArgs {
 pub const TOOL_OPS: &[(&str, &str)] = &[
     ("today", "tasks.today"),
     ("list_tasks", "tasks.list"),
+    ("review_tasks", "tasks.review"),
     ("get_task", "tasks.get"),
     ("list_projects", "projects.list"),
     ("create_task", "tasks.create"),
@@ -259,6 +274,16 @@ fn tools() -> Vec<Tool> {
              due_on_or_after (YYYY-MM-DD, inclusive), text (part of the title). Soonest due \
              first; `truncated` means more matched than `limit`. Each task's `ref` can be passed \
              to get_task and update_task unchanged.",
+        )
+        .with_annotations(read_only()),
+        tool::<ReviewTasksArgs>(
+            "review_tasks",
+            "What in one project's task list needs attention, from the tasks' own fields: open \
+             tasks flagged overdue, stale (no edit for stale_days), unassigned, idle_priority \
+             (urgent or high, no edit for idle_days), idle_in_progress or blocked; counts by \
+             status and of tasks without a due date; each person's open tasks; and tasks done \
+             or cancelled within done_days. Call it when reviewing a project or checking its \
+             tasks against notes; matching the notes to tasks is up to you.",
         )
         .with_annotations(read_only()),
         tool::<GetTaskArgs>(
@@ -374,6 +399,19 @@ impl Server {
                 };
                 json_result(
                     self.blocking(p, move |api, p| service::list_tasks(api, p, q))
+                        .await,
+                )
+            }
+            "review_tasks" => {
+                let a: ReviewTasksArgs = args(req)?;
+                let q = TaskReviewQuery {
+                    project: a.project,
+                    stale_days: a.stale_days,
+                    idle_days: a.idle_days,
+                    done_days: a.done_days,
+                };
+                json_result(
+                    self.blocking(p, move |api, p| service::review_tasks(api, p, q))
                         .await,
                 )
             }

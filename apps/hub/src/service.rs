@@ -17,11 +17,14 @@
 use std::fmt;
 
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, HubEvent, PersonOption, ProjectInfo,
-    ProjectsResponse, SearchHit, SearchResponse, TaskItem, TaskList, TaskListQuery, TodayResponse,
+    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, HubEvent, PersonLoad, PersonOption,
+    ProjectInfo, ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskItem,
+    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse,
     UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
 };
-use atrium_core::model::{ContainerRef, PersonId, SourceRef, Task, TaskDraft};
+use atrium_core::model::{
+    ContainerRef, PersonId, Priority, SourceRef, Task, TaskDraft, TaskStatus,
+};
 use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
 use atrium_store::outbox::Enqueued;
 use chrono::Utc;
@@ -41,6 +44,11 @@ pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 200;
 /// Search hits returned without a `limit`, and at most.
 pub const DEFAULT_HITS: usize = 5;
+/// [`review_tasks`] defaults, in days, and the most it accepts.
+pub const STALE_DAYS: u32 = 30;
+pub const IDLE_DAYS: u32 = 14;
+pub const DONE_DAYS: u32 = 14;
+const MAX_DAYS: u32 = 3_650;
 pub const MAX_HITS: usize = 20;
 
 pub const MAX_TITLE: usize = 2_000;
@@ -256,6 +264,135 @@ pub fn list_tasks(api: &Api, p: &Principal, q: TaskListQuery) -> Result<TaskList
     Ok(TaskList {
         tasks: tasks.iter().map(|t| item(api, t)).collect(),
         truncated,
+    })
+}
+
+/// What in a project's task list needs attention: open tasks with
+/// [`TaskWarning`]s, counts, each person's open tasks, and recently done
+/// tasks. Day counts are in `hub.timezone`.
+pub fn review_tasks(api: &Api, p: &Principal, q: TaskReviewQuery) -> Result<TaskReview> {
+    let accounts = readable(api, p)?;
+    let reg = api.registry();
+    let project = q.project.trim().to_owned();
+    if reg.project(&project).is_none() {
+        return bad(format!(
+            "unknown project {project:?}; projects.list has the ids"
+        ));
+    }
+    if let Some(a) = reg.project_account(&project) {
+        p.require(&Scope::TasksRead(Some(a)))?;
+    }
+    let days = |v: Option<u32>, default: u32, name: &str| match v.unwrap_or(default) {
+        d @ 1..=MAX_DAYS => Ok(d),
+        _ => bad(format!("{name} must be between 1 and {MAX_DAYS}")),
+    };
+    let stale_days = days(q.stale_days, STALE_DAYS, "stale_days")?;
+    let idle_days = days(q.idle_days, IDLE_DAYS, "idle_days")?;
+    let done_days = days(q.done_days, DONE_DAYS, "done_days")?;
+    let date = Utc::now().with_timezone(&api.timezone).date_naive();
+    let tasks = if accounts.is_empty() {
+        Vec::new()
+    } else {
+        api.tasks.query(&TaskFilter {
+            accounts,
+            project: Some(project.clone()),
+            include_done: true,
+            ..TaskFilter::default()
+        })?
+    };
+    // A container not synced yet counts as having an assignee field.
+    let no_assignee_field: Vec<ContainerRef> = api
+        .tasks
+        .sync_status()?
+        .into_iter()
+        .filter(|s| s.maps_assignee == Some(false))
+        .map(|s| s.container)
+        .collect();
+    let age = |t: &Task| {
+        (date - t.updated_at.with_timezone(&api.timezone).date_naive())
+            .num_days()
+            .max(0)
+    };
+
+    let mut counts = ReviewCounts::default();
+    let mut people: Vec<PersonLoad> = Vec::new();
+    let mut flagged = Vec::new();
+    let mut done = Vec::new();
+    for t in &tasks {
+        if matches!(t.status, Some(TaskStatus::Done | TaskStatus::Cancelled)) {
+            if age(t) <= i64::from(done_days) {
+                done.push(t);
+            }
+            continue;
+        }
+        counts.open += 1;
+        match t.status {
+            Some(TaskStatus::Todo) => counts.todo += 1,
+            Some(TaskStatus::InProgress) => counts.in_progress += 1,
+            Some(TaskStatus::Blocked) => counts.blocked += 1,
+            _ => counts.no_status += 1,
+        }
+        if t.due.is_none() {
+            counts.no_due += 1;
+        }
+        for a in &t.assignees {
+            let load = match people.iter_mut().find(|l| &l.person == a) {
+                Some(l) => l,
+                None => {
+                    people.push(PersonLoad {
+                        person: a.clone(),
+                        open: 0,
+                        in_progress: 0,
+                    });
+                    people.last_mut().expect("just pushed")
+                }
+            };
+            load.open += 1;
+            load.in_progress += usize::from(t.status == Some(TaskStatus::InProgress));
+        }
+        let idle = age(t) >= i64::from(idle_days);
+        let mut warnings = Vec::new();
+        if t.due.is_some_and(|d| d < date) {
+            warnings.push(TaskWarning::Overdue);
+        }
+        if age(t) >= i64::from(stale_days) {
+            warnings.push(TaskWarning::Stale);
+        }
+        if t.assignees.is_empty() && !no_assignee_field.contains(&t.source.container) {
+            warnings.push(TaskWarning::Unassigned);
+            counts.unassigned += 1;
+        }
+        if idle && matches!(t.priority, Some(Priority::Urgent | Priority::High)) {
+            warnings.push(TaskWarning::IdlePriority);
+        }
+        if idle && t.status == Some(TaskStatus::InProgress) {
+            warnings.push(TaskWarning::IdleInProgress);
+        }
+        if t.status == Some(TaskStatus::Blocked) {
+            warnings.push(TaskWarning::Blocked);
+        }
+        if !warnings.is_empty() {
+            flagged.push(ReviewedTask {
+                task: item(api, t),
+                warnings,
+            });
+        }
+    }
+    people.sort_by(|a, b| b.open.cmp(&a.open).then_with(|| a.person.cmp(&b.person)));
+    done.sort_by_key(|t| std::cmp::Reverse(t.updated_at));
+    let recently_done_truncated = done.len() > DEFAULT_LIMIT;
+    done.truncate(DEFAULT_LIMIT);
+    Ok(TaskReview {
+        project,
+        date,
+        stale_days,
+        idle_days,
+        done_days,
+        counts,
+        people,
+        flagged,
+        recently_done: done.into_iter().map(|t| item(api, t)).collect(),
+        recently_done_truncated,
     })
 }
 

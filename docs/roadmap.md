@@ -85,7 +85,7 @@ Split so a Windows backend can follow (ADR 0009).
 Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](clients.md).
 - [x] Per-client tokens with scopes (`atrium-hub token create|list|revoke`); the M3 token keeps working
 - [x] REST task routes + SSE `/v1/events`, one service layer shared with MCP
-- [x] MCP server at `/mcp` (Streamable HTTP): `today`, `list_tasks`, `get_task`, `list_projects`, `create_task`, `update_task`, `create_suggestion`, `search_context`
+- [x] MCP server at `/mcp` (Streamable HTTP): `today`, `list_tasks`, `review_tasks`, `get_task`, `list_projects`, `create_task`, `update_task`, `create_suggestion`, `search_context`
 - [x] T3 skill (`integrations/skills/atrium`)
 - [ ] Register it in Claude Code / Codex on the Mac and PC (needs port 7410 in the tailnet policy, and a token per client)
 - [ ] Hermes `mcp_servers` entry pointing at Atrium (the user adds it; Atrium never edits Hermes's config)

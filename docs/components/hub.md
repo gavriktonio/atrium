@@ -91,8 +91,21 @@ reserved for the next domains are listed in the ADR.
 Reads never wait for Notion. `sync.rs` copies every task of every mapped
 data source into the local cache every 60 s, incrementally by cursor, with
 an hourly full pass that catches deleted and trashed pages. `today`,
-`list_tasks` and the dashboard read the cache. Sync is read-only, so
-read-only accounts are synced too.
+`list_tasks`, `review_tasks` and the dashboard read the cache. Sync is
+read-only, so read-only accounts are synced too.
+
+`tasks.review` (`GET /v1/tasks/review?project=`) reviews one project's
+list from the cached fields alone. It flags open tasks that are
+`overdue`, `stale` (no edit for 30 days), `unassigned` (only in databases
+whose mapping has an assignee field), `idle_priority` (urgent or high, no
+edit for 14 days), `idle_in_progress` (no edit for 14 days) or `blocked`.
+It also counts open tasks by status and those without a due date, lists
+each person's open tasks, and lists tasks done or cancelled in the last
+14 days. The day limits are query parameters (`stale_days`, `idle_days`,
+`done_days`), counted in `hub.timezone`. The cache holds only each task's
+last edit, with no history, so "stale" means "not edited" and "recently
+done" means "edited recently while done". It leaves duplicates and
+matching tasks to notes to the agent.
 
 ## Write path
 
