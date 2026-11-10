@@ -75,6 +75,9 @@ cd apps/edge/app
 cargo tauri android dev           # on a running emulator or a phone
 cargo tauri android build --debug --apk --target aarch64   # a debug APK to sideload
 ```
+On Windows, keep the checkout path short (for example `C:/atrium`): the
+Android build runs into Windows path length limits. Emulator builds there
+work with Tauri CLI 2.12.4 and NDK 27.1 (`--target x86_64`); CI uses NDK 27.2.
 The Android Studio project in `gen/android` is committed. After changing the
 app identifier or upgrading Tauri, regenerate it (`rm -rf gen/android &&
 cargo tauri android init`) and commit the result.
