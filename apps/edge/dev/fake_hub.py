@@ -17,7 +17,8 @@ pairing errors), and `nocal`, which may not read calendars (403 on
 /v1/meetings, as an older token). The "Team hiring" project is read-only,
 so its writes are refused (409). Calendars: a Notion "Team calendar"
 (work) and a Google "Personal" calendar with one invitation that cannot be
-edited, with entries over about five weeks.
+edited, with entries over about five weeks. "Archive the old statements
+(locked page)" is writable, but the hub refuses every change to it.
 
     --queued     task writes answer "queued" and finish a few seconds later
                  (write.finished), to see the "Saving" mark
@@ -171,6 +172,8 @@ add_task("Compare home insurance quotes", "money", None, priority="high", status
          body="Waiting for the second quote.\n\n- [x] Ask three insurers\n- [ ] Compare the excess")
 add_task("File the October receipts", "money", day(3))
 add_task("Close the old savings account", "money", None, status="cancelled", updated=ago(2))
+# Writable, but every change to it is refused, as when Notion locks a page.
+add_task("Archive the old statements (locked page)", "money", day(5), priority="low")
 # Work: people fields.
 add_task("Send Northwind the sprint demo recording", "northwind", day(-3), priority="high", updated=ago(4))
 add_task("Review Sam's onboarding PR", "northwind", day(0), status="in_progress", option="In review",
@@ -386,7 +389,7 @@ def list_tasks(q):
 
 
 def edited_days(t):
-    return (datetime.now(timezone.utc) - datetime.fromisoformat(t["updated_at"].replace("Z", "+00:00"))).days
+    return (datetime.now(timezone.utc) - instant(t["updated_at"])).days
 
 
 def review(q):
@@ -468,8 +471,13 @@ CAL = {c["ref"]: c for c in CALENDARS}
 MEETINGS = {}
 
 
+def instant(iso):
+    """An RFC 3339 instant; `Z` too, which fromisoformat reads only from Python 3.11."""
+    return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+
+
 def utc_day(iso):
-    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(LOCAL).date().isoformat()
+    return instant(iso).astimezone(LOCAL).date().isoformat()
 
 
 def add_meeting(title, cal, start, end, all_day=False, **kw):
@@ -482,7 +490,7 @@ def add_meeting(title, cal, start, end, all_day=False, **kw):
         end = (date.fromisoformat(last) + timedelta(days=1)).isoformat() + "T00:00:00Z"
     else:
         first = utc_day(start)
-        last = utc_day((datetime.fromisoformat(end.replace("Z", "+00:00")) - timedelta(seconds=1)).isoformat())
+        last = utc_day((instant(end) - timedelta(seconds=1)).isoformat())
     MEETINGS[ref] = {
         "ref": ref, "title": title, "start": start, "end": end, "all_day": all_day,
         "start_date": first, "end_date": last, "kind": kw.get("kind"),
@@ -551,11 +559,11 @@ def times(req, m=None):
         return (f"{first}T00:00:00Z", (date.fromisoformat(last) + timedelta(days=1)).isoformat() + "T00:00:00Z",
                 True, first, last)
     if req.get("start"):
-        s = datetime.fromisoformat(req["start"])
+        s = instant(req["start"])
         if req.get("end"):
-            e = datetime.fromisoformat(req["end"])
+            e = instant(req["end"])
         elif m and not m["all_day"]:
-            length = datetime.fromisoformat(m["end"].replace("Z", "+00:00")) - datetime.fromisoformat(m["start"].replace("Z", "+00:00"))
+            length = instant(m["end"]) - instant(m["start"])
             e = s + length
         else:
             e = s + timedelta(hours=1)
@@ -563,7 +571,7 @@ def times(req, m=None):
         eu = e.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         return su, eu, False, utc_day(su), utc_day((e - timedelta(seconds=1)).isoformat())
     if req.get("end") and m:
-        e = datetime.fromisoformat(req["end"])
+        e = instant(req["end"])
         eu = e.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         return m["start"], eu, False, m["start_date"], utc_day((e - timedelta(seconds=1)).isoformat())
     return None
@@ -728,6 +736,8 @@ class Hub(BaseHTTPRequestHandler):
             return self.error(404, "no such task")
         if not t["writable"]:
             return self.error(409, f"account {t['account']!r} is read-only: the hub never writes to it")
+        if "(locked page)" in t["title"]:
+            return self.error(409, "Notion refused the change: the page is locked")
         change = self.body()
         if change.get("status") and change.get("status_option"):
             return self.error(400, "give status or status_option, not both")

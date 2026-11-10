@@ -241,6 +241,7 @@ function App() {
         }
         if (!s.ok) {
           // Nothing to take back: the change was refused and is reverted.
+          if (kept.current.delete(s.target)) bump((n) => n + 1);
           if (entry) history.current = history.current.filter((e) => e !== entry);
           setToast((t) => (t?.entry && t.entry === entry ? null : t));
           setNote({ msg: `Not saved: ${s.error ?? "the hub refused the change"}`, bad: true });
@@ -590,7 +591,8 @@ function App() {
   const ctx = {
     m, tier, screen: route.screen, sel, select, openProject, go,
     mark: (target) => marks.find((x) => x.target === target),
-    menu: (req) => setMenu(req),
+    // The same button again closes its menu.
+    menu: (req) => setMenu((cur) => (cur && cur.kind === req.kind && cur.ref === req.ref && cur.at === req.at && req.at instanceof HTMLElement ? null : req)),
     closeMenu: () => setMenu(null),
     change, tick, start, updateMeeting, deleteMeeting,
     newTask: (preset) => {
@@ -733,28 +735,30 @@ function App() {
     const ref = menu?.ref;
     setMenu(null);
     setTimeout(() => {
-      if (at instanceof HTMLElement && at.isConnected) at.focus({ preventScroll: true });
+      if (at instanceof HTMLElement && at.isConnected && at.matches("button, input, [tabindex]")) at.focus({ preventScroll: true });
       else if (ref) /** @type {HTMLElement|null} */ (document.querySelector(`[data-row="task:${CSS.escape(ref)}"]`))?.focus({ preventScroll: true });
     });
   };
   ctx.closeMenu = closeMenu;
 
   // When the focused row leaves the list, the focus goes to the row that took its place.
-  const lastRow = useRef(-1);
+  const lastRow = useRef({ at: -1, row: "" });
   useEffect(() => {
     const f = (/** @type {FocusEvent} */ e) => {
+      const el = /** @type {HTMLElement} */ (e.target);
       const rows = [...document.querySelectorAll(".main [data-row]")];
-      lastRow.current = rows.indexOf(/** @type {Element} */ (e.target));
+      const at = rows.indexOf(el);
+      lastRow.current = at >= 0 ? { at, row: el.dataset.row ?? "" } : { at: -1, row: "" };
     };
     document.addEventListener("focusin", f);
     return () => document.removeEventListener("focusin", f);
   }, []);
   useLayoutEffect(() => {
-    if (document.activeElement === document.body && lastRow.current >= 0 && !menu && !palette && !newTask) {
-      const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(".main [data-row]")]);
-      const el = rows[Math.min(lastRow.current, rows.length - 1)];
-      el?.focus({ preventScroll: true });
-    }
+    const last = lastRow.current;
+    if (document.activeElement !== document.body || last.at < 0 || menu || palette || newTask) return;
+    const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(".main [data-row]")]);
+    const el = rows.find((r) => r.dataset.row === last.row) ?? rows[Math.min(last.at, rows.length - 1)];
+    el?.focus({ preventScroll: true });
   });
 
   // ---- The pane: docked from 1180 px (Today from where two columns still fit), else over the list ----
@@ -836,7 +840,7 @@ function App() {
         e.stopPropagation();
         e.preventDefault();
       }
-    }} onClick=${() => menu && closeMenu()}>
+    }}>
       ${!narrow && html`<${Sidebar} ctx=${ctx} project=${route.project} inbox=${inboxCount} conn=${conn} />`}
       <main class="main">
         <${TopBar} ctx=${ctx} onSearch=${() => setPalette(true)} />

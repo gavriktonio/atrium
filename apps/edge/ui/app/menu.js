@@ -334,11 +334,22 @@ export function Menu({ req, ctx, onClose }) {
     if (top + el.offsetHeight > innerHeight - 8) top = Math.max(8, Math.min(r.top - el.offsetHeight - 4, innerHeight - el.offsetHeight - 8));
     setPos({ left, top });
   }, [req.kind, req.ref]);
+  // A press outside closes it; one on what opened it is that button's own click (which toggles).
   useEffect(() => {
-    if (narrow) return;
+    const down = (/** @type {PointerEvent} */ e) => {
+      const t = /** @type {Node} */ (e.target);
+      if (ref.current?.contains(t) || (at instanceof HTMLElement && at.contains(t))) return;
+      onClose();
+    };
+    document.addEventListener("pointerdown", down, true);
+    return () => document.removeEventListener("pointerdown", down, true);
+  }, [at, onClose]);
+  // The first line takes the focus once the menu is placed (a hidden one cannot).
+  useEffect(() => {
+    if (narrow || !pos) return;
     const first = ref.current?.querySelector("input, button.mi");
     /** @type {HTMLElement|null|undefined} */ (first)?.focus({ preventScroll: true });
-  }, [req.kind, req.ref]);
+  }, [!!pos, req.kind, req.ref]);
   const got = built.date && q.trim() ? parseDate(q, ctx.m.today) : null;
   /** @param {Item} it */
   const pick = (it) => {
@@ -382,7 +393,7 @@ export function Menu({ req, ctx, onClose }) {
   flush();
   const style = narrow ? undefined : pos ? `left:${pos.left}px;top:${pos.top}px` : "visibility:hidden;left:0;top:0";
   return html`
-    ${narrow && html`<div class="scrim" onClick=${onClose}></div>`}
+    ${narrow && html`<div class="scrim"></div>`}
     <div class=${`pop${built.cols ? " cols" : ""}`} ref=${ref} style=${style} role="menu" onKeyDown=${keys}
       onClick=${(/** @type {Event} */ e) => e.stopPropagation()}>
       ${narrow && built.title && html`<div class="shead">${built.title}</div>`}
