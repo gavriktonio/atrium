@@ -18,10 +18,12 @@ use std::fmt;
 
 use atrium_core::api::{
     CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, HubEvent, PersonLoad, PersonOption,
-    ProjectInfo, ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskItem,
-    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse,
+    ProjectInfo, ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskBody,
+    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse,
     UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
+    task_ref,
 };
+use atrium_core::connector::{BodyEdit, TaskSink};
 use atrium_core::model::{
     ContainerRef, PersonId, Priority, SourceRef, Task, TaskDraft, TaskStatus,
 };
@@ -148,17 +150,33 @@ fn item(api: &Api, t: &Task) -> TaskItem {
     TaskItem::new(t, api.hub.is_writable(&t.source.container.account))
 }
 
-/// Tasks as the API returns them, each with its key.
+/// Tasks as lists return them, each with its key and without their other
+/// properties.
 fn items<'a>(api: &Api, tasks: impl IntoIterator<Item = &'a Task>) -> Result<Vec<TaskItem>> {
     let tasks: Vec<&Task> = tasks.into_iter().collect();
     let keys = api.tasks.keys_of(tasks.iter().map(|t| &t.source))?;
     Ok(tasks
         .into_iter()
-        .map(|t| TaskItem {
-            key: keys.get(&t.source).cloned(),
-            ..item(api, t)
+        .map(|t| {
+            TaskItem {
+                key: keys.get(&t.source).cloned(),
+                ..item(api, t)
+            }
+            .brief()
         })
         .collect())
+}
+
+/// How a connector's error reads to the caller.
+fn source_error(e: atrium_core::Error) -> Error {
+    use atrium_core::Error as E;
+    match e {
+        E::NotFound(m) => Error::NotFound(m),
+        E::Conflict(m) => Error::Conflict(m),
+        E::Mapping(m) => Error::BadInput(m),
+        E::Config(m) => Error::Internal(anyhow::anyhow!(m)),
+        other => Error::Unavailable(other.to_string()),
+    }
 }
 
 /// `item`'s key, looked up off the async runtime.
@@ -624,9 +642,112 @@ pub fn get_task(api: &Api, p: &Principal, r: &str) -> Result<TaskItem> {
     let source = resolve(&api.tasks, &accounts, r)?;
     p.require(&Scope::TasksRead(Some(source.container.account.clone())))?;
     match api.tasks.get(&source)? {
-        Some(t) => Ok(items(api, [&t])?.remove(0)),
+        Some(t) => {
+            let key = api.tasks.keys_of([&t.source])?.into_values().next();
+            Ok(TaskItem {
+                key,
+                ..item(api, &t)
+            })
+        }
         None => Err(Error::NotFound(format!("no task {r}"))),
     }
+}
+
+/// A task's page body, read from its source now.
+pub async fn get_task_body(api: &Api, p: &Principal, r: &str) -> Result<TaskBody> {
+    let (tasks, accounts, r_) = (api.tasks.clone(), readable(api, p)?, r.to_owned());
+    let source = db::blocking(move || -> Result<SourceRef> {
+        let source = resolve(&tasks, &accounts, &r_)?;
+        match tasks.get(&source)? {
+            Some(_) => Ok(source),
+            None => Err(Error::NotFound(format!("no task {r_}"))),
+        }
+    })
+    .await?;
+    p.require(&Scope::TasksRead(Some(source.container.account.clone())))?;
+    let body = api
+        .hub
+        .connector()
+        .task_body(&source)
+        .await
+        .map_err(source_error)?;
+    Ok(TaskBody {
+        task_ref: task_ref(&source),
+        markdown: body.markdown,
+        editable: body.editable && api.hub.is_writable(&source.container.account),
+        reason: match body.reason {
+            None if body.editable && !api.hub.is_writable(&source.container.account) => {
+                Some("the account is read-only".into())
+            }
+            reason => reason,
+        },
+        version: body.version,
+        truncated: body.truncated,
+    })
+}
+
+/// One task database with its properties, as `list_projects` shows it.
+pub fn get_database(api: &Api, p: &Principal, r: &str) -> Result<DatabaseInfo> {
+    let Some(container) = parse_database_ref(r.trim()) else {
+        return bad(format!(
+            "{r:?} is not a database ref (connector:account:database, from list_projects)"
+        ));
+    };
+    let mut db = list_projects(api, p)?
+        .databases
+        .into_iter()
+        .find(|d| parse_database_ref(&d.db_ref).as_ref() == Some(&container))
+        .ok_or_else(|| Error::NotFound(format!("no task database {r}")))?;
+    db.properties = api
+        .tasks
+        .fields_of(&container)?
+        .map(|f| f.properties)
+        .unwrap_or_default();
+    Ok(db)
+}
+
+/// Checks a status option and properties against what the last sync saw
+/// of the database; unknown until its first sync, and then the connector
+/// checks them when it writes.
+fn check_fields(
+    tasks: &Cache,
+    container: &ContainerRef,
+    status: Option<&TaskStatus>,
+    status_option: Option<&str>,
+    properties: &serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    if status.is_some() && status_option.is_some() {
+        return bad("give either status or status_option, not both");
+    }
+    let Some(fields) = tasks.fields_of(container)? else {
+        return Ok(());
+    };
+    if let Some(o) = status_option
+        && !fields.statuses.is_empty()
+        && !fields
+            .statuses
+            .iter()
+            .any(|s| s.name.eq_ignore_ascii_case(o.trim()))
+    {
+        let names: Vec<&str> = fields.statuses.iter().map(|s| s.name.as_str()).collect();
+        return bad(format!(
+            "{o:?} is not a status of this database; statuses: {}",
+            names.join(", ")
+        ));
+    }
+    for name in properties.keys() {
+        match fields.properties.iter().find(|p| &p.name == name) {
+            None => return bad(format!("this database has no property {name:?}")),
+            Some(p) if p.writable => {}
+            Some(p) => {
+                return bad(match &p.field {
+                    Some(f) => format!("property {name:?} is the task's {f}: set {f} instead"),
+                    None => format!("property {name:?} ({}) cannot be written", p.kind),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Projects, their task databases (writable or not) and assignable people,
@@ -636,6 +757,7 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
     let can_read = |a: &str| accounts.iter().any(|x| x == a);
     let reg = api.registry();
     let prefixes = api.tasks.prefixes()?;
+    let fields = api.tasks.fields()?;
     let info = |t: &Target, writable: bool| DatabaseInfo {
         db_ref: database_ref(&t.container),
         name: t.name.clone(),
@@ -651,6 +773,12 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
             .iter()
             .find(|k| k.primary && k.container == t.container)
             .map(|k| k.prefix.clone()),
+        statuses: fields
+            .iter()
+            .find(|(c, _)| *c == t.container)
+            .map(|(_, f)| f.statuses.clone())
+            .unwrap_or_default(),
+        properties: Vec::new(),
     };
     let databases: Vec<DatabaseInfo> = reg
         .targets
@@ -923,16 +1051,29 @@ pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Re
     };
     let account = target.account.clone();
     p.require(&Scope::TasksWrite(Some(account.clone())))?;
+    let status_option = req
+        .status_option
+        .map(|o| o.trim().to_owned())
+        .filter(|o| !o.is_empty());
+    let (tasks, c) = (api.tasks.clone(), target.clone());
+    let (s, o, props) = (
+        req.status.clone(),
+        status_option.clone(),
+        req.properties.clone(),
+    );
+    db::blocking(move || check_fields(&tasks, &c, s.as_ref(), o.as_deref(), &props)).await?;
     let draft = TaskDraft {
         title: req.title,
         target: Some(target),
         status: req.status,
+        status_option,
         priority: req.priority,
         due: req.due,
         project: req.project.filter(|p| !p.trim().is_empty()),
         assignees: req.assignees,
         body: req.body,
         source_link: req.source_link,
+        properties: req.properties,
     };
     let draft = check_draft(api, &reg, draft, true)?;
     let key = write_key(p, req.idempotency_key.as_deref())?;
@@ -985,15 +1126,51 @@ pub async fn update_task(
             return bad(format!("unknown person {p:?}"));
         }
     }
+    let status_option = req
+        .status_option
+        .map(|o| o.trim().to_owned())
+        .filter(|o| !o.is_empty());
+    let body = match (req.body, req.append_body) {
+        (Some(_), Some(_)) => return bad("give either body or append_body, not both"),
+        (Some(markdown), None) => Some(BodyEdit::Replace {
+            markdown,
+            base: req.body_version.filter(|v| !v.trim().is_empty()),
+        }),
+        (None, Some(markdown)) if markdown.trim().is_empty() => {
+            return bad("append_body is empty");
+        }
+        (None, Some(markdown)) => Some(BodyEdit::Append { markdown }),
+        (None, None) if req.body_version.is_some() => {
+            return bad("body_version goes with body");
+        }
+        (None, None) => None,
+    };
+    if let Some(BodyEdit::Replace { markdown, .. } | BodyEdit::Append { markdown }) = &body
+        && markdown.chars().count() > MAX_BODY
+    {
+        return bad(format!("the body is over {MAX_BODY} characters"));
+    }
     if title.is_none()
         && req.status.is_none()
+        && status_option.is_none()
         && req.priority.is_none()
         && req.due.is_none()
         && !req.clear_due
         && req.assignees.is_none()
+        && req.properties.is_empty()
+        && body.is_none()
     {
-        return bad("nothing to change: give title, status, priority, due, clear_due or assignees");
+        return bad(
+            "nothing to change: give title, status, status_option, priority, due, clear_due, assignees, properties, body or append_body",
+        );
     }
+    let (tasks, c) = (api.tasks.clone(), source.container.clone());
+    let (s, o, props) = (
+        req.status.clone(),
+        status_option.clone(),
+        req.properties.clone(),
+    );
+    db::blocking(move || check_fields(&tasks, &c, s.as_ref(), o.as_deref(), &props)).await?;
     let (tasks, cached) = (api.tasks.clone(), source.clone());
     let Some(current) = db::blocking(move || tasks.get(&cached)).await? else {
         return Err(Error::NotFound(format!("no task {r}")));
@@ -1016,6 +1193,9 @@ pub async fn update_task(
         due: req.due,
         clear_due: req.clear_due,
         assignees: req.assignees,
+        status_option,
+        properties: req.properties,
+        body,
     };
     write(api, p, &account, "task.update", &w, &key).await
 }
@@ -1053,6 +1233,7 @@ pub fn create_suggestion(
         assignees: req.assignees,
         body: req.body,
         source_link: req.source_link,
+        ..TaskDraft::default()
     };
     let draft = check_draft(api, &reg, draft, false)?;
     let key = match req.idempotency_key.as_deref().map(str::trim) {

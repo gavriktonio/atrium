@@ -58,6 +58,10 @@ pub struct Task {
     pub source: SourceRef,
     pub title: String,
     pub status: Option<TaskStatus>,
+    /// The source's own name for the status (a Notion status or select
+    /// option, e.g. `In review`); `status` is what it means canonically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_option: Option<String>,
     pub priority: Option<Priority>,
     pub due: Option<NaiveDate>,
     pub project: Option<ProjectId>,
@@ -71,6 +75,11 @@ pub struct Task {
     /// the source property name.
     #[serde(default)]
     pub extra: Map<String, Value>,
+    /// Every source property no canonical field is mapped to, by name, as a
+    /// simple JSON value (text, number, bool, option name(s), date or
+    /// `{start, end}`, people and relation ids).
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub properties: Map<String, Value>,
 }
 
 /// Fields for creating a task. The target container decides which mapping
@@ -81,6 +90,9 @@ pub struct TaskDraft {
     pub title: String,
     pub target: Option<ContainerRef>,
     pub status: Option<TaskStatus>,
+    /// A status option of the target by name, instead of `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_option: Option<String>,
     pub priority: Option<Priority>,
     pub due: Option<NaiveDate>,
     pub project: Option<ProjectId>,
@@ -89,6 +101,9 @@ pub struct TaskDraft {
     /// Page body (Markdown), e.g. the captured text and a back-link.
     pub body: Option<String>,
     pub source_link: Option<String>,
+    /// Other properties of the target by name, as in [`Task::properties`].
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub properties: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

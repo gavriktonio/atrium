@@ -11,6 +11,17 @@ export type TaskStatus = S["TaskStatus"];
 export type Priority = S["Priority"];
 export type TaskDraft = S["TaskDraft"];
 export type UpdateTaskRequest = Partial<S["UpdateTaskRequest"]>;
+export type TaskBody = S["TaskBody"];
+export type StatusOption = S["StatusOption"];
+export type PropertyInfo = S["PropertyInfo"];
+
+/** What the task pane reads from the hub when it opens (dash_task_details). */
+export type TaskDetails = {
+  task?: TaskItem | null;
+  body?: TaskBody | null;
+  database?: DatabaseInfo | null;
+  error?: string | null;
+};
 export type FormOptions = S["FormOptions"];
 export type PersonOption = S["PersonOption"];
 export type ProjectInfo = S["ProjectInfo"];

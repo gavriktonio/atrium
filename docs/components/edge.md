@@ -77,6 +77,13 @@ sequenceDiagram
 - Hub events carry ids: a changed task is fetched with `tasks.get` and
   patched into every view that has it; a sync pass refetches the views
   that show that database; suggestion events refetch the Inbox.
+- The task pane also reads the task's details from the hub when it opens
+  (`dash_task_details`: `tasks.get`, `tasks.body` and `databases.get`).
+  It shows the database's own status options, every other property with
+  an editor for its type, and the page body as Markdown to edit (saved
+  with its version) or, when Notion has blocks Markdown cannot hold, to
+  read and add to ([ADR 0017](../adr/0017-rich-tasks.md)). Offline it
+  shows the cached task and says what it could not read.
 - Calendar entries are created, changed and deleted the same way
   (`dash_create_meeting`, `dash_update_meeting`, `dash_delete_meeting`): a
   new entry shows as a placeholder until the hub answers, and

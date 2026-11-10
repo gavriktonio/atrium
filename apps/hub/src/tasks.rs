@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use atrium_core::api::{PropertyInfo, StatusOption};
 use atrium_core::config::Config;
 use atrium_core::connector::{Cursor, TaskChanges};
 use atrium_core::model::{AccountId, ContainerRef, PersonId, ProjectId, SourceRef, Task};
@@ -112,7 +113,23 @@ pub const MIGRATIONS: &[Migration] = &[
               is_primary INTEGER NOT NULL
           );",
     },
+    // The database's status options and properties ([`Fields`], JSON),
+    // from its last successful sync.
+    Migration {
+        name: "tasks/0004_fields",
+        sql: "ALTER TABLE task_sync_state ADD COLUMN fields TEXT;",
+    },
 ];
+
+/// What the hub knows of a database's fields: its status options and
+/// properties, as its mapping reads them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fields {
+    #[serde(default)]
+    pub statuses: Vec<StatusOption>,
+    #[serde(default)]
+    pub properties: Vec<PropertyInfo>,
+}
 
 /// A database's key prefix (`VOP`). Old prefixes stay as aliases.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -814,6 +831,62 @@ impl Cache {
         Ok(gone)
     }
 
+    /// Stores a database's [`Fields`].
+    pub fn set_fields(&self, container: &ContainerRef, fields: &Fields) -> anyhow::Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        ensure_state(&tx, container)?;
+        tx.execute(
+            "UPDATE task_sync_state SET fields = ?4
+             WHERE connector = ?1 AND account = ?2 AND container_id = ?3",
+            params![
+                container.connector,
+                container.account,
+                container.container_id,
+                serde_json::to_string(fields)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The stored [`Fields`] of every database that has them.
+    pub fn fields(&self) -> anyhow::Result<Vec<(ContainerRef, Fields)>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT connector, account, container_id, fields FROM task_sync_state
+             WHERE fields IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                ContainerRef {
+                    connector: r.get(0)?,
+                    account: r.get(1)?,
+                    container_id: r.get(2)?,
+                },
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (c, json) = row?;
+            // A row from a newer or broken build reads as unknown.
+            if let Ok(f) = serde_json::from_str(&json) {
+                out.push((c, f));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The stored [`Fields`] of one database.
+    pub fn fields_of(&self, container: &ContainerRef) -> anyhow::Result<Option<Fields>> {
+        Ok(self
+            .fields()?
+            .into_iter()
+            .find(|(c, _)| c == container)
+            .map(|(_, f)| f))
+    }
+
     /// Records a failed sync attempt; the cursor and cached tasks stay.
     pub fn record_error(
         &self,
@@ -1265,6 +1338,8 @@ pub(crate) mod tests {
             updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
             created_at: None,
             extra: Default::default(),
+            status_option: None,
+            properties: Default::default(),
         }
     }
 

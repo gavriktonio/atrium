@@ -541,6 +541,7 @@ pub fn interpret(input: &GuessInput<'_>, answer: &Value) -> Result<GuessOutcome>
             .map(|b| b.trim().chars().take(MAX_NOTES).collect::<String>())
             .filter(|b| !b.is_empty()),
         source_link: c.link().map(String::from),
+        ..TaskDraft::default()
     };
     Ok(GuessOutcome {
         draft,

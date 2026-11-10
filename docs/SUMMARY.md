@@ -44,6 +44,7 @@
   - [0014 Start chat from a capture](adr/0014-start-chat-from-a-capture.md)
   - [0015 Task keys](adr/0015-task-keys.md)
   - [0016 Calendars and the Google projection](adr/0016-calendars-and-google-projection.md)
+  - [0017 Rich tasks](adr/0017-rich-tasks.md)
 - [Open questions](open-questions.md)
 
 # Background

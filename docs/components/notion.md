@@ -13,7 +13,7 @@ mapping.
 |---|---|
 | Code | [`connectors/notion`](../../connectors/notion/) ([module reference](../../connectors/notion/README.md)) |
 | Track | B (M1) |
-| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record |
+| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0017](../adr/0017-rich-tasks.md) rich tasks |
 | Accounts | `personal` and `work`, one integration token each (`token_env`) |
 | Status | Discovery, mapping engine, sync and idempotent writes done; AI mapping wizard open |
 | Real workspace layout | [Notion structure](../notion-structure.md) |
@@ -46,12 +46,49 @@ flowchart LR
   in both directions, so `priority: high` writes `P1` back. The format is
   in [Architecture](../architecture.md#property-mapping), an example in
   [`config/mappings/example.yaml`](../../config/mappings/example.yaml).
+- **Statuses and other properties.** A task keeps its status option's
+  own name (`status_option`) next to the canonical status, and every
+  property no field is mapped to in `properties`, as a simple value that
+  can be written back by name (`engine/props.rs`). `statuses()` and
+  `properties_info()` describe them for `projects.list` and
+  `databases.get` ([ADR 0017](../adr/0017-rich-tasks.md)).
+- **Bodies** are read and written as Markdown (`body.rs`); see
+  [Page bodies](#page-bodies).
 - **Calendars** get `entity: events` mappings with `when`, `kind`,
   `attendees`, `location` and a `timezone`; `EventMapper`
   (`engine/events.rs`) reads and writes them ([calendars](calendar.md#notion-calendars)).
 - **Sync** reads by `last_edited_time` with an overlap window. A cursor
   cannot see pages that vanish, so `reconcile` diffs a full pass against
   the ids the hub already has.
+
+## Page bodies
+
+A task's body is editable when every block is one Markdown can hold:
+paragraphs, headings 1–3, bulleted, numbered and to-do lists (nested up to
+three levels), quotes, code and dividers. Otherwise it is read-only, with
+a `reason`, and rendered by `content.rs` for reading. Appending works on
+any body.
+
+```mermaid
+flowchart LR
+  read["blocks"] --> nodes["nodes<br/>(normalised)"]
+  md["new Markdown"] --> parsed["nodes"]
+  nodes & parsed --> plan["plan: keep, update in place,<br/>delete, insert after"]
+  plan --> notion["PATCH/DELETE /v1/blocks,<br/>PATCH /v1/blocks/{page}/children"]
+```
+
+- A replace compares old and new top-level blocks. Unchanged ones are
+  kept as they are, with ids, comments, colours and mentions. A changed
+  block of the same type and children is updated in place; the rest are
+  deleted and inserted.
+- Empty spacing paragraphs and the `atrium-key:` marker are hidden and
+  never touched.
+- Notion can only insert after a block, so new blocks at the very top,
+  before unchanged ones, rewrite the body.
+- With a base version, a replace is refused (`Error::Conflict`) unless the
+  body is still at that version or already as asked. A retry after a
+  partial write therefore finishes it.
+- New pages parse their Markdown body the same way.
 
 ## Idempotent creates
 

@@ -47,8 +47,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use async_trait::async_trait;
 use atrium_core::config::{NotionAccount, secret};
 use atrium_core::connector::{
-    Capability, Connector, Cursor, EventChanges, Manifest, ProjectDiscovery, TaskChanges,
-    TaskPatch, TaskQuery, TaskSink, TaskSource,
+    BodyEdit, Capability, Connector, Cursor, EventChanges, Manifest, PageBody, ProjectDiscovery,
+    TaskChanges, TaskPatch, TaskQuery, TaskSink, TaskSource,
 };
 use atrium_core::mapping::{Entity, Mapping};
 use atrium_core::model::{
@@ -219,17 +219,14 @@ fn timestamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Page body blocks for a new task: the Markdown body as plain paragraphs
-/// (split on blank lines) and a source link.
+/// Page body blocks for a new page: the Markdown body ([`crate::body`])
+/// and a source link.
 pub fn body_blocks(body: Option<&str>, source_link: Option<&str>) -> Vec<Value> {
-    let mut blocks: Vec<Value> = body
-        .unwrap_or_default()
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .take(90)
-        .map(write::paragraph)
-        .collect();
+    let nodes = crate::body::limit_depth(
+        crate::body::parse(body.unwrap_or_default()),
+        crate::body::MAX_DEPTH,
+    );
+    let mut blocks: Vec<Value> = nodes.iter().take(90).map(crate::body::block_json).collect();
     if let Some(link) = source_link.filter(|l| !l.is_empty()) {
         let linkable = (link.starts_with("https://") || link.starts_with("http://"))
             && link.len() <= write::MAX_TEXT;
@@ -421,7 +418,19 @@ impl NotionConnector {
             })?;
         let ds = self.client(&key.0)?.retrieve_data_source(&key.1).await?;
         let canonical = self.container(&key.0, &key.1);
-        let mapper = TaskMapper::new(canonical, mapping, Schema::from_data_source(&ds))?;
+        let mut mapper = TaskMapper::new(canonical, mapping, Schema::from_data_source(&ds))?;
+        let hidden: Vec<String> = mapper
+            .schema()
+            .properties
+            .iter()
+            .filter(|p| {
+                self.key_property(mapper.schema())
+                    .is_some_and(|k| k.name == p.name)
+                    || DEFAULT_KEY_PROPERTIES.contains(&p.name.to_lowercase().as_str())
+            })
+            .map(|p| p.name.clone())
+            .collect();
+        mapper.hide(hidden);
         for w in mapper.warnings() {
             tracing::warn!(source = %mapping.source, "mapping: {w}");
         }
@@ -1198,6 +1207,10 @@ impl TaskSink for NotionConnector {
         let mapper = self.mapper(&task.container).await?;
         let client = self.client(&task.container.account)?;
         let props = mapper.patch_properties(patch, &self.directory())?;
+        // The body first: it is the part that can conflict.
+        if let Some(edit) = &patch.body {
+            edit_body(client, &task.external_id, edit).await?;
+        }
         let page = if props.is_empty() {
             client.retrieve_page(&task.external_id).await?
         } else {
@@ -1208,6 +1221,109 @@ impl TaskSink for NotionConnector {
         let page = self.complete(client, page).await?;
         mapper.to_task(&page, &self.directory())
     }
+
+    async fn task_body(&self, task: &SourceRef) -> Result<PageBody> {
+        let client = self.client(&task.container.account)?;
+        let loaded = crate::body::load(client, &task.external_id).await?;
+        if loaded.blocker.is_none() {
+            let markdown = crate::body::render(&loaded.nodes());
+            return Ok(PageBody {
+                version: crate::body::version(&markdown),
+                markdown,
+                editable: true,
+                reason: None,
+                truncated: false,
+            });
+        }
+        let r = crate::content::render_page(
+            client,
+            &task.external_id,
+            crate::content::RenderLimits::default(),
+        )
+        .await?;
+        let markdown = crate::body::without_marker(&r.markdown);
+        Ok(PageBody {
+            version: crate::body::version(&markdown),
+            markdown,
+            editable: false,
+            reason: loaded.blocker,
+            truncated: r.truncated,
+        })
+    }
+}
+
+/// Applies a body edit to page `page_id` (see [`crate::body`]). A replace
+/// reads the blocks again and changes only what differs, so a retry after
+/// a partial write finishes it. With a `base`, it refuses unless the body
+/// is still at that version or already as asked.
+async fn edit_body(client: &NotionClient, page_id: &str, edit: &BodyEdit) -> Result<()> {
+    use crate::body::{self, Op};
+    match edit {
+        BodyEdit::Append { markdown } => {
+            let nodes = body::limit_depth(body::parse(markdown), body::MAX_DEPTH);
+            insert_blocks(client, page_id, None, &nodes).await
+        }
+        BodyEdit::Replace { markdown, base } => {
+            let loaded = body::load(client, page_id).await?;
+            if let Some(reason) = &loaded.blocker {
+                return Err(Error::Mapping(format!(
+                    "the body cannot be replaced, since {reason}: edit it in Notion, or append to it"
+                )));
+            }
+            let new = body::limit_depth(body::parse(markdown), body::MAX_DEPTH);
+            let current = body::render(&loaded.nodes());
+            if let Some(base) = base
+                && *base != body::version(&current)
+                && body::render(&new) != current
+            {
+                return Err(Error::Conflict(
+                    "the body changed in Notion since it was read: read it again".into(),
+                ));
+            }
+            let old: Vec<(String, body::Node)> = loaded
+                .items
+                .into_iter()
+                .filter_map(|i| i.node.map(|n| (i.id, n)))
+                .collect();
+            for op in body::plan(&old, &new) {
+                match op {
+                    Op::Update { id, node } => {
+                        client.update_block(&id, &body::update_json(&node)).await?;
+                    }
+                    Op::Delete { id } => match client.delete_block(&id).await {
+                        Ok(_) | Err(NotionError::Api { status: 404, .. }) => {}
+                        Err(e) => return Err(e.into()),
+                    },
+                    Op::Insert { after, nodes } => {
+                        insert_blocks(client, page_id, after.as_deref(), &nodes).await?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Adds `nodes` to page `page_id` after block `after` (at the end when None).
+async fn insert_blocks(
+    client: &NotionClient,
+    page_id: &str,
+    after: Option<&str>,
+    nodes: &[crate::body::Node],
+) -> Result<()> {
+    let mut after = after.map(str::to_owned);
+    for chunk in nodes.chunks(100) {
+        let children: Vec<Value> = chunk.iter().map(crate::body::block_json).collect();
+        let created = client
+            .append_children(page_id, &children, after.as_deref())
+            .await?;
+        if after.is_some()
+            && let Some(last) = created.last()
+        {
+            after = Some(last.id.clone());
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -1297,6 +1413,136 @@ mod tests {
         )
         .unwrap();
         (server, c)
+    }
+
+    fn text_block(id: &str, kind: &str, text: &str) -> Value {
+        json!({ "object": "block", "id": id, "type": kind, "has_children": false,
+            kind: { "rich_text": [{ "type": "text", "plain_text": text, "text": { "content": text } }] } })
+    }
+
+    #[tokio::test]
+    async fn task_body_reads_and_replaces_only_what_changed() {
+        let (server, c) = setup(false).await;
+        let page = "c0000000-0000-4000-8000-000000000001";
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/blocks/{page}/children")))
+            .respond_with(list(json!([
+                text_block("b1", "heading_2", "Plan"),
+                text_block("b2", "paragraph", "Keep me"),
+                text_block("b3", "paragraph", ""),
+                text_block("b4", "bulleted_list_item", "old item"),
+                text_block("b5", "paragraph", "Drop me"),
+                text_block("b6", "paragraph", "atrium-key: k-1"),
+            ])))
+            .mount(&server)
+            .await;
+        let task = SourceRef {
+            container: c.container("work", DS),
+            external_id: page.into(),
+        };
+        let body = c.task_body(&task).await.unwrap();
+        assert!(body.editable);
+        assert_eq!(
+            body.markdown,
+            "## Plan\n\nKeep me\n\n- old item\n\nDrop me\n"
+        );
+
+        Mock::given(method("PATCH"))
+            .and(path("/v1/blocks/b4"))
+            .and(body_partial_json(
+                json!({ "bulleted_list_item": { "rich_text": [
+                { "text": { "content": "new item" }, "annotations": { "bold": true } }
+            ] } }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(text_block(
+                "b4",
+                "bulleted_list_item",
+                "new item",
+            )))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/v1/blocks/b5"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(text_block(
+                "b5",
+                "paragraph",
+                "",
+            )))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/v1/blocks/{page}/children")))
+            .and(body_partial_json(json!({ "after": "b4", "children": [{ "type": "to_do", "to_do": { "checked": false } }] })))
+            .respond_with(list(json!([text_block("n1", "to_do", "call")])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/pages/{page}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(page_json(page, "2026-11-08T10:00:00.000Z")),
+            )
+            .mount(&server)
+            .await;
+        let patch = TaskPatch {
+            body: Some(BodyEdit::Replace {
+                markdown: "## Plan\n\nKeep me\n\n- **new item**\n- [ ] call\n".into(),
+                base: Some(body.version.clone()),
+            }),
+            ..TaskPatch::default()
+        };
+        c.update_task(&task, &patch).await.unwrap();
+
+        // A stale version is refused before anything is written.
+        let stale = TaskPatch {
+            body: Some(BodyEdit::Replace {
+                markdown: "Something else\n".into(),
+                base: Some("0000000000000000".into()),
+            }),
+            ..TaskPatch::default()
+        };
+        let e = c.update_task(&task, &stale).await.unwrap_err();
+        assert!(matches!(e, Error::Conflict(_)), "{e}");
+    }
+
+    #[tokio::test]
+    async fn bodies_with_other_blocks_are_read_only() {
+        let (server, c) = setup(false).await;
+        let page = "c0000000-0000-4000-8000-000000000002";
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/blocks/{page}/children")))
+            .respond_with(list(json!([
+                text_block("b1", "paragraph", "Intro"),
+                { "object": "block", "id": "b2", "type": "image", "has_children": false,
+                  "image": { "caption": [{ "type": "text", "plain_text": "Diagram" }] } },
+            ])))
+            .mount(&server)
+            .await;
+        let task = SourceRef {
+            container: c.container("work", DS),
+            external_id: page.into(),
+        };
+        let body = c.task_body(&task).await.unwrap();
+        assert!(!body.editable);
+        assert_eq!(
+            body.reason.as_deref(),
+            Some("it has an image, which Markdown cannot hold")
+        );
+        assert_eq!(body.markdown, "Intro\n\n(Image: Diagram)\n");
+        let replace = TaskPatch {
+            body: Some(BodyEdit::Replace {
+                markdown: "Intro\n".into(),
+                base: None,
+            }),
+            ..TaskPatch::default()
+        };
+        assert!(matches!(
+            c.update_task(&task, &replace).await.unwrap_err(),
+            Error::Mapping(_)
+        ));
     }
 
     fn draft(c: &NotionConnector) -> TaskDraft {

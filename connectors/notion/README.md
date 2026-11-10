@@ -9,7 +9,9 @@ where databases contain data sources and queries go to
 | `client` | Thin typed REST client, one per integration token. It paces requests at about 3 per second, waits out `Retry-After` on 429/529, retries 5xx on repeatable requests (not page creation), follows pagination, and maps errors to `atrium_core::Error`. |
 | `api` | Typed pages, data sources, databases, blocks, property values and property schemas. Property types it doesn't know become `Other` instead of failing. |
 | `schema` | Data source introspection: properties, types and select/status options with their groups. |
-| `engine` | `TaskMapper` applies a `config/mappings/*.yaml` mapping in both directions. See its module docs for the rules. |
+| `engine` | `TaskMapper` applies a `config/mappings/*.yaml` mapping in both directions; `engine/props.rs` reads and writes the properties no field is mapped to, and describes them. See its module docs for the rules. |
+| `body` | Page bodies as Markdown: which bodies are editable, a strict Markdown dialect in both directions, and the block-by-block edit plan. |
+| `content` | Any page's blocks as Markdown for reading (the knowledge base, read-only bodies). |
 | `discovery` | Finds projects (the top-most page above a database, or a row of a projects database) and their data sources, and classifies each as tasks, calendar, projects or other. |
 | `connector` | `NotionConnector` implements `Connector`, `TaskSource`, `TaskSink` and `ProjectDiscovery`. |
 | `draft` | Deterministic mapping YAML skeletons for the mapping wizard. |

@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use crate::db;
 use crate::events::Bus;
 use crate::registry::Registry;
-use crate::tasks::{Cache, PrefixWant};
+use crate::tasks::{Cache, Fields, PrefixWant};
 
 /// Pause between two passes.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(60);
@@ -56,6 +56,10 @@ pub trait Source: Send + Sync {
     ) -> atrium_core::Result<Cursor>;
     /// Whether the container's mapping has an assignee field.
     async fn maps_assignee(&self, container: &ContainerRef) -> atrium_core::Result<bool>;
+    /// The container's status options and properties, if the source has them.
+    async fn fields(&self, _container: &ContainerRef) -> atrium_core::Result<Option<Fields>> {
+        Ok(None)
+    }
     /// Forgets cached knowledge of a container after an error (e.g. its
     /// schema), so the next pass starts fresh.
     fn reset(&self, _container: &ContainerRef) {}
@@ -82,6 +86,14 @@ impl Source for NotionConnector {
 
     async fn maps_assignee(&self, container: &ContainerRef) -> atrium_core::Result<bool> {
         Ok(self.mapper(container).await?.maps_assignee())
+    }
+
+    async fn fields(&self, container: &ContainerRef) -> atrium_core::Result<Option<Fields>> {
+        let m = self.mapper(container).await?;
+        Ok(Some(Fields {
+            statuses: m.statuses(),
+            properties: m.properties_info(),
+        }))
     }
 
     fn reset(&self, container: &ContainerRef) {
@@ -293,6 +305,10 @@ async fn sync_into(
     (r.upserted, r.removed, r.changed) = (upserted, removed, changed);
     result?;
     let maps_assignee = source.maps_assignee(c).await?;
+    if let Some(fields) = source.fields(c).await? {
+        let (store, container) = (cache.clone(), c.clone());
+        db::blocking(move || store.set_fields(&container, &fields)).await?;
+    }
     let (store, container, directory) = (cache.clone(), c.clone(), directory.to_owned());
     if r.full {
         let gone = db::blocking(move || {

@@ -564,6 +564,12 @@
               "null"
             ]
           },
+          "properties": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Other properties by name, as `tasks.get` shows them; see\n`databases.get` for which are writable and their options.",
+            "type": "object"
+          },
           "source_link": {
             "default": null,
             "description": "Where the task came from (a PR, an issue, a document).",
@@ -582,6 +588,14 @@
               }
             ],
             "default": null
+          },
+          "status_option": {
+            "default": null,
+            "description": "A status option by name (from the database's `statuses`), instead\nof `status`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "default": "",
@@ -620,9 +634,23 @@
               "null"
             ]
           },
+          "properties": {
+            "description": "Every property, from `databases.get` only.",
+            "items": {
+              "$ref": "#/components/schemas/PropertyInfo"
+            },
+            "type": "array"
+          },
           "ref": {
             "description": "See [`database_ref`]. Pass it as `database` when creating a task.",
             "type": "string"
+          },
+          "statuses": {
+            "description": "The options its status field can take, in the order Notion shows\nthem; empty until the hub has read the database.",
+            "items": {
+              "$ref": "#/components/schemas/StatusOption"
+            },
+            "type": "array"
           },
           "writable": {
             "description": "Whether tasks can be created here (mapped, in a writable account).",
@@ -1394,6 +1422,42 @@
         ],
         "type": "object"
       },
+      "PropertyInfo": {
+        "description": "One property of a task database (`databases.get`).",
+        "properties": {
+          "field": {
+            "description": "The canonical field it fills (`title`, `status`, `priority`, `due`,\n`project`, `assignee`); then set it through that field.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "description": "Options of a select, multi-select or status property.",
+            "items": {
+              "$ref": "#/components/schemas/StatusOption"
+            },
+            "type": "array"
+          },
+          "type": {
+            "description": "The source's type: `rich_text`, `number`, `select`, `multi_select`,\n`status`, `date`, `checkbox`, `url`, `email`, `phone_number`,\n`people`, `relation`, `formula`, `rollup`, ...",
+            "type": "string"
+          },
+          "writable": {
+            "description": "Whether `properties` in a task write can set it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "writable"
+        ],
+        "type": "object"
+      },
       "ReviewCounts": {
         "description": "Open tasks in a [`TaskReview`] by status and by what they lack.",
         "properties": {
@@ -1488,6 +1552,11 @@
               "null"
             ]
           },
+          "properties": {
+            "additionalProperties": true,
+            "description": "The database's other properties by name, as simple JSON values\n(text, number, bool, option name or names, a date or\n`{start, end}`, person and page ids). Only `tasks.get` and write\nresults carry them; lists leave them out.",
+            "type": "object"
+          },
           "ref": {
             "description": "See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.",
             "type": "string"
@@ -1500,6 +1569,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "status_option": {
+            "description": "The database's own name for the status (e.g. `In review`), one of\nits [`DatabaseInfo::statuses`]; `status` is what it means.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "title": {
@@ -1591,6 +1667,43 @@
         },
         "required": [
           "hits"
+        ],
+        "type": "object"
+      },
+      "StatusOption": {
+        "description": "One option of a task database's status property.",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Notion's group for it: `To-do`, `In progress` or `Complete`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What `status_option` takes, e.g. `In review`.",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it means canonically, if anything."
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       },
@@ -1728,6 +1841,42 @@
         ],
         "type": "object"
       },
+      "TaskBody": {
+        "description": "A task's page body (`GET /v1/tasks/{ref}/body`).",
+        "properties": {
+          "editable": {
+            "description": "Whether `body` in `tasks.update` can replace it. A body with blocks\nMarkdown cannot hold (images, tables, toggles, sub-pages, ...) is\nread-only here; `append_body` still works.",
+            "type": "boolean"
+          },
+          "markdown": {
+            "description": "The body as Markdown: paragraphs, `#` headings, `-`/`1.` lists,\n`- [ ]` to-dos, `>` quotes, fenced code, `---`, and `**bold**`,\n`*italic*`, `~~struck~~`, `` `code` `` and `[links](url)`.",
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Pass as `body_version` with `body` to refuse the change if the body\nchanged in the meantime.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "markdown",
+          "editable",
+          "version"
+        ],
+        "type": "object"
+      },
       "TaskDraft": {
         "description": "Fields for creating a task. The target container decides which mapping\nis used to write it.",
         "properties": {
@@ -1768,6 +1917,11 @@
               "null"
             ]
           },
+          "properties": {
+            "additionalProperties": true,
+            "description": "Other properties of the target by name, as in [`Task::properties`].",
+            "type": "object"
+          },
           "source_link": {
             "type": [
               "string",
@@ -1782,6 +1936,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "status_option": {
+            "description": "A status option of the target by name, instead of `status`.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "target": {
@@ -1845,6 +2006,11 @@
               "null"
             ]
           },
+          "properties": {
+            "additionalProperties": true,
+            "description": "The database's other properties by name, as simple JSON values\n(text, number, bool, option name or names, a date or\n`{start, end}`, person and page ids). Only `tasks.get` and write\nresults carry them; lists leave them out.",
+            "type": "object"
+          },
           "ref": {
             "description": "See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.",
             "type": "string"
@@ -1857,6 +2023,13 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "status_option": {
+            "description": "The database's own name for the status (e.g. `In review`), one of\nits [`DatabaseInfo::statuses`]; `status` is what it means.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "title": {
@@ -2167,6 +2340,14 @@
       "UpdateTaskRequest": {
         "description": "Changes to a task. Absent fields stay as they are.",
         "properties": {
+          "append_body": {
+            "default": null,
+            "description": "Markdown added at the end of the page body.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "assignees": {
             "default": null,
             "description": "Replaces the assignees (person ids); an empty list removes them all.",
@@ -2175,6 +2356,22 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "body": {
+            "default": null,
+            "description": "Replaces the page body (Markdown, as `tasks.body` returns it).\nBlocks that did not change are kept as they are.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body_version": {
+            "default": null,
+            "description": "The `version` from `tasks.body`: with `body`, the change is refused\nif the body changed since.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -2217,6 +2414,12 @@
             ],
             "default": null
           },
+          "properties": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Other properties by name, as `tasks.get` shows them; `null` clears\none. See `databases.get` for which are writable.",
+            "type": "object"
+          },
           "status": {
             "anyOf": [
               {
@@ -2227,6 +2430,14 @@
               }
             ],
             "default": null
+          },
+          "status_option": {
+            "default": null,
+            "description": "A status option by name (from the database's `statuses`), instead\nof `status`.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "default": null,
@@ -2383,6 +2594,51 @@
         ],
         "x-atrium-effect": "local",
         "x-atrium-scope": "capture"
+      }
+    },
+    "/v1/databases/{ref}": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "databases.get",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseInfo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One task database with every property: type, which field it fills, writability and options",
+        "tags": [
+          "databases"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
       }
     },
     "/v1/debug/llm-input": {
@@ -2862,7 +3118,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Projects, their task databases (with refs and writability) and people",
+        "summary": "Projects, their task databases (with refs, writability and status options) and people",
         "tags": [
           "projects"
         ],
@@ -3487,7 +3743,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "One task by its ref",
+        "summary": "One task by its ref, with the database's other properties",
         "tags": [
           "tasks"
         ],
@@ -3540,12 +3796,57 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Change a task's title, status, priority or due date (through the outbox)",
+        "summary": "Change a task's title, status, priority, due date, assignees, other properties or page body (through the outbox)",
         "tags": [
           "tasks"
         ],
         "x-atrium-effect": "external",
         "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
+    "/v1/tasks/{ref}/body": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "tasks.body",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "A task's page body as Markdown, read from Notion now, and whether it can be replaced",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
       }
     },
     "/v1/today": {

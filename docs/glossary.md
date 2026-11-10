@@ -88,6 +88,13 @@ A YAML file (`config/mappings/*.yaml`) that maps one data source's
 properties and values to the canonical model, in both directions. See
 [Architecture](architecture.md#property-mapping).
 
+## Page body
+
+The content of a task's Notion page below its properties: notes,
+checklists, links. Read with `tasks.body` as Markdown and written with
+`body` or `append_body` in `tasks.update`; a body with blocks Markdown
+cannot hold is read-only ([ADR 0017](adr/0017-rich-tasks.md)).
+
 ## Meeting
 
 A calendar entry, from a Notion calendar database or a shown Google
@@ -134,6 +141,13 @@ unchanged; a task's [key](#key) works too. See [Connecting clients](clients.md#m
 
 The hub's project registry and people directory, built from Notion and
 kept in SQLite so the capture form works from the last known lists.
+
+## Status option
+
+A task database's own name for a status (`In review`, `Waiting for
+feedback`), next to the canonical status it means (`in_progress`,
+`blocked`, ...). Tasks carry it as `status_option`, databases list theirs
+as `statuses` ([ADR 0017](adr/0017-rich-tasks.md)).
 
 ## Scope
 

@@ -27,11 +27,11 @@ use atrium_ai::jobs::guess_task_properties::{body_with_capture, prepare};
 use atrium_ai::jobs::{GuessInput, guess_task_properties};
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
-    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
-    FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery,
-    MeetingWriteResult, ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateTaskRequest,
-    WriteResult, WriteStatus,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
+    DeleteMeetingQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList,
+    MeetingListQuery, MeetingWriteResult, ProjectsResponse, SearchResponse, TaskBody, TaskItem,
+    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
+    UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::{Task, TaskDraft};
@@ -126,9 +126,11 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "tasks.list" => on(m, list_tasks),
         "tasks.review" => on(m, review_tasks),
         "tasks.get" => on(m, get_task),
+        "tasks.body" => on(m, get_task_body),
         "tasks.create" => on(m, create_task),
         "tasks.update" => on(m, update_task),
         "projects.list" => on(m, list_projects),
+        "databases.get" => on(m, get_database),
         "suggestions.list" => on(m, list_suggestions),
         "suggestions.get" => on(m, get_suggestion),
         "suggestions.create" => on(m, create_suggestion),
@@ -805,6 +807,24 @@ async fn get_task(
 ) -> ApiResult<TaskItem> {
     Ok(Json(
         db::blocking(move || service::get_task(&api, &caller, &task)).await?,
+    ))
+}
+
+async fn get_task_body(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(task): Path<String>,
+) -> ApiResult<TaskBody> {
+    Ok(Json(service::get_task_body(&api, &caller, &task).await?))
+}
+
+async fn get_database(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(r): Path<String>,
+) -> ApiResult<DatabaseInfo> {
+    Ok(Json(
+        db::blocking(move || service::get_database(&api, &caller, &r)).await?,
     ))
 }
 

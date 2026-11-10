@@ -77,6 +77,8 @@ fn task(c: &ContainerRef, id: &str, title: &str, due: Option<NaiveDate>) -> Task
         updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
         created_at: None,
         extra: Default::default(),
+        status_option: None,
+        properties: Default::default(),
     }
 }
 
@@ -1555,6 +1557,8 @@ async fn mcp_tools_run_as_the_calling_token() {
             "list_tasks",
             "review_tasks",
             "get_task",
+            "get_task_body",
+            "get_database",
             "list_projects",
             "create_task",
             "update_task",
@@ -1567,7 +1571,12 @@ async fn mcp_tools_run_as_the_calling_token() {
             "search_context"
         ]
     );
-    let create = &list["tools"][5];
+    let create = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "create_task")
+        .unwrap();
     assert!(create["inputSchema"]["properties"]["due"].is_object());
     assert_eq!(create["inputSchema"]["required"], json!(["title"]));
 
@@ -1675,4 +1684,205 @@ async fn mcp_tools_run_as_the_calling_token() {
         .unwrap();
     let res = s.app().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// Stores the personal database's fields as a sync pass would.
+async fn sync_fields(s: &Setup) {
+    let m = s.api.hub.connector().mapper(&s.personal).await.unwrap();
+    let fields = crate::tasks::Fields {
+        statuses: m.statuses(),
+        properties: m.properties_info(),
+    };
+    s.api.tasks.set_fields(&s.personal, &fields).unwrap();
+}
+
+#[tokio::test]
+async fn databases_list_their_statuses_and_properties() {
+    let s = setup().await;
+    let t = s.token("agent", &["tasks:read"]);
+    let (_, before) = s.call("GET", "/v1/projects", &t, None).await;
+    assert!(before["databases"][0].get("statuses").is_none(), "{before}");
+    sync_fields(&s).await;
+
+    let (status, projects) = s.call("GET", "/v1/projects", &t, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let db = projects["databases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["ref"] == database_ref(&s.personal))
+        .unwrap();
+    assert_eq!(
+        db["statuses"][1],
+        json!({ "name": "Doing", "status": "in_progress", "group": "In progress", "color": "blue" })
+    );
+    // Lists stay short: no properties there.
+    assert!(db.get("properties").is_none());
+
+    let uri = format!("/v1/databases/{}", database_ref(&s.personal));
+    let (status, db) = s.call("GET", &uri, &t, None).await;
+    assert_eq!(status, StatusCode::OK, "{db}");
+    let props = db["properties"].as_array().unwrap();
+    let sprint = props.iter().find(|p| p["name"] == "Sprint").unwrap();
+    assert_eq!(sprint["type"], "select");
+    assert_eq!(sprint["writable"], true);
+    let stage = props.iter().find(|p| p["name"] == "Stage").unwrap();
+    assert_eq!(stage["field"], "status");
+    assert!(props.iter().all(|p| p["name"] != "atrium_id"));
+
+    let (status, _) = s
+        .call("GET", "/v1/databases/notion:personal:nope", &t, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = s.call("GET", "/v1/databases/junk", &t, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn updates_take_status_options_and_properties_by_name() {
+    let s = setup().await;
+    sync_fields(&s).await;
+    let t = s.token("agent", &["tasks:write:personal"]);
+    let uri = format!("/v1/tasks/{}", s.old_ref());
+    for (body, want) in [
+        (
+            json!({ "status_option": "Shipped" }),
+            "not a status of this database",
+        ),
+        (
+            json!({ "status": "done", "status_option": "Archived" }),
+            "not both",
+        ),
+        (
+            json!({ "properties": { "Nope": 1 } }),
+            "no property \"Nope\"",
+        ),
+        (
+            json!({ "properties": { "Stage": "Doing" } }),
+            "set status instead",
+        ),
+        (
+            json!({ "properties": { "Late": true } }),
+            "cannot be written",
+        ),
+        (
+            json!({ "body_version": "abc" }),
+            "body_version goes with body",
+        ),
+        (json!({ "body": "x", "append_body": "y" }), "not both"),
+    ] {
+        let (status, res) = s.call("PATCH", &uri, &t, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
+        assert!(
+            res["error"].as_str().unwrap().contains(want),
+            "{body}: {res}"
+        );
+    }
+
+    let mut written = fixture_page(OLD_PAGE);
+    written["properties"]["Stage"]["status"]["name"] = "Archived".into();
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/pages/{OLD_PAGE}")))
+        .and(body_partial_json(json!({ "properties": {
+            "Stage": { "status": { "name": "Archived" } },
+            "Sprint": { "select": { "name": "Sprint 7" } },
+        } })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(written))
+        .expect(1)
+        .mount(&s.server)
+        .await;
+    let (status, res) = s
+        .call(
+            "PATCH",
+            &uri,
+            &t,
+            Some(json!({ "status_option": "archived", "properties": { "Sprint": "Sprint 7" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["status"], "sent", "{res}");
+    assert_eq!(res["task"]["status_option"], "Archived");
+    assert_eq!(res["task"]["status"], "done");
+    assert_eq!(res["task"]["properties"]["Sprint"], "Sprint 7");
+
+    // tasks.get carries the properties, lists do not.
+    let r = s.token("reader", &["tasks:read"]);
+    let (_, task) = s.call("GET", &uri, &r, None).await;
+    assert_eq!(task["properties"]["Estimate"], 3.0, "{task}");
+    let (_, list) = s.call("GET", "/v1/tasks?include_done=true", &r, None).await;
+    assert!(
+        list["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t.get("properties").is_none())
+    );
+}
+
+#[tokio::test]
+async fn task_bodies_are_read_and_appended_to() {
+    let s = setup().await;
+    let children = format!("/v1/blocks/{OLD_PAGE}/children");
+    Mock::given(method("GET"))
+        .and(path(&children))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "next_cursor": null, "has_more": false, "results": [
+                { "object": "block", "id": "b1", "type": "to_do", "has_children": false,
+                  "to_do": { "checked": true, "rich_text": [{ "type": "text", "plain_text": "Buy a ladder" }] } }
+            ]
+        })))
+        .mount(&s.server)
+        .await;
+    let r = s.token("reader", &["tasks:read"]);
+    let (status, body) = s
+        .call("GET", &format!("/v1/tasks/{}/body", s.old_ref()), &r, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["markdown"], "- [x] Buy a ladder\n");
+    assert_eq!(body["editable"], true);
+    assert_eq!(body["ref"], s.old_ref());
+
+    // A read-only account's body reads as not editable.
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/blocks/c0000000-0000-4000-8000-0000000000c1/children",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "next_cursor": null, "has_more": false, "results": []
+        })))
+        .mount(&s.server)
+        .await;
+    let (_, body) = s
+        .call("GET", &format!("/v1/tasks/{}/body", s.work_ref()), &r, None)
+        .await;
+    assert_eq!(body["editable"], false, "{body}");
+    assert_eq!(body["reason"], "the account is read-only");
+
+    Mock::given(method("PATCH"))
+        .and(path(&children))
+        .and(body_partial_json(
+            json!({ "children": [{ "type": "paragraph" }] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "next_cursor": null, "has_more": false, "results": []
+        })))
+        .expect(1)
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/pages/{OLD_PAGE}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_page(OLD_PAGE)))
+        .mount(&s.server)
+        .await;
+    let w = s.token("agent", &["tasks:write:personal"]);
+    let (status, res) = s
+        .call(
+            "PATCH",
+            &format!("/v1/tasks/{}", s.old_ref()),
+            &w,
+            Some(json!({ "append_body": "Called the landlord." })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{res}");
+    assert_eq!(res["status"], "sent", "{res}");
 }

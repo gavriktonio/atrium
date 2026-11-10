@@ -87,8 +87,15 @@ enum Command {
     /// Find, read, create and change tasks.
     #[command(subcommand)]
     Tasks(TasksCommand),
-    /// Projects, their task databases (refs, writable) and people (projects.list).
+    /// Projects, their task databases (refs, writable, statuses) and people
+    /// (projects.list).
     Projects,
+    /// One task database with every property: type, field, writability
+    /// and options (databases.get).
+    Database {
+        /// A database ref from `atrium projects`.
+        db_ref: String,
+    },
     /// Propose a task the user did not ask for; it waits for review
     /// (suggestions.create).
     Suggest(SuggestArgs),
@@ -145,11 +152,21 @@ enum TasksCommand {
     /// What in a project's tasks needs attention: overdue, stale,
     /// unassigned, idle and blocked open tasks, counts, recently done ones.
     Review(ReviewArgs),
-    /// One task by its key (`VOP-42`), ref, Notion URL or page id.
+    /// One task by its key (`VOP-42`), ref, Notion URL or page id, with
+    /// its database's other properties.
     Get { task_ref: String },
+    /// A task's page body as Markdown, and whether it can be replaced
+    /// (tasks.body).
+    Body {
+        task_ref: String,
+        /// Print only the Markdown, for editing and `--body-file`.
+        #[arg(long)]
+        markdown: bool,
+    },
     /// Create a task the user asked for (written to Notion via the outbox).
     Create(CreateArgs),
-    /// Change a task's title, status, priority or due date.
+    /// Change a task's title, status, priority, due date, people, other
+    /// properties or page body.
     Update(UpdateArgs),
 }
 
@@ -251,8 +268,44 @@ struct CreateArgs {
     #[command(flatten)]
     draft: DraftArgs,
     /// todo, in_progress, blocked, done or cancelled.
-    #[arg(long, value_parser = parse_enum::<TaskStatus>)]
+    #[arg(long, value_parser = parse_enum::<TaskStatus>, conflicts_with = "status_option")]
     status: Option<TaskStatus>,
+    /// One of the database's statuses by name (`atrium projects`), e.g.
+    /// "In review".
+    #[arg(long)]
+    status_option: Option<String>,
+    #[command(flatten)]
+    props: PropArgs,
+}
+
+/// Other properties of a task, by name.
+#[derive(Args)]
+struct PropArgs {
+    /// `Name=value`: set a property (`atrium database <ref>` lists them).
+    /// The value is read as JSON when it parses (`3`, `true`,
+    /// `["UX","API"]`), as text otherwise. Repeat for several.
+    #[arg(long = "set", value_name = "NAME=VALUE")]
+    set: Vec<String>,
+    /// Clear a property; repeat for several.
+    #[arg(long = "unset", value_name = "NAME")]
+    unset: Vec<String>,
+}
+
+impl PropArgs {
+    fn properties(&self) -> anyhow::Result<serde_json::Map<String, Value>> {
+        let mut out = serde_json::Map::new();
+        for s in &self.set {
+            let (name, value) = s
+                .split_once('=')
+                .with_context(|| format!("--set {s:?}: give NAME=VALUE"))?;
+            let value = serde_json::from_str(value).unwrap_or_else(|_| Value::from(value));
+            out.insert(name.trim().to_owned(), value);
+        }
+        for name in &self.unset {
+            out.insert(name.trim().to_owned(), Value::Null);
+        }
+        Ok(out)
+    }
 }
 
 #[derive(Args)]
@@ -272,8 +325,12 @@ struct UpdateArgs {
     #[arg(long)]
     title: Option<String>,
     /// todo, in_progress, blocked, done or cancelled.
-    #[arg(long, value_parser = parse_enum::<TaskStatus>)]
+    #[arg(long, value_parser = parse_enum::<TaskStatus>, conflicts_with = "status_option")]
     status: Option<TaskStatus>,
+    /// One of the database's statuses by name (`atrium projects`), e.g.
+    /// "In review".
+    #[arg(long)]
+    status_option: Option<String>,
     /// urgent, high, medium or low.
     #[arg(long, value_parser = parse_enum::<Priority>)]
     priority: Option<Priority>,
@@ -289,6 +346,24 @@ struct UpdateArgs {
     /// Remove every assignee.
     #[arg(long)]
     clear_assignees: bool,
+    #[command(flatten)]
+    props: PropArgs,
+    /// Replace the page body with this Markdown (see `atrium tasks body`).
+    #[arg(long, conflicts_with_all = ["body_file", "append", "append_file"])]
+    body: Option<String>,
+    /// Replace the page body with Markdown from a file (`-` for stdin).
+    #[arg(long, conflicts_with_all = ["append", "append_file"])]
+    body_file: Option<PathBuf>,
+    /// With --body or --body-file: refuse if the body changed since
+    /// `atrium tasks body` gave this version.
+    #[arg(long)]
+    body_version: Option<String>,
+    /// Add this Markdown at the end of the page body.
+    #[arg(long, conflicts_with = "append_file")]
+    append: Option<String>,
+    /// Add Markdown from a file (`-` for stdin) at the end of the page body.
+    #[arg(long)]
+    append_file: Option<PathBuf>,
     #[arg(long)]
     idempotency_key: Option<String>,
 }
@@ -859,37 +934,64 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Tasks(TasksCommand::Get { task_ref }) => {
             out.print(&hub.get_task(&task_ref).await?)?;
         }
+        Command::Tasks(TasksCommand::Body { task_ref, markdown }) => {
+            let body = hub.task_body(&task_ref).await?;
+            if markdown {
+                print!("{}", body.markdown);
+            } else {
+                out.print(&body)?;
+            }
+        }
         Command::Tasks(TasksCommand::Create(a)) => {
             let body = a.draft.body()?;
+            let properties = a.props.properties()?;
             let d = a.draft;
             let req = CreateTaskRequest {
                 title: d.title,
                 database: d.database,
                 project: d.project,
                 status: a.status,
+                status_option: a.status_option,
                 priority: d.priority,
                 due: d.due,
                 assignees: d.assignees,
                 body,
                 source_link: d.source_link,
+                properties,
                 idempotency_key: d.idempotency_key,
             };
             out.print(&hub.create_task(&req).await?)?;
         }
         Command::Tasks(TasksCommand::Update(a)) => {
+            let body = match (&a.body, &a.body_file) {
+                (Some(b), _) => Some(b.clone()),
+                (None, Some(f)) => Some(read_file(f)?),
+                (None, None) => None,
+            };
+            let append_body = match (&a.append, &a.append_file) {
+                (Some(b), _) => Some(b.clone()),
+                (None, Some(f)) => Some(read_file(f)?),
+                (None, None) => None,
+            };
             let req = UpdateTaskRequest {
                 title: a.title,
                 status: a.status,
+                status_option: a.status_option,
                 priority: a.priority,
                 due: a.due,
                 clear_due: a.clear_due,
                 assignees: (a.clear_assignees || !a.assignees.is_empty()).then_some(a.assignees),
+                properties: a.props.properties()?,
+                body,
+                body_version: a.body_version,
+                append_body,
                 idempotency_key: a.idempotency_key,
                 expect_title: a.expect_title,
             };
             out.print(&hub.update_task(&a.task_ref, &req).await?)?;
         }
         Command::Projects => out.print(&hub.projects().await?)?,
+        Command::Database { db_ref } => out.print(&hub.database(&db_ref).await?)?,
         Command::Suggest(a) => {
             let body = a.draft.body()?;
             let d = a.draft;

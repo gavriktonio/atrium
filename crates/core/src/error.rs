@@ -23,6 +23,9 @@ pub enum Error {
     /// connector checks the target before writing again.
     #[error("needs reconciliation: {0}")]
     NeedsReconciliation(String),
+    /// The target changed since the caller read it; nothing was written.
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
 }

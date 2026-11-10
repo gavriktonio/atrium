@@ -423,6 +423,14 @@ fn apply(data: &mut ViewData, write: &Write) {
                 }
                 if let Some(s) = &change.status {
                     t.status = Some(s.clone());
+                    t.status_option = None;
+                }
+                if let Some(o) = &change.status_option {
+                    // What it means canonically comes with the hub's answer.
+                    t.status_option = Some(o.clone());
+                }
+                for (name, value) in &change.properties {
+                    t.properties.insert(name.clone(), value.clone());
                 }
                 if let Some(p) = change.priority {
                     t.priority = Some(p);

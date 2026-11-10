@@ -13,7 +13,7 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use atrium_core::config::{Config, NotionAccount};
-use atrium_core::connector::{TaskPatch, TaskQuery, TaskSink, TaskSource};
+use atrium_core::connector::{BodyEdit, TaskPatch, TaskQuery, TaskSink, TaskSource};
 use atrium_core::model::{PersonId, Priority, SourceRef, Task, TaskDraft, TaskStatus};
 use atrium_notion::idempotency::{IdempotencyStore, KeyState};
 use atrium_notion::schema::Schema;
@@ -25,7 +25,7 @@ use chrono::NaiveDate;
 use clap::Subcommand;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::db;
 use crate::tokens::CLI_ACTOR;
@@ -214,6 +214,14 @@ pub enum Write {
         /// Replaces the assignees. Absent in entries queued before it existed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         assignees: Option<Vec<PersonId>>,
+        /// A status option by name, instead of `status`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_option: Option<String>,
+        /// Other properties by name.
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        properties: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<BodyEdit>,
     },
 }
 
@@ -495,6 +503,9 @@ impl Hub {
                     due,
                     clear_due: false,
                     assignees: None,
+                    status_option: None,
+                    properties: Map::new(),
+                    body: None,
                 };
                 self.queue_and_send(&account, "task.update", write, key)
                     .await
@@ -775,10 +786,16 @@ impl Hub {
                     due,
                     clear_due,
                     assignees,
+                    status_option,
+                    properties,
+                    body,
                 } => {
                     let patch = TaskPatch {
                         title: title.clone(),
                         status: status.clone(),
+                        status_option: status_option.clone(),
+                        properties: properties.clone(),
+                        body: body.clone(),
                         priority: *priority,
                         due: if *clear_due {
                             Some(None)
@@ -846,7 +863,7 @@ fn retry_for(e: &atrium_core::Error) -> Retry {
         // attempt and keeps the key pending until it is found or resolved.
         E::NeedsReconciliation(_) => Retry::After(Duration::from_secs(60)),
         E::Unavailable(_) | E::Connector { .. } | E::Other(_) => Retry::Backoff,
-        E::Config(_) | E::NotFound(_) | E::Mapping(_) => Retry::Never,
+        E::Config(_) | E::NotFound(_) | E::Mapping(_) | E::Conflict(_) => Retry::Never,
     }
 }
 

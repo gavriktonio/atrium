@@ -186,10 +186,12 @@ REST reach all of them.
 | `today` | `tasks:read` | none | Your open tasks due today or overdue, across every account the token may read, plus today's date, the time zone and your person id |
 | `list_tasks` | `tasks:read` | `account`, `project`, `assignee` (person id or `me`), `due_on_or_before`, `due_on_or_after`, `include_done`, `text`, `limit` (default 50, max 200) | Tasks matching the filters, soonest due first; `truncated` says more matched |
 | `review_tasks` | `tasks:read:<account>` | `project`, `stale_days` (default 30), `idle_days` (default 14), `done_days` (default 14) | What in one project's tasks needs attention: open tasks flagged `overdue`, `stale`, `unassigned`, `idle_priority`, `idle_in_progress` or `blocked`; counts; each person's open tasks; recently done tasks |
-| `get_task` | `tasks:read:<account>` | `ref`: the task's key (`VOP-42`), ref, Notion URL or page id | One task |
-| `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref` and `writable`) and assignable people |
-| `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status`, `priority`, `due`, `assignees`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
-| `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status`, `priority`, `due`, `clear_due`, `assignees`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text |
+| `get_task` | `tasks:read:<account>` | `ref`: the task's key (`VOP-42`), ref, Notion URL or page id | One task, with `status_option` and its database's other `properties` |
+| `get_task_body` | `tasks:read:<account>` | `ref` | The page body as Markdown, whether `update_task` can replace it (`editable`, else a `reason`) and its `version` |
+| `get_database` | `tasks:read:<account>` | `ref`: a database ref | Every property of a task database: `type`, the `field` it fills, `writable`, `options` |
+| `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref`, `writable` and `statuses`) and assignable people |
+| `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status` or `status_option`, `priority`, `due`, `assignees`, `properties`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
+| `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status` or `status_option`, `priority`, `due`, `clear_due`, `assignees`, `properties`, `body` (with `body_version`) or `append_body`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text |
 | `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
 | `search_context` | `search` | `query`, `project`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
 | `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
@@ -199,7 +201,10 @@ REST reach all of them.
 | `delete_meeting` | `meetings:write:<account>` | `ref`, `idempotency_key` | Deletes an entry (Notion: to the trash) |
 
 - Dates are `YYYY-MM-DD`. Statuses: `todo`, `in_progress`, `blocked`,
-  `done`, `cancelled`. Priorities: `urgent`, `high`, `medium`, `low`.
+  `done`, `cancelled`; `status_option` names one of a database's own
+  `statuses` instead. Priorities: `urgent`, `high`, `medium`, `low`.
+- `properties` takes values as `get_task` shows them, by property name;
+  `null` clears one. Select values must be existing options.
 - A task's `ref` is `<connector>:<account>:<database>:<id>`, e.g.
   `notion:personal:d5000000-…:c0000000-…`; a database's is
   `<connector>:<account>:<database>`. Pass them back unchanged.
