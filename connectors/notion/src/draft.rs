@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use crate::api::{PropertyKind, PropertySchema};
 use crate::connector::DEFAULT_KEY_PROPERTIES;
+use crate::engine::events::infer_kind;
 use crate::engine::{canonical_name, infer_priority, infer_status};
 use crate::schema::Schema;
 
@@ -222,6 +223,151 @@ pub fn draft_mapping(account: &str, schema: &Schema) -> String {
     out
 }
 
+/// Drafts an `entity: events` mapping for a calendar data source
+/// (ADR 0016). `timezone` is written as the calendar's zone.
+pub fn draft_event_mapping(account: &str, schema: &Schema, timezone: Option<&str>) -> String {
+    use PropertyKind as K;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "# Draft events mapping for calendar {:?}. Review before use.",
+        schema.name
+    );
+    let _ = writeln!(out, "# Canonical kind: meeting, time_off, deadline, other");
+    let _ = writeln!(out, "source: notion:{account}/{}", schema.data_source_id);
+    let _ = writeln!(out, "entity: events");
+    match timezone {
+        Some(tz) => {
+            let _ = writeln!(
+                out,
+                "timezone: {}  # times are written and read in this zone",
+                q(tz)
+            );
+        }
+        None => out.push_str("# timezone: \"Europe/Amsterdam\"  # default: hub.timezone\n"),
+    }
+    let _ = writeln!(out, "fields:");
+
+    let mut taken: Vec<&str> = Vec::new();
+    if let Some(p) = schema.title_property() {
+        let _ = writeln!(out, "  title:     {{ property: {} }}", q(&p.name));
+        taken.push(&p.name);
+    }
+    match find(
+        schema,
+        &taken,
+        |k| matches!(k, K::Date),
+        &["date", "when", "time", "start", "datum", ""],
+    ) {
+        Some(p) => {
+            let _ = writeln!(out, "  when:      {{ property: {} }}", q(&p.name));
+            taken.push(&p.name);
+        }
+        None => out.push_str("  # when: no date property found; an events mapping needs one\n"),
+    }
+    if let Some(p) = find(
+        schema,
+        &taken,
+        |k| matches!(k, K::Date),
+        &["end", "until", "to"],
+    ) {
+        let _ = writeln!(out, "  end:       {{ property: {} }}", q(&p.name));
+        taken.push(&p.name);
+    }
+    match find(
+        schema,
+        &taken,
+        |k| {
+            matches!(
+                k,
+                K::Select { .. } | K::Status { .. } | K::MultiSelect { .. }
+            )
+        },
+        &["type", "kind", "category", "soort"],
+    ) {
+        Some(p) => {
+            let _ = write!(out, "  kind:      {{ property: {}", q(&p.name));
+            value_lines(&mut out, p, |o, _| {
+                infer_kind(o).map(|k| canonical_name(&k))
+            });
+            out.push('\n');
+            taken.push(&p.name);
+        }
+        None => out.push_str("  # kind: no type property found\n"),
+    }
+    match find(
+        schema,
+        &taken,
+        |k| {
+            matches!(
+                k,
+                K::Relation { .. } | K::Select { .. } | K::MultiSelect { .. }
+            )
+        },
+        &["project", "проект"],
+    ) {
+        Some(p) if matches!(p.kind, K::Relation { .. }) => {
+            let _ = writeln!(
+                out,
+                "  project:   {{ property: {}, relation: projects }}",
+                q(&p.name)
+            );
+            taken.push(&p.name);
+        }
+        Some(p) => {
+            let _ = writeln!(
+                out,
+                "  project:   {{ property: {} }}  # options match project names; map others in values",
+                q(&p.name)
+            );
+            taken.push(&p.name);
+        }
+        None => out.push_str(
+            "  # project: none found; the project page that holds this calendar is used\n",
+        ),
+    }
+    match find(
+        schema,
+        &taken,
+        |k| matches!(k, K::People),
+        &["attend", "people", "who", "particip", "with", ""],
+    ) {
+        Some(p) => {
+            let _ = writeln!(
+                out,
+                "  attendees: {{ property: {}, people: true }}",
+                q(&p.name)
+            );
+            taken.push(&p.name);
+        }
+        None => out.push_str("  # attendees: no people property found\n"),
+    }
+    if let Some(p) = find(
+        schema,
+        &taken,
+        |k| matches!(k, K::RichText | K::Select { .. } | K::Url),
+        &["location", "where", "place", "room", "link"],
+    ) {
+        let _ = writeln!(out, "  location:  {{ property: {} }}", q(&p.name));
+        taken.push(&p.name);
+    }
+    let rest: Vec<String> = schema
+        .properties
+        .iter()
+        .filter(|p| !taken.contains(&p.name.as_str()))
+        .filter(|p| {
+            !matches!(
+                p.kind,
+                K::CreatedTime | K::LastEditedTime | K::CreatedBy | K::LastEditedBy
+            )
+        })
+        .filter(|p| !DEFAULT_KEY_PROPERTIES.contains(&p.name.to_lowercase().as_str()))
+        .map(|p| q(&p.name))
+        .collect();
+    let _ = writeln!(out, "passthrough: [{}]", rest.join(", "));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +407,38 @@ passthrough: ["Estimate", "Late", "Sprint", "Ticket"]
         };
         let mapper = TaskMapper::new(c, &m, schema).unwrap();
         assert!(mapper.warnings().is_empty(), "{:?}", mapper.warnings());
+    }
+
+    #[test]
+    fn drafts_an_events_mapping_that_binds() {
+        let raw = serde_json::json!({
+            "object": "data_source", "id": "e0000000-0000-4000-8000-000000000001",
+            "title": [{ "plain_text": "TRL Calendar" }],
+            "parent": { "type": "database_id", "database_id": "db000000-0000-4000-8000-000000000002" },
+            "properties": {
+                "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+                "Date": { "id": "d", "name": "Date", "type": "date", "date": {} },
+                "Type": { "id": "t", "name": "Type", "type": "select", "select": { "options": [
+                    { "name": "Meeting" }, { "name": "Holiday" }, { "name": "Deadline" } ] } },
+                "Project": { "id": "p", "name": "Project", "type": "multi_select", "multi_select": { "options": [] } },
+                "People": { "id": "u", "name": "People", "type": "people", "people": {} },
+                "Notes": { "id": "n", "name": "Notes", "type": "rich_text", "rich_text": {} }
+            }
+        });
+        let schema = Schema::from_data_source(&serde_json::from_value(raw).unwrap());
+        let yaml = draft_event_mapping("work", &schema, Some("Europe/Amsterdam"));
+        assert!(yaml.contains(r#"kind:      { property: "Type", values: { "Meeting": meeting, "Holiday": time_off, "Deadline": deadline } }"#), "{yaml}");
+        assert!(yaml.contains(r#"passthrough: ["Notes"]"#), "{yaml}");
+        let m = Mapping::from_yaml(&yaml).unwrap();
+        let c = ContainerRef {
+            connector: "notion".into(),
+            account: "work".into(),
+            container_id: schema.data_source_id.clone(),
+        };
+        let mapper =
+            crate::engine::events::EventMapper::new(c, &m, schema, chrono_tz::UTC).unwrap();
+        assert_eq!(mapper.timezone(), chrono_tz::Europe::Amsterdam);
+        assert_eq!(mapper.fields(), ["kind", "project", "attendees"]);
     }
 
     #[test]

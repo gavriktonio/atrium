@@ -2,11 +2,13 @@
 
 mod api;
 mod backup;
+mod calendar;
 mod checks;
 mod db;
 mod events;
 mod knowledge;
 mod mcp;
+mod meetings;
 mod notion;
 mod ops;
 mod registry;
@@ -85,6 +87,9 @@ enum Command {
     /// Knowledge base: ingest Notion project pages, search, stats.
     #[command(subcommand)]
     Kb(knowledge::KbCommand),
+    /// Calendars: sync, status, the cached entries, the Google projection.
+    #[command(subcommand)]
+    Calendar(calendar::CalendarCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -122,6 +127,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(tasks::MIGRATIONS)?;
     db.migrate(atrium_kb::MIGRATIONS)?;
     db.migrate(knowledge::MIGRATIONS)?;
+    db.migrate(meetings::MIGRATIONS)?;
     Ok(())
 }
 
@@ -157,6 +163,36 @@ async fn refresh_registry(
 
 /// The API and the background jobs that serve it.
 type Started = (Arc<api::Api>, Vec<tokio::task::JoinHandle<()>>);
+
+/// The calendars: Google accounts from the config, or none when one cannot
+/// be set up (a missing key), so the rest of the hub still runs.
+fn open_calendars(
+    config: &Config,
+    hub: Arc<notion::Hub>,
+    db: &Db,
+    registry: Arc<RwLock<Registry>>,
+    timezone: chrono_tz::Tz,
+) -> anyhow::Result<calendar::Calendars> {
+    let open = |config: &Config| {
+        calendar::Calendars::open(
+            config,
+            hub.clone(),
+            meetings::Cache::new(db.clone()),
+            outbox::Outbox::new(db.clone()),
+            registry.clone(),
+            timezone,
+        )
+    };
+    match open(config) {
+        Ok(c) => Ok(c),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "google calendars unavailable; Notion calendars only");
+            let mut notion_only = config.clone();
+            notion_only.google.clear();
+            open(&notion_only)
+        }
+    }
+}
 
 /// The API and its background jobs (registry refresh, outbox flush). With
 /// no `hub.api_token_env` and no tokens in the database, every `/v1` request
@@ -204,7 +240,12 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         }
     };
 
+    let calendars = Arc::new(
+        open_calendars(config, hub.clone(), db, registry.clone(), timezone)?
+            .with_events(events.clone()),
+    );
     let api = Arc::new(api::Api {
+        calendars: calendars.clone(),
         hub: hub.clone(),
         suggestions: suggestions::Store::new(db.clone()),
         registry: registry.clone(),
@@ -222,7 +263,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
     });
     let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone(), events));
 
-    let mut jobs = Vec::new();
+    let mut jobs = vec![tokio::spawn(calendars.run())];
     if let Some(k) = knowledge {
         jobs.push(k.spawn(hub.clone(), registry.clone()));
     }
@@ -446,6 +487,26 @@ async fn main() -> anyhow::Result<ExitCode> {
             let db = Db::open(&db_path(&config))?;
             migrate(&db)?;
             tasks::run(cmd, config, &args.config, db).await?;
+        }
+        Some(Command::Calendar(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            let timezone = checks::timezone(&config).map_err(anyhow::Error::msg)?;
+            let hub = Arc::new(notion::Hub::open(config.clone(), &args.config, db.clone())?);
+            let saved = Registry::load(&db)?.unwrap_or_default();
+            hub.connector().set_directory(saved.directory());
+            let registry = Arc::new(RwLock::new(saved));
+            let cals = calendar::Calendars::open(
+                &config,
+                hub,
+                meetings::Cache::new(db.clone()),
+                outbox::Outbox::new(db.clone()),
+                registry,
+                timezone,
+            )?;
+            calendar::run(cmd, Arc::new(cals)).await?;
         }
         Some(Command::Kb(cmd)) => {
             std::fs::create_dir_all(&config.hub.data_dir)

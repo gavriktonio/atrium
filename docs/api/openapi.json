@@ -65,6 +65,115 @@
         ],
         "type": "object"
       },
+      "CalendarInfo": {
+        "description": "One calendar in [`CalendarStatus`].",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "connector": {
+            "description": "`notion` or `google`.",
+            "type": "string"
+          },
+          "fields": {
+            "default": [],
+            "description": "Which fields an entry here can have (`kind`, `project`, `attendees`,\n`location`), beyond title and time.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "last_error": {
+            "description": "The error of the last sync; cleared by the next success.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_success_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meetings": {
+            "description": "Cached entries.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "See [`database_ref`]. Pass it as `calendar` when creating an entry.",
+            "type": "string"
+          },
+          "timezone": {
+            "description": "The IANA time zone its times are kept in.",
+            "type": "string"
+          },
+          "writable": {
+            "description": "Whether entries can be created here.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ref",
+          "name",
+          "account",
+          "connector",
+          "timezone",
+          "writable",
+          "meetings"
+        ],
+        "type": "object"
+      },
+      "CalendarStatus": {
+        "properties": {
+          "calendars": {
+            "description": "Calendars the caller may read.",
+            "items": {
+              "$ref": "#/components/schemas/CalendarInfo"
+            },
+            "type": "array"
+          },
+          "projection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectionInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Shown to callers that may read every account it projects."
+          },
+          "timezone": {
+            "description": "The hub's IANA time zone.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "calendars",
+          "timezone"
+        ],
+        "type": "object"
+      },
       "CaptureMethod": {
         "oneOf": [
           {
@@ -212,6 +321,114 @@
           "account",
           "container_id"
         ],
+        "type": "object"
+      },
+      "CreateMeetingRequest": {
+        "description": "A new calendar entry, written through the outbox. Give `start` (and\noptionally `end`) for a timed entry, or `date` (and optionally\n`end_date`) for an all-day one.",
+        "properties": {
+          "attendees": {
+            "default": [],
+            "description": "Person ids (Notion calendars with an attendees field). Nobody is\ninvited.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "body": {
+            "default": null,
+            "description": "Notes, in Markdown.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "calendar": {
+            "default": "",
+            "description": "A writable calendar ref from `calendar.status`.",
+            "type": "string"
+          },
+          "date": {
+            "default": null,
+            "description": "First day of an all-day entry.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end": {
+            "default": null,
+            "description": "Default: an hour after `start`.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_date": {
+            "default": null,
+            "description": "Last day of an all-day entry (inclusive); default `date`.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "default": null,
+            "description": "Retrying with the same key never creates a second entry. Generated\nwhen absent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "location": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start": {
+            "default": null,
+            "description": "RFC 3339 with an offset, e.g. `2026-11-12T10:00:00+01:00`.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "default": null,
+            "description": "IANA time zone the entry belongs to (Google calendars keep it);\ndefault the calendar's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "CreateSuggestionRequest": {
@@ -420,6 +637,24 @@
         ],
         "type": "object"
       },
+      "EventKind": {
+        "description": "What a calendar entry is. Mappings translate source values (a Notion\n`Type` select, a Google event type) to these.",
+        "oneOf": [
+          {
+            "enum": [
+              "meeting",
+              "deadline",
+              "other"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "time_off",
+            "description": "Holidays, leave, out of office.",
+            "type": "string"
+          }
+        ]
+      },
       "FieldGuess": {
         "description": "One guessed field, shown to the user as a pre-filled dropdown.",
         "properties": {
@@ -614,6 +849,33 @@
             "type": "object"
           },
           {
+            "description": "Calendar entries changed: one written by the hub (`meeting` is its\nref), or a sync pass changed a calendar (`meeting` is None). Sent to\ntokens that may read meetings of `account`.",
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "calendar": {
+                "type": "string"
+              },
+              "meeting": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "meetings.changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "account",
+              "calendar"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Events were missed (a slow reader): reload what you show.",
             "properties": {
               "type": {
@@ -662,6 +924,180 @@
         },
         "required": [
           "capture"
+        ],
+        "type": "object"
+      },
+      "MeetingItem": {
+        "description": "A calendar entry as the meeting routes and MCP tools return it.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "all_day": {
+            "description": "Then `start`/`end` are midnight UTC; read the dates below instead.",
+            "type": "boolean"
+          },
+          "attendees": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "calendar": {
+            "description": "The calendar's ref (a [`database_ref`]).",
+            "type": "string"
+          },
+          "calendar_name": {
+            "description": "The calendar's name, e.g. `TRL Calendar` or `Personal`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end": {
+            "description": "Exclusive.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "end_date": {
+            "description": "The last day it covers (inclusive).",
+            "format": "date",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "See [`meeting_ref`]. Pass it to `GET`/`PATCH`/`DELETE /v1/meetings/{ref}`.",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "start_date": {
+            "description": "The first day the entry covers (in the hub's time zone for timed ones).",
+            "format": "date",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "writable": {
+            "description": "Whether this entry can be changed and deleted through the hub.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "start",
+          "end",
+          "all_day",
+          "start_date",
+          "end_date",
+          "account",
+          "calendar",
+          "writable",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "MeetingList": {
+        "properties": {
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "meetings": {
+            "description": "Earliest start first; all-day entries before timed ones on a day.",
+            "items": {
+              "$ref": "#/components/schemas/MeetingItem"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "description": "The hub's IANA time zone, which `from` and `to` are in.",
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "More entries matched than `limit`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "meetings",
+          "truncated",
+          "from",
+          "to",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "MeetingWriteResult": {
+        "description": "The outcome of a calendar write.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meeting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeetingItem"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The entry as written, once sent (absent after a delete)."
+          },
+          "outbox_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WriteStatus"
+          }
+        },
+        "required": [
+          "status",
+          "outbox_id"
         ],
         "type": "object"
       },
@@ -849,6 +1285,77 @@
           "id",
           "name",
           "targets"
+        ],
+        "type": "object"
+      },
+      "ProjectionInfo": {
+        "description": "The projection of Notion entries into Google (ADR 0016).",
+        "properties": {
+          "accounts": {
+            "description": "Notion accounts projected (empty = all).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "checked_at": {
+            "description": "The last check of the target calendar against the projection.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "description": "Entries in this window are kept in Google.",
+            "format": "date",
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/EventKind"
+            },
+            "type": "array"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queued": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sent": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "description": "The target calendar's ref.",
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "kinds",
+          "accounts",
+          "from",
+          "to",
+          "sent",
+          "queued",
+          "failed"
         ],
         "type": "object"
       },
@@ -1552,6 +2059,111 @@
         ],
         "type": "object"
       },
+      "UpdateMeetingRequest": {
+        "description": "Changes to a calendar entry. Absent fields stay as they are. Moving it\ntakes `start` (and `end`), or `date` (and `end_date`) to make it all-day;\nan absent end keeps the entry's length.",
+        "properties": {
+          "attendees": {
+            "default": null,
+            "description": "Replaces the attendees; an empty list removes them all.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "clear_location": {
+            "default": false,
+            "description": "Removes the location (`location` must then be absent).",
+            "type": "boolean"
+          },
+          "clear_project": {
+            "default": false,
+            "description": "Removes the project (`project` must then be absent).",
+            "type": "boolean"
+          },
+          "date": {
+            "default": null,
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end": {
+            "default": null,
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_date": {
+            "default": null,
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "location": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start": {
+            "default": null,
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "UpdateTaskRequest": {
         "description": "Changes to a task. Absent fields stay as they are.",
         "properties": {
@@ -1695,6 +2307,40 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/v1/calendar-status": {
+      "get": {
+        "description": "Scope: `meetings:read`. Effect: read.",
+        "operationId": "calendar.status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Calendars (refs, names, time zones, writability, sync state) and the Google projection",
+        "tags": [
+          "calendar"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "meetings:read"
+      }
+    },
     "/v1/captures": {
       "post": {
         "description": "Scope: `capture`. Effect: local.",
@@ -1849,6 +2495,313 @@
         ],
         "x-atrium-effect": "read",
         "x-atrium-scope": "capture"
+      }
+    },
+    "/v1/meetings": {
+      "get": {
+        "description": "Scope: `meetings:read`. Effect: read.",
+        "operationId": "meetings.list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A calendar ref from `calendar.status`.",
+            "in": "query",
+            "name": "calendar",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Default today.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EventKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "description": "Default 100, at most 500.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive part of the title.",
+            "in": "query",
+            "name": "text",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Default `from` + 7 days; at most 366 days after `from`.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Calendar entries (Notion calendars, shown Google calendars) in a date window",
+        "tags": [
+          "meetings"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "meetings:read"
+      },
+      "post": {
+        "description": "Scope: `meetings:write:<account>`. Effect: external.",
+        "operationId": "meetings.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMeetingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Create a calendar entry the user asked for (through the outbox)",
+        "tags": [
+          "meetings"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "meetings:write:<account>"
+      }
+    },
+    "/v1/meetings/{ref}": {
+      "delete": {
+        "description": "Scope: `meetings:write:<account>`. Effect: external.",
+        "operationId": "meetings.delete",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idempotency_key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Delete a calendar entry (Notion: to the trash) through the outbox",
+        "tags": [
+          "meetings"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "meetings:write:<account>"
+      },
+      "get": {
+        "description": "Scope: `meetings:read`. Effect: read.",
+        "operationId": "meetings.get",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One calendar entry by its ref",
+        "tags": [
+          "meetings"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "meetings:read"
+      },
+      "patch": {
+        "description": "Scope: `meetings:write:<account>`. Effect: external.",
+        "operationId": "meetings.update",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeetingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Change a calendar entry's title, time, kind, project, attendees or location (through the outbox)",
+        "tags": [
+          "meetings"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "meetings:write:<account>"
       }
     },
     "/v1/openapi.json": {
@@ -2503,7 +3456,7 @@
         "operationId": "tasks.get",
         "parameters": [
           {
-            "description": "A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged.",
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
             "in": "path",
             "name": "ref",
             "required": true,
@@ -2546,7 +3499,7 @@
         "operationId": "tasks.update",
         "parameters": [
           {
-            "description": "A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged.",
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
             "in": "path",
             "name": "ref",
             "required": true,

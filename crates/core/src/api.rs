@@ -26,6 +26,12 @@
 //! | `POST /v1/suggestions` | [`CreateSuggestionRequest`] | [`Suggestion`] |
 //! | `GET /v1/search?q=&project=&limit=` | | [`SearchResponse`] |
 //! | `GET /v1/sync-status` | | sync state per task database (diagnostics) |
+//! | `GET /v1/meetings?from=&to=&account=&project=&kind=&calendar=&text=&limit=` | | [`MeetingList`] |
+//! | `GET /v1/meetings/{ref}` | | [`MeetingItem`] |
+//! | `POST /v1/meetings` | [`CreateMeetingRequest`] | [`MeetingWriteResult`] |
+//! | `PATCH /v1/meetings/{ref}` | [`UpdateMeetingRequest`] | [`MeetingWriteResult`] |
+//! | `DELETE /v1/meetings/{ref}?idempotency_key=` | | [`MeetingWriteResult`] |
+//! | `GET /v1/calendar-status` | | [`CalendarStatus`] |
 //! | `GET /v1/events` | | Server-Sent Events, one [`HubEvent`] per message |
 //! | `POST /mcp` | MCP (Streamable HTTP, stateless) | |
 //!
@@ -34,7 +40,8 @@
 //! `tasks:read[:<account>]` for today, tasks, projects and sync status
 //! (results only cover readable accounts); `tasks:write:<account>` for task
 //! writes; `suggestions:write` for `POST /v1/suggestions`; `search` for
-//! search; `events` for the event stream.
+//! search; `events` for the event stream; `meetings:read[:<account>]` and
+//! `meetings:write:<account>` for calendar entries (ADR 0016).
 //!
 //! Tasks are named by a ref string, `<connector>:<account>:<database>:<id>`
 //! (see [`task_ref`]), and task databases by `<connector>:<account>:<database>`
@@ -44,13 +51,14 @@
 //! input, 401 bad token, 403 missing scope, 404 unknown, 409 a read-only
 //! account or a database the hub cannot write to.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::capture::CapturePayload;
 use crate::model::{
-    AccountId, ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
+    AccountId, ContainerRef, Event, EventKind, PersonId, Priority, ProjectId, SourceRef, Task,
+    TaskDraft, TaskStatus,
 };
 use crate::suggestion::{Suggestion, SuggestionStatus};
 
@@ -554,6 +562,260 @@ pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
 }
 
+// ---- Meetings: calendar entries (ADR 0016) ----
+
+/// A calendar entry's ref: `<connector>:<account>:<calendar>:<id>`, the
+/// same form as a [`task_ref`].
+pub fn meeting_ref(s: &SourceRef) -> String {
+    task_ref(s)
+}
+
+/// Parses a [`meeting_ref`]. None if it is not one.
+pub fn parse_meeting_ref(r: &str) -> Option<SourceRef> {
+    parse_task_ref(r)
+}
+
+/// A calendar entry as the meeting routes and MCP tools return it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MeetingItem {
+    /// See [`meeting_ref`]. Pass it to `GET`/`PATCH`/`DELETE /v1/meetings/{ref}`.
+    #[serde(rename = "ref")]
+    pub meeting_ref: String,
+    pub title: String,
+    pub start: DateTime<Utc>,
+    /// Exclusive.
+    pub end: DateTime<Utc>,
+    /// Then `start`/`end` are midnight UTC; read the dates below instead.
+    pub all_day: bool,
+    /// The first day the entry covers (in the hub's time zone for timed ones).
+    pub start_date: NaiveDate,
+    /// The last day it covers (inclusive).
+    pub end_date: NaiveDate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<EventKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attendees: Vec<PersonId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    pub account: AccountId,
+    /// The calendar's ref (a [`database_ref`]).
+    pub calendar: String,
+    /// The calendar's name, e.g. `TRL Calendar` or `Personal`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calendar_name: Option<String>,
+    /// Whether this entry can be changed and deleted through the hub.
+    pub writable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl MeetingItem {
+    pub fn new<Tz: chrono::TimeZone>(
+        e: &Event,
+        calendar_name: Option<String>,
+        writable: bool,
+        tz: &Tz,
+    ) -> Self {
+        let (start_date, end_date) = e.days(tz);
+        Self {
+            meeting_ref: meeting_ref(&e.source),
+            title: e.title.clone(),
+            start: e.start,
+            end: e.end,
+            all_day: e.all_day,
+            start_date,
+            end_date,
+            kind: e.kind,
+            project: e.project.clone(),
+            attendees: e.attendees.clone(),
+            location: e.location.clone(),
+            account: e.source.container.account.clone(),
+            calendar: database_ref(&e.source.container),
+            calendar_name,
+            writable,
+            url: e.url.clone(),
+            updated_at: e.updated_at,
+        }
+    }
+}
+
+/// Filters for `GET /v1/meetings`. Entries overlapping `from`..=`to` (dates
+/// in the hub's time zone) are returned; every other field narrows it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct MeetingListQuery {
+    /// Default today.
+    pub from: Option<NaiveDate>,
+    /// Default `from` + 7 days; at most 366 days after `from`.
+    pub to: Option<NaiveDate>,
+    pub account: Option<AccountId>,
+    pub project: Option<ProjectId>,
+    pub kind: Option<EventKind>,
+    /// A calendar ref from `calendar.status`.
+    pub calendar: Option<String>,
+    /// Case-insensitive part of the title.
+    pub text: Option<String>,
+    /// Default 100, at most 500.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MeetingList {
+    /// Earliest start first; all-day entries before timed ones on a day.
+    pub meetings: Vec<MeetingItem>,
+    /// More entries matched than `limit`.
+    pub truncated: bool,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    /// The hub's IANA time zone, which `from` and `to` are in.
+    pub timezone: String,
+}
+
+/// A new calendar entry, written through the outbox. Give `start` (and
+/// optionally `end`) for a timed entry, or `date` (and optionally
+/// `end_date`) for an all-day one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct CreateMeetingRequest {
+    pub title: String,
+    /// A writable calendar ref from `calendar.status`.
+    pub calendar: String,
+    /// RFC 3339 with an offset, e.g. `2026-11-12T10:00:00+01:00`.
+    pub start: Option<DateTime<FixedOffset>>,
+    /// Default: an hour after `start`.
+    pub end: Option<DateTime<FixedOffset>>,
+    /// First day of an all-day entry.
+    pub date: Option<NaiveDate>,
+    /// Last day of an all-day entry (inclusive); default `date`.
+    pub end_date: Option<NaiveDate>,
+    /// IANA time zone the entry belongs to (Google calendars keep it);
+    /// default the calendar's.
+    pub timezone: Option<String>,
+    pub kind: Option<EventKind>,
+    pub project: Option<ProjectId>,
+    /// Person ids (Notion calendars with an attendees field). Nobody is
+    /// invited.
+    pub attendees: Vec<PersonId>,
+    pub location: Option<String>,
+    /// Notes, in Markdown.
+    pub body: Option<String>,
+    /// Retrying with the same key never creates a second entry. Generated
+    /// when absent.
+    pub idempotency_key: Option<String>,
+}
+
+/// Changes to a calendar entry. Absent fields stay as they are. Moving it
+/// takes `start` (and `end`), or `date` (and `end_date`) to make it all-day;
+/// an absent end keeps the entry's length.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct UpdateMeetingRequest {
+    pub title: Option<String>,
+    pub start: Option<DateTime<FixedOffset>>,
+    pub end: Option<DateTime<FixedOffset>>,
+    pub date: Option<NaiveDate>,
+    pub end_date: Option<NaiveDate>,
+    pub timezone: Option<String>,
+    pub kind: Option<EventKind>,
+    pub project: Option<ProjectId>,
+    /// Removes the project (`project` must then be absent).
+    pub clear_project: bool,
+    /// Replaces the attendees; an empty list removes them all.
+    pub attendees: Option<Vec<PersonId>>,
+    pub location: Option<String>,
+    /// Removes the location (`location` must then be absent).
+    pub clear_location: bool,
+    pub idempotency_key: Option<String>,
+}
+
+/// Query of `DELETE /v1/meetings/{ref}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct DeleteMeetingQuery {
+    pub idempotency_key: Option<String>,
+}
+
+/// The outcome of a calendar write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MeetingWriteResult {
+    pub status: WriteStatus,
+    /// The entry as written, once sent (absent after a delete).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingItem>,
+    pub outbox_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One calendar in [`CalendarStatus`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CalendarInfo {
+    /// See [`database_ref`]. Pass it as `calendar` when creating an entry.
+    #[serde(rename = "ref")]
+    pub calendar_ref: String,
+    pub name: String,
+    pub account: AccountId,
+    /// `notion` or `google`.
+    pub connector: String,
+    pub project: Option<ProjectId>,
+    /// The IANA time zone its times are kept in.
+    pub timezone: String,
+    /// Whether entries can be created here.
+    pub writable: bool,
+    /// Which fields an entry here can have (`kind`, `project`, `attendees`,
+    /// `location`), beyond title and time.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Cached entries.
+    pub meetings: usize,
+    pub last_success_at: Option<DateTime<Utc>>,
+    /// The error of the last sync; cleared by the next success.
+    pub last_error: Option<String>,
+    pub last_error_at: Option<DateTime<Utc>>,
+}
+
+/// The projection of Notion entries into Google (ADR 0016).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ProjectionInfo {
+    /// The target calendar's ref.
+    pub target: String,
+    pub kinds: Vec<EventKind>,
+    /// Notion accounts projected (empty = all).
+    pub accounts: Vec<AccountId>,
+    /// Entries in this window are kept in Google.
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub sent: usize,
+    pub queued: usize,
+    pub failed: usize,
+    pub last_error: Option<String>,
+    /// The last check of the target calendar against the projection.
+    pub checked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CalendarStatus {
+    /// Calendars the caller may read.
+    pub calendars: Vec<CalendarInfo>,
+    /// Shown to callers that may read every account it projects.
+    pub projection: Option<ProjectionInfo>,
+    /// The hub's IANA time zone.
+    pub timezone: String,
+}
+
 /// One message on `GET /v1/events` (the SSE `event:` is [`HubEvent::name`],
 /// `data:` this as JSON). Events carry ids, not content: fetch what you need.
 /// A token sees an event with an `account` only if it may read that account.
@@ -590,6 +852,15 @@ pub enum HubEvent {
         status: WriteStatus,
         task: Option<String>,
     },
+    /// Calendar entries changed: one written by the hub (`meeting` is its
+    /// ref), or a sync pass changed a calendar (`meeting` is None). Sent to
+    /// tokens that may read meetings of `account`.
+    #[serde(rename = "meetings.changed")]
+    MeetingsChanged {
+        account: AccountId,
+        calendar: String,
+        meeting: Option<String>,
+    },
     /// Events were missed (a slow reader): reload what you show.
     #[serde(rename = "resync")]
     Resync,
@@ -602,6 +873,7 @@ impl HubEvent {
             Self::SuggestionUpdated { .. } => "suggestion.updated",
             Self::TaskChanged { .. } => "task.changed",
             Self::WriteFinished { .. } => "write.finished",
+            Self::MeetingsChanged { .. } => "meetings.changed",
             Self::Resync => "resync",
         }
     }
@@ -611,9 +883,9 @@ impl HubEvent {
             Self::SuggestionCreated { account, .. } | Self::SuggestionUpdated { account, .. } => {
                 account.as_deref()
             }
-            Self::TaskChanged { account, .. } | Self::WriteFinished { account, .. } => {
-                Some(account)
-            }
+            Self::TaskChanged { account, .. }
+            | Self::WriteFinished { account, .. }
+            | Self::MeetingsChanged { account, .. } => Some(account),
             Self::Resync => None,
         }
     }

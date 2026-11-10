@@ -53,7 +53,7 @@ button { font: inherit; color: inherit; }
 .mini { border: 1px solid var(--line); background: none; border-radius: 6px; font-size: 11.5px; padding: 2px 7px; cursor: pointer; }
 .mini:hover:not(:disabled) { border-color: var(--muted); }
 .mini:disabled { opacity: 0.45; cursor: not-allowed; }
-select, input[type="date"], textarea { font: inherit; font-size: 13px; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; max-width: 100%; }
+select, input[type="date"], input[type="time"], input[type="text"], textarea { font: inherit; font-size: 13px; color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; max-width: 100%; }
 
 /* ---------- wide: sidebar, list, detail pane ---------- */
 .app.wide { display: grid; grid-template-columns: 220px minmax(0, 1fr) minmax(300px, 360px); height: 100%; position: relative; overflow: hidden; }
@@ -155,6 +155,24 @@ select, input[type="date"], textarea { font: inherit; font-size: 13px; color: va
 .kb b { font-weight: 600; font-size: 13px; }
 .kb span { color: var(--muted); }
 
+/* ---------- calendar entries ---------- */
+.mrow .when { flex: none; width: 92px; font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--fg); padding-top: 1px; }
+.mrow .when.allday { color: var(--muted); }
+.mrow.past .row-title, .mrow.past .when { color: var(--muted); }
+.mrow.now { box-shadow: inset 3px 0 0 var(--accent); }
+.mrow.now .when { color: var(--accent); font-weight: 600; }
+.dayhead.today { color: var(--accent); }
+.chip.kind { background: var(--side); color: var(--muted); border: 1px solid var(--line); font-weight: 600; }
+.chip.kind.time_off { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good); border-color: transparent; }
+.chip.kind.deadline { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); border-color: transparent; }
+.whenrow input[type="time"] { width: 7.2em; }
+.person.ro { padding-right: 9px; }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
+.newmeeting input[type="text"]#new-meeting-title { font-size: 15px; padding: 8px 10px; background: var(--bg); border-radius: 8px; }
+.newmeeting .props { grid-template-columns: 70px minmax(0, 1fr); }
+.check-label { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.narrow .mrow .when { width: 84px; }
+
 /* ---------- detail panes ---------- */
 .dtop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 textarea.title { width: 100%; border: 1px solid transparent; border-radius: 6px; background: none; font: 650 17px/1.35 system-ui, -apple-system, sans-serif; resize: none; padding: 4px 6px; margin: -4px -6px; min-height: 2.8em; field-sizing: content; }
@@ -211,7 +229,7 @@ textarea.title:focus { border-color: var(--accent); outline: none; }
 .detailp .dscroll { overflow: visible; padding: 4px 16px 16px; }
 .narrow .banner { margin: 0 12px 6px; }
 .narrow .settings { padding: 4px 12px 96px; }
-.tabbar { position: absolute; left: 0; right: 0; bottom: 0; background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(12px); border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(4, 1fr); padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 10; }
+.tabbar { position: absolute; left: 0; right: 0; bottom: 0; background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(12px); border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 10; }
 .tab { border: 0; background: none; display: grid; justify-items: center; gap: 2px; font-size: 11px; color: var(--muted); cursor: pointer; padding: 4px 0; position: relative; }
 .tab svg { width: 22px; height: 22px; }
 .tab[aria-current="true"] { color: var(--accent); font-weight: 600; }

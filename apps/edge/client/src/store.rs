@@ -11,13 +11,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use atrium_core::api::TaskItem;
-use chrono::{DateTime, NaiveDate, Utc};
+use atrium_core::api::{
+    CreateMeetingRequest, MeetingItem, TaskItem, UpdateMeetingRequest, parse_database_ref,
+};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::views::{ViewData, ViewKey};
-use crate::writes::Write;
+use crate::views::{ViewData, ViewKey, sort_meetings};
+use crate::writes::{Write, new_meeting_ref};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cached {
@@ -303,6 +305,107 @@ fn key_of(data: &ViewData) -> ViewKey {
         ViewData::Inbox(_) => ViewKey::Inbox,
         ViewData::Projects(_) => ViewKey::Projects,
         ViewData::Project(p) => ViewKey::Project(p.project.clone()),
+        ViewData::Calendar(_) => ViewKey::Calendar,
+    }
+}
+
+fn midnight(d: NaiveDate) -> DateTime<Utc> {
+    d.and_hms_opt(0, 0, 0).expect("midnight").and_utc()
+}
+
+/// The days a timed entry covers, in the offset it was given in.
+fn timed_days(start: DateTime<FixedOffset>, end: DateTime<Utc>) -> (NaiveDate, NaiveDate) {
+    let first = start.date_naive();
+    let last = (end - TimeDelta::nanoseconds(1))
+        .with_timezone(start.offset())
+        .date_naive();
+    (first, last.max(first))
+}
+
+/// What a new entry will look like, until the hub answers.
+fn placeholder(req: &CreateMeetingRequest) -> Option<MeetingItem> {
+    let (start, end, all_day, first, last) = match (req.start, req.date) {
+        (Some(s), _) => {
+            let e = req
+                .end
+                .map_or(s.to_utc() + TimeDelta::hours(1), |e| e.to_utc());
+            let (first, last) = timed_days(s, e);
+            (s.to_utc(), e, false, first, last)
+        }
+        (None, Some(d)) => {
+            let l = req.end_date.unwrap_or(d).max(d);
+            (midnight(d), midnight(l + TimeDelta::days(1)), true, d, l)
+        }
+        (None, None) => return None,
+    };
+    Some(MeetingItem {
+        meeting_ref: new_meeting_ref(req.idempotency_key.as_deref().unwrap_or_default()),
+        title: req.title.clone(),
+        start,
+        end,
+        all_day,
+        start_date: first,
+        end_date: last,
+        kind: req.kind,
+        project: req.project.clone(),
+        attendees: req.attendees.clone(),
+        location: req.location.clone(),
+        account: parse_database_ref(&req.calendar)
+            .map(|c| c.account)
+            .unwrap_or_default(),
+        calendar: req.calendar.clone(),
+        calendar_name: None,
+        writable: false,
+        url: None,
+        updated_at: start,
+    })
+}
+
+/// Applies a pending change to an entry, as the hub will have it.
+fn change_meeting(m: &mut MeetingItem, c: &UpdateMeetingRequest) {
+    if let Some(t) = &c.title {
+        m.title = t.clone();
+    }
+    if let Some(k) = c.kind {
+        m.kind = Some(k);
+    }
+    if c.clear_project {
+        m.project = None;
+    } else if let Some(p) = &c.project {
+        m.project = Some(p.clone());
+    }
+    if c.clear_location {
+        m.location = None;
+    } else if let Some(l) = &c.location {
+        m.location = Some(l.clone());
+    }
+    if let Some(a) = &c.attendees {
+        m.attendees = a.clone();
+    }
+    if let Some(s) = c.start {
+        let length = if m.all_day {
+            TimeDelta::hours(1)
+        } else {
+            m.end - m.start
+        };
+        let e = c.end.map_or(s.to_utc() + length, |e| e.to_utc());
+        (m.start, m.end, m.all_day) = (s.to_utc(), e, false);
+        (m.start_date, m.end_date) = timed_days(s, e);
+    } else if let Some(d) = c.date {
+        let days = if m.all_day {
+            (m.end_date - m.start_date).num_days()
+        } else {
+            0
+        };
+        let l = c.end_date.unwrap_or(d + TimeDelta::days(days)).max(d);
+        (m.start, m.end, m.all_day) = (midnight(d), midnight(l + TimeDelta::days(1)), true);
+        (m.start_date, m.end_date) = (d, l);
+    } else if let Some(e) = c.end.filter(|_| !m.all_day) {
+        m.end = e.to_utc();
+        m.end_date = timed_days(m.start.with_timezone(e.offset()), m.end).1;
+    } else if let Some(l) = c.end_date.filter(|_| m.all_day) {
+        m.end = midnight(l + TimeDelta::days(1));
+        m.end_date = l;
     }
 }
 
@@ -340,6 +443,32 @@ fn apply(data: &mut ViewData, write: &Write) {
             _ => {}
         },
         Write::Capture { .. } => {}
+        Write::CreateMeeting { request } => {
+            if let (Some((list, from, to)), Some(m)) = (data.meetings_mut(), placeholder(request))
+                && m.start_date <= to
+                && m.end_date >= from
+                && !list.iter().any(|x| x.meeting_ref == m.meeting_ref)
+            {
+                list.push(m);
+                sort_meetings(list);
+            }
+        }
+        Write::UpdateMeeting {
+            meeting_ref,
+            change,
+        } => {
+            if let Some((list, _, _)) = data.meetings_mut() {
+                for m in list.iter_mut().filter(|m| &m.meeting_ref == meeting_ref) {
+                    change_meeting(m, change);
+                }
+                sort_meetings(list);
+            }
+        }
+        Write::DeleteMeeting { meeting_ref, .. } => {
+            if let Some((list, _, _)) = data.meetings_mut() {
+                list.retain(|m| &m.meeting_ref != meeting_ref);
+            }
+        }
     }
 }
 
@@ -359,7 +488,118 @@ mod tests {
             tasks,
             inbox: 2,
             note: None,
+            meetings: vec![],
+            calendar: true,
         })
+    }
+
+    fn calendar(meetings: Vec<MeetingItem>) -> ViewData {
+        ViewData::Calendar(crate::views::CalendarView {
+            from: "2026-11-09".parse().unwrap(),
+            to: "2026-11-22".parse().unwrap(),
+            timezone: "Europe/Amsterdam".into(),
+            meetings,
+            truncated: false,
+            calendars: vec![],
+            available: true,
+        })
+    }
+
+    fn standup() -> MeetingItem {
+        MeetingItem {
+            meeting_ref: "notion:work:cal:a".into(),
+            title: "Standup".into(),
+            start: "2026-11-10T09:00:00Z".parse().unwrap(),
+            end: "2026-11-10T09:15:00Z".parse().unwrap(),
+            all_day: false,
+            start_date: "2026-11-10".parse().unwrap(),
+            end_date: "2026-11-10".parse().unwrap(),
+            kind: None,
+            project: None,
+            attendees: vec![],
+            location: Some("Room 1".into()),
+            account: "work".into(),
+            calendar: "notion:work:cal".into(),
+            calendar_name: Some("TRL Calendar".into()),
+            writable: true,
+            url: None,
+            updated_at: "2026-11-01T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    fn meetings_of(v: &View) -> Vec<MeetingItem> {
+        match v.data.as_ref().unwrap() {
+            ViewData::Calendar(c) => c.meetings.clone(),
+            _ => panic!("not the calendar"),
+        }
+    }
+
+    #[test]
+    fn pending_calendar_writes_show_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.put(&ViewKey::Calendar, calendar(vec![standup()]));
+        let pend = |id: u128, write: Write| {
+            store.add_pending(Pending {
+                id: Uuid::from_u128(id),
+                write,
+                state: PendingState::Sending,
+                outbox_id: None,
+            })
+        };
+        pend(
+            1,
+            Write::CreateMeeting {
+                request: CreateMeetingRequest {
+                    title: "Lunch".into(),
+                    calendar: "google:personal:you@example.org".into(),
+                    start: Some("2026-11-10T08:00:00+01:00".parse().unwrap()),
+                    idempotency_key: Some("k1".into()),
+                    ..CreateMeetingRequest::default()
+                },
+            },
+        );
+        pend(
+            2,
+            Write::UpdateMeeting {
+                meeting_ref: "notion:work:cal:a".into(),
+                change: UpdateMeetingRequest {
+                    start: Some("2026-11-12T10:00:00+01:00".parse().unwrap()),
+                    clear_location: true,
+                    ..UpdateMeetingRequest::default()
+                },
+            },
+        );
+        let m = meetings_of(&store.view(&ViewKey::Calendar));
+        assert_eq!(m[0].title, "Lunch", "earliest first");
+        assert_eq!(m[0].meeting_ref, "new:k1");
+        assert!(!m[0].writable);
+        let moved = &m[1];
+        assert_eq!(moved.start_date.to_string(), "2026-11-12");
+        assert_eq!(
+            moved.end - moved.start,
+            TimeDelta::minutes(15),
+            "keeps its length"
+        );
+        assert_eq!(moved.location, None);
+
+        pend(
+            3,
+            Write::DeleteMeeting {
+                meeting_ref: "notion:work:cal:a".into(),
+                idempotency_key: "k3".into(),
+            },
+        );
+        let m = meetings_of(&store.view(&ViewKey::Calendar));
+        assert_eq!(m.len(), 1);
+        // Dropping the writes reverts them.
+        for id in 1..=3 {
+            store.remove_pending(Uuid::from_u128(id));
+        }
+        assert_eq!(
+            meetings_of(&store.view(&ViewKey::Calendar)),
+            vec![standup()]
+        );
     }
 
     fn done(task_ref: &str) -> Write {

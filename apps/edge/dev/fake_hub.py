@@ -13,8 +13,11 @@ Emulator: pair with  atrium://pair?hub=http%3A%2F%2F10.0.2.2%3A7411&token=dev
           (10.0.2.2 is the host machine as seen from the Android emulator)
 
 Any bearer token is accepted except `refuse`, which gets 401 (to test
-pairing errors). Tasks whose title contains "read-only" live in the
-read-only work account. Nothing here is real data.
+pairing errors), and `nocal`, which may not read calendars (403 on
+/v1/meetings, as an older token). Tasks whose title contains "read-only"
+live in the read-only work account. Calendars: a Notion "Team calendar"
+(work) and a Google "Personal" calendar with one invitation that cannot be
+edited. Nothing here is real data.
 """
 
 import argparse
@@ -237,6 +240,114 @@ def list_tasks(q):
     return {"tasks": out[:limit], "truncated": len(out) > limit}
 
 
+# ---- Calendars (ADR 0016) ----
+
+LOCAL = datetime.now().astimezone().tzinfo
+
+
+def at(n, hh, mm=0):
+    """An instant: day n at hh:mm in this machine's time, as UTC."""
+    local = datetime.combine(TODAY + timedelta(days=n), datetime.min.time()).replace(hour=hh, minute=mm, tzinfo=LOCAL)
+    return local.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+CALENDARS = [
+    {"ref": "notion:work:cal1", "name": "Team calendar", "account": "work", "connector": "notion",
+     "project": "northwind", "timezone": "Europe/Amsterdam", "writable": True,
+     "fields": ["kind", "project", "attendees", "location"], "meetings": 0,
+     "last_success_at": now(), "last_error": None, "last_error_at": None},
+    {"ref": "google:personal:you@example.org", "name": "Personal", "account": "personal", "connector": "google",
+     "project": None, "timezone": "Europe/Amsterdam", "writable": True, "fields": ["location"], "meetings": 0,
+     "last_success_at": now(), "last_error": None, "last_error_at": None},
+]
+CAL = {c["ref"]: c for c in CALENDARS}
+MEETINGS = {}
+
+
+def utc_day(iso):
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(LOCAL).date().isoformat()
+
+
+def add_meeting(title, cal, start, end, all_day=False, **kw):
+    n = len(MEETINGS) + 1
+    ref = f"{cal}:m{n}"
+    c = CAL[cal]
+    if all_day:
+        first, last = start, end
+        start = f"{first}T00:00:00Z"
+        end = (date.fromisoformat(last) + timedelta(days=1)).isoformat() + "T00:00:00Z"
+    else:
+        first = utc_day(start)
+        last = utc_day((datetime.fromisoformat(end.replace("Z", "+00:00")) - timedelta(seconds=1)).isoformat())
+    MEETINGS[ref] = {
+        "ref": ref, "title": title, "start": start, "end": end, "all_day": all_day,
+        "start_date": first, "end_date": last, "kind": kw.get("kind"),
+        "project": kw.get("project", c["project"]), "attendees": kw.get("attendees", []),
+        "location": kw.get("location"), "account": c["account"], "calendar": cal,
+        "calendar_name": c["name"], "writable": kw.get("writable", True),
+        "url": kw.get("url", f"https://www.notion.so/meeting-{n}"), "updated_at": now(),
+    }
+    return ref
+
+
+add_meeting("Northwind standup", "notion:work:cal1", at(0, 9, 30), at(0, 9, 45), kind="meeting", attendees=["alex", "sam"])
+add_meeting("Sprint review", "notion:work:cal1", at(0, 15), at(0, 16), kind="meeting", location="Room Atlas")
+add_meeting("Dentist", "google:personal:you@example.org", at(1, 8, 30), at(1, 9), url="https://calendar.google.com/e1")
+add_meeting("Board update", "google:personal:you@example.org", at(2, 17), at(2, 18), writable=False,
+            attendees=["email:boss@example.org"], url="https://calendar.google.com/e2")
+add_meeting("Northwind release", "notion:work:cal1", day(4), day(4), all_day=True, kind="deadline")
+add_meeting("Ana's holiday", "notion:work:cal1", day(6), day(9), all_day=True, kind="time_off", project=None)
+add_meeting("Interview: Android role", "notion:work:cal1", at(3, 11), at(3, 12), kind="meeting", project="hiring")
+
+
+def meetings_changed(ref):
+    m = MEETINGS.get(ref)
+    cal = m["calendar"] if m else ref.rsplit(":", 1)[0]
+    emit({"type": "meetings.changed", "account": CAL[cal]["account"], "calendar": cal, "meeting": ref})
+
+
+def list_meetings(q):
+    get = lambda k: q.get(k, [None])[0]
+    frm = get("from") or day(0)
+    to = get("to") or (date.fromisoformat(frm) + timedelta(days=7)).isoformat()
+    out = [m for m in MEETINGS.values() if m["start_date"] <= to and m["end_date"] >= frm]
+    for k in ("account", "project", "kind", "calendar"):
+        if get(k):
+            out = [m for m in out if m[k] == get(k)]
+    if get("text"):
+        out = [m for m in out if get("text").lower() in m["title"].lower()]
+    out.sort(key=lambda m: (m["start_date"], not m["all_day"], m["start"]))
+    limit = int(get("limit") or 100)
+    return {"meetings": out[:limit], "truncated": len(out) > limit, "from": frm, "to": to,
+            "timezone": "Europe/Berlin"}
+
+
+def times(req, m=None):
+    """start, end, all_day, start_date, end_date from a create/update body."""
+    if req.get("date"):
+        first = req["date"]
+        last = req.get("end_date") or first
+        return (f"{first}T00:00:00Z", (date.fromisoformat(last) + timedelta(days=1)).isoformat() + "T00:00:00Z",
+                True, first, last)
+    if req.get("start"):
+        s = datetime.fromisoformat(req["start"])
+        if req.get("end"):
+            e = datetime.fromisoformat(req["end"])
+        elif m and not m["all_day"]:
+            length = datetime.fromisoformat(m["end"].replace("Z", "+00:00")) - datetime.fromisoformat(m["start"].replace("Z", "+00:00"))
+            e = s + length
+        else:
+            e = s + timedelta(hours=1)
+        su = s.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        eu = e.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return su, eu, False, utc_day(su), utc_day((e - timedelta(seconds=1)).isoformat())
+    if req.get("end") and m:
+        e = datetime.fromisoformat(req["end"])
+        eu = e.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return m["start"], eu, False, m["start_date"], utc_day((e - timedelta(seconds=1)).isoformat())
+    return None
+
+
 KB = {
     "atrium": [("Atrium · Roadmap", "M6", "Today, Inbox/Triage, Projects. Usable on the phone over Tailscale.")],
     "flat": [("Move checklist", "Keys", "Keys handover on the 28th. Movers need the lift booked two days ahead.")],
@@ -314,6 +425,23 @@ class Hub(BaseHTTPRequestHandler):
                 for (t, h, s) in items
             ]
             return self.send_json({"hits": hits[: int(q.get("limit", ["5"])[0])]})
+        if p == "/v1/meetings":
+            if self.headers.get("authorization") == "Bearer nocal":
+                return self.error(403, "token 'nocal' lacks the scope meetings:read")
+            return self.send_json(list_meetings(q))
+        m = re.fullmatch(r"/v1/meetings/(.+)", p)
+        if m:
+            mt = MEETINGS.get(unquote(m.group(1)))
+            return self.send_json(mt) if mt else self.error(404, "no such calendar entry")
+        if p == "/v1/calendar-status":
+            if self.headers.get("authorization") == "Bearer nocal":
+                return self.error(403, "token 'nocal' lacks the scope meetings:read")
+            for c in CALENDARS:
+                c["meetings"] = sum(1 for x in MEETINGS.values() if x["calendar"] == c["ref"])
+            return self.send_json({"calendars": CALENDARS, "projection": {
+                "target": "google:personal:atrium@group.calendar.google.com", "kinds": ["meeting"],
+                "accounts": [], "from": day(-7), "to": day(120), "sent": 4, "queued": 0, "failed": 0,
+                "last_error": None, "checked_at": now()}, "timezone": "Europe/Berlin"})
         if p == "/v1/sync-status":
             return self.send_json([])
         if p == "/v1/openapi.json":
@@ -322,9 +450,46 @@ class Hub(BaseHTTPRequestHandler):
             return self.stream()
         self.error(404, f"no route {p}")
 
+    def do_DELETE(self):
+        if not self.authorized():
+            return
+        m = re.fullmatch(r"/v1/meetings/(.+)", urlparse(self.path).path)
+        mt = MEETINGS.get(unquote(m.group(1))) if m else None
+        if not mt:
+            return self.error(404, "no such calendar entry")
+        if not mt["writable"]:
+            return self.error(409, "this entry cannot be changed from Atrium")
+        del MEETINGS[mt["ref"]]
+        meetings_changed(mt["ref"])
+        self.send_json({"status": "sent", "outbox_id": len(MEETINGS) + 300})
+
+    def update_meeting(self, ref):
+        mt = MEETINGS.get(ref)
+        if not mt:
+            return self.error(404, "no such calendar entry")
+        if not mt["writable"]:
+            return self.error(409, "this entry cannot be changed from Atrium")
+        change = self.body()
+        t = times(change, mt)
+        if t:
+            mt["start"], mt["end"], mt["all_day"], mt["start_date"], mt["end_date"] = t
+        for k in ("title", "kind", "project", "attendees", "location"):
+            if change.get(k) is not None:
+                mt[k] = change[k]
+        if change.get("clear_project"):
+            mt["project"] = None
+        if change.get("clear_location"):
+            mt["location"] = None
+        mt["updated_at"] = now()
+        meetings_changed(ref)
+        self.send_json({"status": "sent", "meeting": mt, "outbox_id": len(MEETINGS) + 200})
+
     def do_PATCH(self):
         if not self.authorized():
             return
+        m = re.fullmatch(r"/v1/meetings/(.+)", urlparse(self.path).path)
+        if m:
+            return self.update_meeting(unquote(m.group(1)))
         m = re.fullmatch(r"/v1/tasks/(.+)", urlparse(self.path).path)
         t = TASKS.get(unquote(m.group(1))) if m else None
         if not t:
@@ -365,6 +530,20 @@ class Hub(BaseHTTPRequestHandler):
             emit({"type": "suggestion.updated", "id": s["id"], "status": "accepted", "account": None})
             task_changed(ref)
             return self.send_json({"status": "sent", "url": TASKS[ref]["url"], "error": None})
+        if p == "/v1/meetings":
+            req = self.body()
+            cal = CAL.get(req.get("calendar") or "")
+            if not cal:
+                return self.error(404, "no such calendar")
+            t = times(req)
+            if not t:
+                return self.error(400, "give `start` (and `end`) or `date` (and `end_date`)")
+            start, end, all_day, first, last = t
+            ref = add_meeting(req["title"], cal["ref"], first if all_day else start, last if all_day else end,
+                              all_day=all_day, kind=req.get("kind"), location=req.get("location"),
+                              attendees=req.get("attendees") or [], project=req.get("project") or cal["project"])
+            meetings_changed(ref)
+            return self.send_json({"status": "sent", "meeting": MEETINGS[ref], "outbox_id": len(MEETINGS) + 100})
         if p == "/v1/captures":
             req = self.body()
             text = req["capture"]["selection"]

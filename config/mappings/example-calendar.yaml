@@ -1,0 +1,12 @@
+# Example mapping for a Notion calendar database (ADR 0016). Draft one with
+# `atrium-hub notion draft-mapping <account> <data_source_id>`, then review it.
+source: notion:work/00000000-0000-0000-0000-000000000001
+entity: events
+timezone: Europe/Amsterdam        # times are written and read in this zone
+fields:
+  title:     { property: "Name" }
+  when:      { property: "Date" }          # a date or a date range
+  kind:      { property: "Type", values: { "Meeting": meeting, "Holiday": time_off, "Deadline": deadline } }
+  project:   { property: "Project" }       # select/multi-select values match project names
+  attendees: { property: "People", people: true }
+passthrough: []

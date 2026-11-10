@@ -23,6 +23,28 @@ notion:
     project_roots: []
     # writable defaults to false: read-only
 
+# Google calendars (ADR 0016), through a service account: share a calendar
+# with the account's email address to give Atrium access to it.
+google:
+  - id: personal
+    # The service account's JSON key (raw JSON, or base64 of it).
+    credentials_env: ATRIUM_GOOGLE_PERSONAL_KEY
+    writable: true          # needed for the projection below
+    # Shown in the Atrium apps next to Notion's calendars. Use the calendar's
+    # real id (your address), not "primary". Read-only unless writable: true
+    # (share with "Make changes to events"; otherwise "See all event details").
+    show:
+      - { calendar: you@gmail.com, name: Personal, writable: true }
+    # Notion calendar entries are copied into this calendar, one way. Use a
+    # calendar made for it (e.g. "Atrium"), shared with "Make changes to
+    # events": Atrium owns every event in it.
+    projection:
+      calendar: 0123456789abcdef@group.calendar.google.com
+      kinds: [meeting, time_off]   # default: [meeting]
+      # accounts: [work]           # Notion accounts (default: all)
+      # past_days: 7
+      # future_days: 120
+
 ai:
   # The Mac's tailnet IP, not its name: Ollama answers 403 to Host headers
   # that are not local names or its own IPs. The Mac publishes its

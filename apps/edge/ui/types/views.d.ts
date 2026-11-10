@@ -19,6 +19,11 @@ export type SearchHit = S["SearchHit"];
 export type FieldGuess = S["FieldGuess"];
 export type CapturePayload = S["CapturePayload"];
 export type ContainerRef = S["ContainerRef"];
+export type MeetingItem = S["MeetingItem"];
+export type EventKind = S["EventKind"];
+export type CalendarInfo = S["CalendarInfo"];
+export type CreateMeetingRequest = Partial<S["CreateMeetingRequest"]> & { title: string; calendar: string };
+export type UpdateMeetingRequest = Partial<S["UpdateMeetingRequest"]>;
 
 /** A suggestion as the hub sends it: the draft carries the `action` tag. */
 export type Suggestion = Omit<S["Suggestion"], "action" | "origin"> & {
@@ -38,6 +43,21 @@ export type TodayView = {
   tasks: TaskItem[];
   inbox: number;
   note?: string | null;
+  /** Today's calendar entries, earliest first. */
+  meetings: MeetingItem[];
+  /** Whether the token may read calendar entries. */
+  calendar: boolean;
+};
+
+export type CalendarView = {
+  view: "calendar";
+  from: string;
+  to: string;
+  timezone: string;
+  meetings: MeetingItem[];
+  truncated: boolean;
+  calendars: CalendarInfo[];
+  available: boolean;
 };
 
 export type InboxView = { view: "inbox"; suggestions: Suggestion[] };
@@ -62,13 +82,13 @@ export type ProjectView = {
   background: SearchHit[];
 };
 
-export type ViewData = TodayView | InboxView | ProjectsView | ProjectView;
+export type ViewData = TodayView | InboxView | ProjectsView | ProjectView | CalendarView;
 
 export type PendingState = "sending" | "waiting" | "saving";
 
 export type Mark = {
   id: string;
-  /** A task ref or a suggestion id. */
+  /** A task ref, a suggestion id, or a meeting ref (`new:<key>` while created). */
   target: string;
   state: PendingState;
   /** A quick add's text. */

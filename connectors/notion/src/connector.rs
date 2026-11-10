@@ -47,11 +47,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use async_trait::async_trait;
 use atrium_core::config::{NotionAccount, secret};
 use atrium_core::connector::{
-    Capability, Connector, Cursor, Manifest, ProjectDiscovery, TaskChanges, TaskPatch, TaskQuery,
-    TaskSink, TaskSource,
+    Capability, Connector, Cursor, EventChanges, Manifest, ProjectDiscovery, TaskChanges,
+    TaskPatch, TaskQuery, TaskSink, TaskSource,
 };
-use atrium_core::mapping::Mapping;
-use atrium_core::model::{ContainerRef, Project, SourceRef, Task, TaskDraft, TaskStatus};
+use atrium_core::mapping::{Entity, Mapping};
+use atrium_core::model::{
+    ContainerRef, Event, EventDraft, EventPatch, Project, SourceRef, Task, TaskDraft, TaskStatus,
+};
 use atrium_core::{Error, Result};
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -60,6 +62,7 @@ use serde_json::{Value, json};
 use crate::api::{Page, PropertyKind, PropertySchema, write};
 use crate::client::{CONNECTOR_ID, NotionClient, NotionError, Query};
 use crate::discovery::{ClassifyOptions, Discoverer, Discovery};
+use crate::engine::events::EventMapper;
 use crate::engine::{Directory, TaskMapper};
 use crate::idempotency::{IdempotencyStore, KeyState, MemoryIdempotencyStore, Resolution};
 use crate::schema::{Schema, normalize_id};
@@ -90,6 +93,9 @@ pub struct NotionOptions {
     /// How far back to look for a duplicate marked in the page body when
     /// the idempotency store has no record of the key.
     pub dedupe_window_days: i64,
+    /// IANA time zone for calendars whose mapping names none (the hub
+    /// passes `hub.timezone`). Default UTC.
+    pub timezone: Option<String>,
 }
 
 impl Default for NotionOptions {
@@ -99,6 +105,7 @@ impl Default for NotionOptions {
             idempotency_property: None,
             sync_overlap_secs: 60,
             dedupe_window_days: 7,
+            timezone: None,
         }
     }
 }
@@ -112,11 +119,20 @@ struct Account {
 
 type Key = (String, String);
 
+/// A page to create, for [`NotionConnector::create_page_locked`].
+struct NewPage<'a> {
+    schema: &'a Schema,
+    title: &'a str,
+    properties: &'a (dyn Fn() -> Result<serde_json::Map<String, Value>> + Send + Sync),
+    children: Vec<Value>,
+}
+
 pub struct NotionConnector {
     accounts: BTreeMap<String, Account>,
     /// (account, normalised data source id) → mapping.
     mappings: BTreeMap<Key, Mapping>,
     mappers: Mutex<HashMap<Key, Arc<TaskMapper>>>,
+    event_mappers: Mutex<HashMap<Key, Arc<EventMapper>>>,
     directory: RwLock<Directory>,
     options: NotionOptions,
     store: Arc<dyn IdempotencyStore>,
@@ -214,6 +230,7 @@ impl NotionConnector {
             accounts: BTreeMap::new(),
             mappings: BTreeMap::new(),
             mappers: Mutex::new(HashMap::new()),
+            event_mappers: Mutex::new(HashMap::new()),
             directory: RwLock::new(Directory::default()),
             options,
             store: Arc::new(MemoryIdempotencyStore::default()),
@@ -358,10 +375,12 @@ impl NotionConnector {
 
     /// Drops the cached schema of a container, e.g. after a schema change.
     pub fn invalidate_schema(&self, container: &ContainerRef) {
-        self.mappers
+        let key = key_of(container);
+        self.mappers.lock().expect("mapper cache").remove(&key);
+        self.event_mappers
             .lock()
             .expect("mapper cache")
-            .remove(&key_of(container));
+            .remove(&key);
     }
 
     /// The `key_prefix` the container's mapping sets, if any.
@@ -385,7 +404,10 @@ impl NotionConnector {
         let mapping = self
             .mappings
             .get(&key)
-            .ok_or_else(|| Error::Mapping(format!("no mapping for notion:{}/{}", key.0, key.1)))?;
+            .filter(|m| m.entity == Entity::Tasks)
+            .ok_or_else(|| {
+                Error::Mapping(format!("no task mapping for notion:{}/{}", key.0, key.1))
+            })?;
         let ds = self.client(&key.0)?.retrieve_data_source(&key.1).await?;
         let canonical = self.container(&key.0, &key.1);
         let mapper = TaskMapper::new(canonical, mapping, Schema::from_data_source(&ds))?;
@@ -398,6 +420,50 @@ impl NotionConnector {
             .expect("mapper cache")
             .insert(key, mapper.clone());
         Ok(mapper)
+    }
+
+    /// The mapping engine for a calendar container; fetches and caches its
+    /// schema.
+    pub async fn event_mapper(&self, container: &ContainerRef) -> Result<Arc<EventMapper>> {
+        if container.connector != CONNECTOR_ID {
+            return Err(Error::Mapping(format!(
+                "{container:?} is not a notion container"
+            )));
+        }
+        let key = key_of(container);
+        if let Some(m) = self.event_mappers.lock().expect("mapper cache").get(&key) {
+            return Ok(m.clone());
+        }
+        let mapping = self
+            .mappings
+            .get(&key)
+            .filter(|m| m.entity == Entity::Events)
+            .ok_or_else(|| {
+                Error::Mapping(format!("no events mapping for notion:{}/{}", key.0, key.1))
+            })?;
+        let ds = self.client(&key.0)?.retrieve_data_source(&key.1).await?;
+        let canonical = self.container(&key.0, &key.1);
+        let tz = match &self.options.timezone {
+            Some(z) => z
+                .parse()
+                .map_err(|_| Error::Config(format!("unknown time zone {z:?}")))?,
+            None => chrono_tz::UTC,
+        };
+        let mapper = EventMapper::new(canonical, mapping, Schema::from_data_source(&ds), tz)?;
+        for w in mapper.warnings() {
+            tracing::warn!(source = %mapping.source, "mapping: {w}");
+        }
+        let mapper = Arc::new(mapper);
+        self.event_mappers
+            .lock()
+            .expect("mapper cache")
+            .insert(key, mapper.clone());
+        Ok(mapper)
+    }
+
+    /// Whether writes to `account` are allowed by the config.
+    pub fn is_writable(&self, account: &str) -> bool {
+        self.ensure_writable(account).is_ok()
     }
 
     pub async fn discover(&self, account: &str) -> Result<Discovery> {
@@ -430,12 +496,11 @@ impl NotionConnector {
     async fn find_existing(
         &self,
         client: &NotionClient,
-        mapper: &TaskMapper,
+        schema: &Schema,
         title: &str,
         key: &str,
         pending_since: Option<DateTime<Utc>>,
     ) -> Result<Option<Page>> {
-        let schema = mapper.schema();
         let ds = &schema.data_source_id;
         if let Some(prop) = self.key_property(schema) {
             let q = Query {
@@ -577,13 +642,32 @@ impl NotionConnector {
         scoped: &str,
     ) -> Result<Task> {
         let mapper = self.mapper(target).await?;
-        let client = self.client(&target.account)?;
         let dir = self.directory();
+        let new = NewPage {
+            schema: mapper.schema(),
+            title: &draft.title,
+            properties: &|| mapper.draft_properties(draft, &dir),
+            children: body_blocks(draft.body.as_deref(), draft.source_link.as_deref()),
+        };
+        let page = self.create_page_locked(target, new, key, scoped).await?;
+        mapper.to_task(&page, &dir)
+    }
+
+    /// Creates a page once per idempotency key (see the module docs) and
+    /// returns it, completed. Properties are only built when a page is
+    /// actually created.
+    async fn create_page_locked(
+        &self,
+        target: &ContainerRef,
+        new: NewPage<'_>,
+        key: &str,
+        scoped: &str,
+    ) -> Result<Page> {
+        let client = self.client(&target.account)?;
         let pending_since = match self.store.get(scoped).await? {
             Some(KeyState::Committed { page_id }) => {
                 let page = client.retrieve_page(&page_id).await?;
-                let page = self.complete(client, page).await?;
-                return mapper.to_task(&page, &dir);
+                return self.complete(client, page).await;
             }
             Some(KeyState::Abandoned) => {
                 return Err(Error::connector(
@@ -595,10 +679,10 @@ impl NotionConnector {
             None => None,
         };
         if let Some(page) = self
-            .find_existing(client, &mapper, &draft.title, key, pending_since)
+            .find_existing(client, new.schema, new.title, key, pending_since)
             .await?
         {
-            tracing::info!(page = %page.id, "create_task: found page for idempotency key, not creating");
+            tracing::info!(page = %page.id, "create: found page for idempotency key, not creating");
             self.store
                 .put(
                     scoped,
@@ -607,8 +691,7 @@ impl NotionConnector {
                     },
                 )
                 .await?;
-            let page = self.complete(client, page).await?;
-            return mapper.to_task(&page, &dir);
+            return self.complete(client, page).await;
         }
         if let Some(started) = pending_since {
             // Not found does not mean not created: the page may have been
@@ -619,9 +702,9 @@ impl NotionConnector {
             )));
         }
 
-        let mut props = mapper.draft_properties(draft, &dir)?;
-        let mut children = body_blocks(draft.body.as_deref(), draft.source_link.as_deref());
-        match self.key_property(mapper.schema()) {
+        let mut props = (new.properties)()?;
+        let mut children = new.children;
+        match self.key_property(new.schema) {
             Some(p) => {
                 props.insert(
                     p.name.clone(),
@@ -637,7 +720,7 @@ impl NotionConnector {
             })),
         }
         let mut body = json!({
-            "parent": { "type": "data_source_id", "data_source_id": mapper.schema().data_source_id },
+            "parent": { "type": "data_source_id", "data_source_id": new.schema.data_source_id },
             "properties": props,
         });
         if !children.is_empty() {
@@ -687,8 +770,7 @@ impl NotionConnector {
                 },
             )
             .await?;
-        let page = self.complete(client, page).await?;
-        mapper.to_task(&page, &dir)
+        self.complete(client, page).await
     }
 
     /// Checks known page ids one by one (e.g. pages a full sync no longer
@@ -765,6 +847,74 @@ impl NotionConnector {
         cursor: Option<&Cursor>,
         on_batch: &mut (dyn FnMut(TaskChanges) -> Result<()> + Send),
     ) -> Result<Cursor> {
+        let mapper = self.mapper(container).await?;
+        let dir = self.directory();
+        self.pages_since(
+            container,
+            &mapper.schema().data_source_id,
+            cursor,
+            &mut |pages, removed, cursor| {
+                let upserted = pages
+                    .iter()
+                    .map(|p| mapper.to_task(p, &dir))
+                    .collect::<Result<Vec<_>>>()?;
+                on_batch(TaskChanges {
+                    upserted,
+                    removed,
+                    cursor,
+                })
+            },
+        )
+        .await
+    }
+
+    /// [`Self::task_changes_paged`] for a calendar container. Pages whose
+    /// date is empty are not calendar entries and come back in `removed`,
+    /// so an entry whose date was cleared leaves the caller's cache.
+    pub async fn event_changes_paged(
+        &self,
+        container: &ContainerRef,
+        cursor: Option<&Cursor>,
+        on_batch: &mut (dyn FnMut(EventChanges) -> Result<()> + Send),
+    ) -> Result<Cursor> {
+        let mapper = self.event_mapper(container).await?;
+        let dir = self.directory();
+        self.pages_since(
+            container,
+            &mapper.schema().data_source_id,
+            cursor,
+            &mut |pages, mut removed, cursor| {
+                let mut upserted = Vec::with_capacity(pages.len());
+                for p in &pages {
+                    match mapper.to_event(p, &dir)? {
+                        Some(e) => upserted.push(e),
+                        None => removed.push(SourceRef {
+                            container: mapper.container().clone(),
+                            external_id: normalize_id(&p.id),
+                        }),
+                    }
+                }
+                on_batch(EventChanges {
+                    upserted,
+                    removed,
+                    cursor,
+                })
+            },
+        )
+        .await
+    }
+
+    /// Pages of data source `ds` edited since `cursor` (all of them when
+    /// None), oldest edit first, one result page at a time: live pages
+    /// (completed), trashed ones as refs, and the newest `last_edited_time`
+    /// seen so far as the cursor.
+    async fn pages_since(
+        &self,
+        container: &ContainerRef,
+        ds: &str,
+        cursor: Option<&Cursor>,
+        on_batch: &mut (dyn FnMut(Vec<Page>, Vec<SourceRef>, Cursor) -> Result<()> + Send),
+    ) -> Result<Cursor> {
         let since = cursor
             .map(|c| {
                 DateTime::parse_from_rfc3339(c)
@@ -772,7 +922,6 @@ impl NotionConnector {
                     .map_err(|e| Error::connector(CONNECTOR_ID, format!("bad cursor {c:?}: {e}")))
             })
             .transpose()?;
-        let mapper = self.mapper(container).await?;
         let q = Query {
             filter: since.map(|t| {
                 let from = t - ChronoDuration::seconds(self.options.sync_overlap_secs);
@@ -782,31 +931,29 @@ impl NotionConnector {
             page_size: Some(100),
         };
         let client = self.client(&container.account)?;
-        let ds = &mapper.schema().data_source_id;
-        let dir = self.directory();
+        let canonical = self.container(&container.account, &container.container_id);
         let mut newest = since;
         let mut next: Option<String> = None;
         loop {
             let list = client.query_data_source(ds, &q, next.as_deref()).await?;
-            let mut upserted = Vec::new();
+            let mut live = Vec::new();
             let mut removed = Vec::new();
             for page in list.results {
                 newest = newest.max(Some(page.last_edited_time));
                 if page.is_trashed() {
                     removed.push(SourceRef {
-                        container: mapper.container().clone(),
+                        container: canonical.clone(),
                         external_id: normalize_id(&page.id),
                     });
                 } else {
-                    let page = self.complete(client, page).await?;
-                    upserted.push(mapper.to_task(&page, &dir)?);
+                    live.push(self.complete(client, page).await?);
                 }
             }
-            on_batch(TaskChanges {
-                upserted,
+            on_batch(
+                live,
                 removed,
-                cursor: timestamp(newest.unwrap_or(DateTime::UNIX_EPOCH)),
-            })?;
+                timestamp(newest.unwrap_or(DateTime::UNIX_EPOCH)),
+            )?;
             match (list.has_more, list.next_cursor) {
                 (true, Some(c)) => next = Some(c),
                 _ => return Ok(timestamp(newest.unwrap_or(DateTime::UNIX_EPOCH))),
@@ -814,10 +961,106 @@ impl NotionConnector {
         }
     }
 
+    /// Calendar containers: every `entity: events` mapping.
+    pub fn event_containers(&self) -> Vec<ContainerRef> {
+        self.mappings
+            .iter()
+            .filter(|(_, m)| m.entity == Entity::Events)
+            .map(|((a, id), _)| self.container(a, id))
+            .collect()
+    }
+
+    /// One calendar entry, read from Notion. None when the page is trashed,
+    /// gone, in another data source or has no date.
+    pub async fn get_event(&self, source: &SourceRef) -> Result<Option<Event>> {
+        let mapper = self.event_mapper(&source.container).await?;
+        let client = self.client(&source.container.account)?;
+        let page = match client.retrieve_page(&source.external_id).await {
+            Err(NotionError::Api {
+                status: 404 | 403, ..
+            }) => return Ok(None),
+            other => other?,
+        };
+        let here = page
+            .parent
+            .data_source_id()
+            .is_some_and(|p| crate::schema::same_id(p, &mapper.schema().data_source_id));
+        if page.is_trashed() || !here {
+            return Ok(None);
+        }
+        let page = self.complete(client, page).await?;
+        mapper.to_event(&page, &self.directory())
+    }
+
+    /// Creates a calendar entry once per idempotency key, like
+    /// [`TaskSink::create_task`]. `draft.target` must be set.
+    pub async fn create_event(&self, draft: &EventDraft, idempotency_key: &str) -> Result<Event> {
+        let target = draft
+            .target
+            .as_ref()
+            .ok_or_else(|| Error::Mapping("draft.target must be set".into()))?;
+        self.ensure_writable(&target.account)?;
+        let mapper = self.event_mapper(target).await?;
+        let dir = self.directory();
+        let scoped = scoped_key(target, idempotency_key);
+        let lock = self.key_lock(&scoped);
+        let result = {
+            let _guard = lock.lock().await;
+            let new = NewPage {
+                schema: mapper.schema(),
+                title: &draft.title,
+                properties: &|| mapper.draft_properties(draft, &dir),
+                children: body_blocks(draft.body.as_deref(), None),
+            };
+            self.create_page_locked(target, new, idempotency_key, &scoped)
+                .await
+        };
+        self.release_key_lock(&scoped, lock);
+        mapper
+            .to_event(&result?, &dir)?
+            .ok_or_else(|| Error::connector(CONNECTOR_ID, "the created page has no date"))
+    }
+
+    /// Changes a calendar entry; only the fields in `patch` are sent.
+    pub async fn update_event(&self, source: &SourceRef, patch: &EventPatch) -> Result<Event> {
+        self.ensure_writable(&source.container.account)?;
+        let mapper = self.event_mapper(&source.container).await?;
+        let client = self.client(&source.container.account)?;
+        let dir = self.directory();
+        let props = mapper.patch_properties(patch, &dir)?;
+        let page = if props.is_empty() {
+            client.retrieve_page(&source.external_id).await?
+        } else {
+            client
+                .update_page(&source.external_id, &json!({ "properties": props }))
+                .await?
+        };
+        let page = self.complete(client, page).await?;
+        mapper
+            .to_event(&page, &dir)?
+            .ok_or_else(|| Error::connector(CONNECTOR_ID, "the entry has no date after the update"))
+    }
+
+    /// Moves a calendar entry's page to the trash (it can be restored in
+    /// Notion). A page that is already gone counts as deleted.
+    pub async fn delete_event(&self, source: &SourceRef) -> Result<()> {
+        self.ensure_writable(&source.container.account)?;
+        self.event_mapper(&source.container).await?;
+        let client = self.client(&source.container.account)?;
+        match client
+            .update_page(&source.external_id, &json!({ "in_trash": true }))
+            .await
+        {
+            Ok(_) | Err(NotionError::Api { status: 404, .. }) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn mapped_containers(&self) -> Vec<ContainerRef> {
         self.mappings
-            .keys()
-            .map(|(a, id)| self.container(a, id))
+            .iter()
+            .filter(|(_, m)| m.entity == Entity::Tasks)
+            .map(|((a, id), _)| self.container(a, id))
             .collect()
     }
 }
@@ -830,6 +1073,8 @@ impl Connector for NotionConnector {
             capabilities: vec![
                 Capability::TasksRead,
                 Capability::TasksWrite,
+                Capability::EventsRead,
+                Capability::EventsWrite,
                 Capability::ProjectsDiscover,
             ],
         }

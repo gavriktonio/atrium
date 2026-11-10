@@ -5,7 +5,7 @@ On the Mac (and later Windows) it lives in the menu bar: press the hotkey
 on selected text anywhere and a pre-filled "new task" form opens, with the
 hub's guesses for project, assignee, priority and due date. A second
 hotkey opens [Start chat](../chat.md) on the same capture instead. Its
-dashboard window shows Today, the Inbox and Projects. On Android the dashboard is
+dashboard window shows Today, the Calendar, the Inbox and Projects. On Android the dashboard is
 the whole app. Only one small crate depends on the OS.
 
 ## At a glance
@@ -65,7 +65,8 @@ sequenceDiagram
 
 | View | Built from |
 |---|---|
-| `today` | `tasks.today`, `tasks.list` (yours, next 7 days), `suggestions.list` (count) |
+| `today` | `tasks.today`, `tasks.list` (yours, next 7 days), `suggestions.list` (count), `meetings.list` (today's schedule) |
+| `calendar` | `meetings.list` (today and the next 13 days), `calendar.status` (calendars a New entry can go to) |
 | `inbox` | `suggestions.list` (pending) |
 | `projects` | `projects.list`, `tasks.list` (open, for counts) |
 | `project:<id>` | `tasks.list?project=`, `knowledge.search` (background) |
@@ -76,6 +77,13 @@ sequenceDiagram
 - Hub events carry ids: a changed task is fetched with `tasks.get` and
   patched into every view that has it; a sync pass refetches the views
   that show that database; suggestion events refetch the Inbox.
+- Calendar entries are created, changed and deleted the same way
+  (`dash_create_meeting`, `dash_update_meeting`, `dash_delete_meeting`): a
+  new entry shows as a placeholder until the hub answers, and
+  `meetings.changed` refetches Today and the Calendar. A token without
+  `meetings:read` (an older pairing) gets the views without calendar
+  entries; the Calendar says how to grant the scope
+  ([calendars](calendar.md#access)).
 - Phones close the event stream in the background; the app reconnects and
   refreshes when it comes back to the front.
 
@@ -87,6 +95,7 @@ On the VPS (see [deploy.md](../deploy.md#running-hub-commands-on-the-vps)):
 atrium-hub token create pixel \
   --scope tasks:read --scope tasks:write:personal --scope tasks:write:work \
   --scope suggestions:review --scope capture --scope events --scope search \
+  --scope meetings:read --scope meetings:write:personal --scope meetings:write:work \
   --qr http://hermes-live:7410
 ```
 

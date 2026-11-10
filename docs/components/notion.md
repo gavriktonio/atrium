@@ -3,8 +3,9 @@
 Notion is the source of truth for tasks, projects and meetings
 ([ADR 0001](../adr/0001-systems-of-record.md)). The connector reads and
 writes it through a thin typed client for API `2025-09-03`, discovers
-projects and their databases, and maps each task database to the canonical
-model with a YAML mapping.
+projects and their databases, and maps each task database (and each
+calendar database, `entity: events`) to the canonical model with a YAML
+mapping.
 
 ## At a glance
 
@@ -45,6 +46,9 @@ flowchart LR
   in both directions, so `priority: high` writes `P1` back. The format is
   in [Architecture](../architecture.md#property-mapping), an example in
   [`config/mappings/example.yaml`](../../config/mappings/example.yaml).
+- **Calendars** get `entity: events` mappings with `when`, `kind`,
+  `attendees`, `location` and a `timezone`; `EventMapper`
+  (`engine/events.rs`) reads and writes them ([calendars](calendar.md#notion-calendars)).
 - **Sync** reads by `last_edited_time` with an overlap window. A cursor
   cannot see pages that vanish, so `reconcile` diffs a full pass against
   the ids the hub already has.
@@ -64,6 +68,7 @@ found or an operator settles it. The full rules are in the
 ```sh
 cargo run -p atrium-notion --bin notion-dev -- introspect personal       # read-only
 cargo run -p atrium-notion --bin notion-dev -- draft-mapping <data_source_id> --account personal
+atrium-hub notion draft-mapping work <calendar_data_source_id>          # calendars get an events mapping
 atrium-hub notion discover personal                                      # on the hub
 ```
 

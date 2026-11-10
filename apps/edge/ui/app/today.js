@@ -1,9 +1,11 @@
 // @ts-check
-// Today: your open tasks that are overdue, due today or due in the next
-// seven days, and a prompt when suggestions wait in the Inbox.
+// Today: today's calendar entries, your open tasks that are overdue, due
+// today or due in the next seven days, and a prompt when suggestions wait
+// in the Inbox.
 
 import { html } from "../vendor/preact-htm.js";
 import { daysFrom, isOpen } from "./format.js";
+import { Schedule } from "./calendar.js";
 import { Empty, Section } from "./parts.js";
 
 /**
@@ -24,9 +26,10 @@ export function Today({ data, ctx, inbox }) {
       <button class="btn small" onClick=${() => ctx.go("inbox")}>Review</button>
     </div>`}
     ${data.note && html`<div class="note">${data.note}</div>`}
+    <${Schedule} meetings=${data.meetings ?? []} ctx=${ctx} />
     <${Section} title="Overdue" tasks=${due((n) => n < 0)} ctx=${ctx} bad />
     <${Section} title="Today" tasks=${due((n) => n === 0)} ctx=${ctx} />
     <${Section} title="Next 7 days" tasks=${due((n) => n > 0)} ctx=${ctx} />
     <${Section} title="Done" tasks=${done} ctx=${ctx} />
-    ${!data.tasks.length && html`<${Empty} title="Nothing due">No open tasks due in the next seven days.<//>`}`;
+    ${!data.tasks.length && !data.meetings?.length && html`<${Empty} title="Nothing due">No open tasks due in the next seven days, and nothing on the calendar today.<//>`}`;
 }

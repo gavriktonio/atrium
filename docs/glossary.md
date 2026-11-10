@@ -88,6 +88,12 @@ A YAML file (`config/mappings/*.yaml`) that maps one data source's
 properties and values to the canonical model, in both directions. See
 [Architecture](architecture.md#property-mapping).
 
+## Meeting
+
+A calendar entry, from a Notion calendar database or a shown Google
+calendar: a meeting, time off, a deadline or something else (its `kind`).
+The API calls them `meetings` ([calendars](components/calendar.md)).
+
 ## Operation
 
 One thing the hub's API can do, named `<resource>.<verb>` (`tasks.list`,
@@ -113,6 +119,11 @@ records it in the audit log.
 Set per AI job: `local-only` or `cloud-ok`. Every job defaults to
 `cloud-ok` today ([ADR 0003](adr/0003-ai-policy.md)).
 
+## Projection
+
+The one-way copy of Notion calendar entries into a Google calendar that
+Atrium owns. Edits made there are overwritten ([calendars](components/calendar.md#the-projection)).
+
 ## Ref
 
 A stable reference: a task is `<connector>:<account>:<database>:<id>`, a
@@ -128,7 +139,8 @@ kept in SQLite so the capture form works from the last known lists.
 
 What a token may do: `tasks:read[:<account>]`, `tasks:write[:<account>]`,
 `suggestions:write`, `suggestions:review`, `capture`, `search`, `events`,
-`*`. Write does not imply read ([ADR 0010](adr/0010-api-access-and-mcp.md)).
+`meetings:read[:<account>]`, `meetings:write[:<account>]`, `*`. Write does
+not imply read ([ADR 0010](adr/0010-api-access-and-mcp.md), [ADR 0016](adr/0016-calendars-and-google-projection.md)).
 
 ## Suggestion
 

@@ -6,7 +6,7 @@
 //! on stdout, so it pipes.
 //!
 //! - Shortcuts for the common operations: `today`, `tasks ...`,
-//!   `projects`, `suggest`, `search`, `events`.
+//!   `projects`, `suggest`, `search`, `meetings ...`, `calendars`, `events`.
 //! - `ops` lists every operation the hub offers, read live from
 //!   `/v1/openapi.json`, and `ops <id>` shows one with its types.
 //! - `call <id> key=value ...` calls any operation by id, so new hub
@@ -34,12 +34,12 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use atrium_client::{ClientError, HubClient, segment};
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, TaskItem, TaskListQuery, TaskReview,
-    TaskReviewQuery, UpdateTaskRequest,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, MeetingListQuery, TaskItem,
+    TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest, UpdateTaskRequest,
 };
-use atrium_core::model::{Priority, TaskStatus};
+use atrium_core::model::{EventKind, Priority, TaskStatus};
 use atrium_core::suggestion::SuggestionStatus;
-use chrono::NaiveDate;
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -108,6 +108,12 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Calendar entries: list, read, create, change, delete (meetings.*).
+    #[command(subcommand)]
+    Meetings(MeetingsCommand),
+    /// Your calendars: refs, writability, fields, sync state, and the
+    /// Google projection (calendar.status).
+    Calendars,
     /// Live events, one JSON line each, until interrupted (events.stream).
     Events,
     /// List the hub's operations, or show one with its parameters and types.
@@ -283,6 +289,132 @@ struct UpdateArgs {
     /// Remove every assignee.
     #[arg(long)]
     clear_assignees: bool,
+    #[arg(long)]
+    idempotency_key: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum MeetingsCommand {
+    /// Entries in a date window (default: today and the next 7 days).
+    List {
+        /// First day (YYYY-MM-DD, the hub's time zone); default today.
+        #[arg(long)]
+        from: Option<NaiveDate>,
+        /// Last day, inclusive.
+        #[arg(long, conflicts_with = "days")]
+        to: Option<NaiveDate>,
+        /// How many days from `--from`, instead of `--to`.
+        #[arg(long)]
+        days: Option<i64>,
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        /// meeting, time_off, deadline or other.
+        #[arg(long, value_parser = parse_enum::<EventKind>)]
+        kind: Option<EventKind>,
+        /// A calendar ref from `atrium calendars`.
+        #[arg(long)]
+        calendar: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+        /// How many (default 100, at most 500).
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// One entry by its ref.
+    Get { meeting_ref: String },
+    /// Create an entry the user asked for (written through the outbox).
+    Create(MeetingCreateArgs),
+    /// Change an entry's title, time, kind, project, attendees or location.
+    Update(MeetingUpdateArgs),
+    /// Delete an entry (Notion: to the trash).
+    Delete {
+        meeting_ref: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+}
+
+fn parse_time(s: &str) -> Result<DateTime<FixedOffset>, String> {
+    DateTime::parse_from_rfc3339(s)
+        .map_err(|e| format!("{e}: give RFC 3339 with an offset, e.g. 2026-11-12T14:00:00+01:00"))
+}
+
+#[derive(Args)]
+struct MeetingCreateArgs {
+    #[arg(long)]
+    title: String,
+    /// A writable calendar ref from `atrium calendars`.
+    #[arg(long)]
+    calendar: String,
+    /// Start of a timed entry (RFC 3339 with offset).
+    #[arg(long, value_parser = parse_time, conflicts_with = "date")]
+    start: Option<DateTime<FixedOffset>>,
+    /// End of a timed entry; default an hour after the start.
+    #[arg(long, value_parser = parse_time)]
+    end: Option<DateTime<FixedOffset>>,
+    /// First day of an all-day entry.
+    #[arg(long)]
+    date: Option<NaiveDate>,
+    /// Last day of an all-day entry (inclusive).
+    #[arg(long)]
+    end_date: Option<NaiveDate>,
+    /// IANA time zone the entry belongs to (Google calendars keep it).
+    #[arg(long)]
+    timezone: Option<String>,
+    /// meeting, time_off, deadline or other.
+    #[arg(long, value_parser = parse_enum::<EventKind>)]
+    kind: Option<EventKind>,
+    #[arg(long)]
+    project: Option<String>,
+    /// A person id; repeat for several. Nobody is invited.
+    #[arg(long = "attendee")]
+    attendees: Vec<String>,
+    #[arg(long)]
+    location: Option<String>,
+    /// Notes, in Markdown.
+    #[arg(long, conflicts_with = "body_file")]
+    body: Option<String>,
+    /// Read the notes from a file (`-` for stdin).
+    #[arg(long)]
+    body_file: Option<PathBuf>,
+    #[arg(long)]
+    idempotency_key: Option<String>,
+}
+
+#[derive(Args)]
+struct MeetingUpdateArgs {
+    meeting_ref: String,
+    #[arg(long)]
+    title: Option<String>,
+    /// New start (RFC 3339 with offset); the length stays unless `--end`.
+    #[arg(long, value_parser = parse_time, conflicts_with = "date")]
+    start: Option<DateTime<FixedOffset>>,
+    #[arg(long, value_parser = parse_time)]
+    end: Option<DateTime<FixedOffset>>,
+    /// Make it all-day from this day.
+    #[arg(long)]
+    date: Option<NaiveDate>,
+    #[arg(long)]
+    end_date: Option<NaiveDate>,
+    #[arg(long)]
+    timezone: Option<String>,
+    #[arg(long, value_parser = parse_enum::<EventKind>)]
+    kind: Option<EventKind>,
+    #[arg(long, conflicts_with = "clear_project")]
+    project: Option<String>,
+    #[arg(long)]
+    clear_project: bool,
+    /// Replace the attendees (person id; repeat for several).
+    #[arg(long = "attendee", conflicts_with = "clear_attendees")]
+    attendees: Vec<String>,
+    #[arg(long)]
+    clear_attendees: bool,
+    #[arg(long, conflicts_with = "clear_location")]
+    location: Option<String>,
+    #[arg(long)]
+    clear_location: bool,
     #[arg(long)]
     idempotency_key: Option<String>,
 }
@@ -789,6 +921,91 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let q = query.join(" ");
             out.print(&hub.search(&q, project.as_deref(), limit).await?)?;
         }
+        Command::Meetings(MeetingsCommand::List {
+            from,
+            to,
+            days,
+            account,
+            project,
+            kind,
+            calendar,
+            text,
+            limit,
+        }) => {
+            let to = match (to, days) {
+                (Some(t), _) => Some(t),
+                (None, Some(n)) => {
+                    let start = from.unwrap_or_else(|| chrono::Local::now().date_naive());
+                    Some(start + TimeDelta::days((n - 1).max(0)))
+                }
+                (None, None) => None,
+            };
+            let q = MeetingListQuery {
+                from,
+                to,
+                account,
+                project,
+                kind,
+                calendar,
+                text,
+                limit,
+            };
+            out.print(&hub.list_meetings(&q).await?)?;
+        }
+        Command::Meetings(MeetingsCommand::Get { meeting_ref }) => {
+            out.print(&hub.get_meeting(&meeting_ref).await?)?;
+        }
+        Command::Meetings(MeetingsCommand::Create(a)) => {
+            let body = match (&a.body, &a.body_file) {
+                (Some(b), _) => Some(b.clone()),
+                (None, Some(f)) => Some(read_file(f)?),
+                (None, None) => None,
+            };
+            let req = CreateMeetingRequest {
+                title: a.title,
+                calendar: a.calendar,
+                start: a.start,
+                end: a.end,
+                date: a.date,
+                end_date: a.end_date,
+                timezone: a.timezone,
+                kind: a.kind,
+                project: a.project,
+                attendees: a.attendees,
+                location: a.location,
+                body,
+                idempotency_key: a.idempotency_key,
+            };
+            out.print(&hub.create_meeting(&req).await?)?;
+        }
+        Command::Meetings(MeetingsCommand::Update(a)) => {
+            let req = UpdateMeetingRequest {
+                title: a.title,
+                start: a.start,
+                end: a.end,
+                date: a.date,
+                end_date: a.end_date,
+                timezone: a.timezone,
+                kind: a.kind,
+                project: a.project,
+                clear_project: a.clear_project,
+                attendees: (a.clear_attendees || !a.attendees.is_empty()).then_some(a.attendees),
+                location: a.location,
+                clear_location: a.clear_location,
+                idempotency_key: a.idempotency_key,
+            };
+            out.print(&hub.update_meeting(&a.meeting_ref, &req).await?)?;
+        }
+        Command::Meetings(MeetingsCommand::Delete {
+            meeting_ref,
+            idempotency_key,
+        }) => {
+            out.print(
+                &hub.delete_meeting(&meeting_ref, idempotency_key.as_deref())
+                    .await?,
+            )?;
+        }
+        Command::Calendars => out.print(&hub.calendar_status().await?)?,
         Command::Events => {
             let mut events = hub.events().await?;
             while let Some(e) = events.next().await {

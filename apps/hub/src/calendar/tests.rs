@@ -1,0 +1,743 @@
+//! Calendars end to end through the router: a Notion calendar in a writable
+//! `work` account and a shown Google calendar in `personal`, both mocked,
+//! with the projection into a Google calendar. Invented data only.
+
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use atrium_core::api::{HubEvent, database_ref, meeting_ref};
+use atrium_core::config::Config;
+use atrium_core::model::{ContainerRef, Identity, Person, Project, SourceRef};
+use atrium_google::{CalendarClient, ServiceAccountKey};
+use atrium_notion::client::ClientOptions;
+use atrium_notion::{NotionClient, NotionConnector, NotionOptions};
+use atrium_store::Db;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use base64::Engine;
+use chrono::{TimeDelta, Utc};
+use chrono_tz::Tz;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use wiremock::matchers::{body_partial_json, method, path, path_regex};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::*;
+use crate::api::{Api, routes};
+use crate::registry::Registry;
+use crate::tokens::Scope;
+
+const CAL: &str = "e0000000-0000-4000-8000-000000000001";
+const STANDUP: &str = "a0000000-0000-4000-8000-0000000000a1";
+const HOLIDAY: &str = "a0000000-0000-4000-8000-0000000000a2";
+const NEW: &str = "a0000000-0000-4000-8000-0000000000a3";
+const SHOWN: &str = "you@example.org";
+const TARGET: &str = "atrium@group.calendar.google.com";
+
+fn key_pem() -> String {
+    use aws_lc_rs::encoding::AsDer;
+    let pair =
+        aws_lc_rs::signature::RsaKeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
+    let der = pair.as_der().unwrap();
+    let body = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n")
+}
+
+fn data_source() -> Value {
+    json!({
+        "object": "data_source", "id": CAL, "title": [{ "plain_text": "TRL Calendar" }],
+        "parent": { "type": "database_id", "database_id": "db000000-0000-4000-8000-000000000002" },
+        "properties": {
+            "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+            "Date": { "id": "d", "name": "Date", "type": "date", "date": {} },
+            "Type": { "id": "t", "name": "Type", "type": "select", "select": { "options": [
+                { "name": "Meeting" }, { "name": "Holiday" } ] } },
+            "Where": { "id": "w", "name": "Where", "type": "rich_text", "rich_text": {} },
+            "atrium_id": { "id": "k", "name": "atrium_id", "type": "rich_text", "rich_text": {} }
+        }
+    })
+}
+
+fn page(id: &str, title: &str, date: Value, kind: &str) -> Value {
+    json!({
+        "object": "page", "id": id,
+        "created_time": "2026-11-01T10:00:00.000Z", "last_edited_time": "2026-11-02T10:00:00.000Z",
+        "in_trash": false, "url": format!("https://www.notion.so/{}", id.replace('-', "")),
+        "parent": { "type": "data_source_id", "data_source_id": CAL },
+        "properties": {
+            "Name": { "id": "title", "type": "title", "title": [{ "plain_text": title, "text": { "content": title } }] },
+            "Date": { "id": "d", "type": "date", "date": date },
+            "Type": { "id": "t", "type": "select", "select": { "name": kind } },
+            "Where": { "id": "w", "type": "rich_text", "rich_text": [] }
+        }
+    })
+}
+
+fn day(offset: i64) -> String {
+    (Utc::now() + TimeDelta::days(offset))
+        .date_naive()
+        .to_string()
+}
+
+/// `hh:mm` on day `offset` in Amsterdam, as an instant.
+fn amsterdam(offset: i64, hh: u32, mm: u32) -> chrono::DateTime<Utc> {
+    use chrono::TimeZone;
+    let d = (Utc::now() + TimeDelta::days(offset)).date_naive();
+    Tz::Europe__Amsterdam
+        .from_local_datetime(&d.and_hms_opt(hh, mm, 0).unwrap())
+        .earliest()
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+fn utc_text(t: chrono::DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+struct Setup {
+    notion: MockServer,
+    google: MockServer,
+    db: Db,
+    api: Arc<Api>,
+    cal: ContainerRef,
+    shown: ContainerRef,
+}
+
+impl Setup {
+    fn token(&self, name: &str, scopes: &[&str]) -> String {
+        let scopes: Vec<Scope> = scopes.iter().map(|s| s.parse().unwrap()).collect();
+        self.api.tokens.create(name, &scopes, None).unwrap().token
+    }
+
+    async fn call(
+        &self,
+        verb: &str,
+        uri: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(verb)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let req = match body {
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        }
+        .unwrap();
+        let res = routes(self.api.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn sync(&self) {
+        let r = self.api.calendars.sync_notion(Utc::now()).await;
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let r = self.api.calendars.sync_google(Utc::now()).await;
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+
+    async fn google_calls(&self, verb: &str, p: &str) -> Vec<Value> {
+        self.google
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method.as_str() == verb && r.url.path().starts_with(p))
+            .map(|r| serde_json::from_slice(&r.body).unwrap_or(Value::Null))
+            .collect()
+    }
+
+    fn audited(&self) -> Value {
+        self.db.recent_audit(1).unwrap()[0].detail.clone().unwrap()
+    }
+}
+
+async fn setup() -> Setup {
+    let notion = MockServer::start().await;
+    let google = MockServer::start().await;
+    let tomorrow = day(1);
+    let standup = page(
+        STANDUP,
+        "Standup",
+        json!({ "start": format!("{tomorrow}T10:00:00.000"), "end": format!("{tomorrow}T10:15:00.000"), "time_zone": "Europe/Amsterdam" }),
+        "Meeting",
+    );
+    let holiday = page(
+        HOLIDAY,
+        "Holiday",
+        json!({ "start": day(3), "end": day(4) }),
+        "Holiday",
+    );
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/data_sources/{CAL}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(data_source()))
+        .mount(&notion)
+        .await;
+    // Looking for an idempotency key: nothing yet.
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/data_sources/{CAL}/query")))
+        .and(body_partial_json(
+            json!({ "filter": { "property": "atrium_id" } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "results": [], "next_cursor": null, "has_more": false
+        })))
+        .mount(&notion)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/data_sources/{CAL}/query")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "results": [standup, holiday], "next_cursor": null, "has_more": false
+        })))
+        .mount(&notion)
+        .await;
+    let created = page(
+        NEW,
+        "Design review",
+        json!({ "start": format!("{tomorrow}T14:00:00.000"), "end": format!("{tomorrow}T15:00:00.000"), "time_zone": "Europe/Amsterdam" }),
+        "Meeting",
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/pages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(created.clone()))
+        .mount(&notion)
+        .await;
+    let mut trashed = created.clone();
+    trashed["in_trash"] = true.into();
+    let mut renamed = created.clone();
+    renamed["properties"]["Name"]["title"][0]["plain_text"] = "Design review II".into();
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/pages/{NEW}")))
+        .and(body_partial_json(json!({ "in_trash": true })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(trashed))
+        .mount(&notion)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/pages/{NEW}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(renamed))
+        .mount(&notion)
+        .await;
+
+    // Google: tokens, the shown calendar (one own event, one invitation).
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "access_token": "tok", "expires_in": 3600 })),
+        )
+        .mount(&google)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{SHOWN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": SHOWN, "summary": "you@example.org", "timeZone": "Europe/Amsterdam"
+        })))
+        .mount(&google)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{SHOWN}/events")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [
+            { "id": "dentist", "summary": "Dentist", "organizer": { "email": SHOWN },
+              "start": { "dateTime": format!("{tomorrow}T08:00:00Z") }, "end": { "dateTime": format!("{tomorrow}T08:30:00Z") } },
+            { "id": "invite", "summary": "Board", "organizer": { "email": "boss@example.org" },
+              "start": { "dateTime": format!("{tomorrow}T16:00:00Z") }, "end": { "dateTime": format!("{tomorrow}T17:00:00Z") } }
+        ] })))
+        .mount(&google)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{TARGET}/events")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [] })))
+        .mount(&google)
+        .await;
+    // Writes: updates of unknown ids are 404, inserts and patches echo.
+    Mock::given(method("PUT"))
+        .and(path_regex(r"^/calendar/v3/calendars/[^/]+/events/[^/]+$"))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(json!({ "error": { "message": "Not Found" } })),
+        )
+        .mount(&google)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/calendar/v3/calendars/[^/]+/events$"))
+        .respond_with(|req: &wiremock::Request| {
+            let mut body: Value = serde_json::from_slice(&req.body).unwrap();
+            body["organizer"] = json!({ "email": SHOWN });
+            ResponseTemplate::new(200).set_body_json(body)
+        })
+        .mount(&google)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/calendar/v3/calendars/{SHOWN}/events/dentist")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "dentist", "summary": "Dentist (moved)", "organizer": { "email": SHOWN },
+            "start": { "dateTime": format!("{tomorrow}T09:00:00Z") }, "end": { "dateTime": format!("{tomorrow}T09:30:00Z") }
+        })))
+        .mount(&google)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&google)
+        .await;
+
+    let client = NotionClient::with_options(
+        "t",
+        ClientOptions {
+            base_url: notion.uri(),
+            min_interval: Duration::ZERO,
+            ..ClientOptions::default()
+        },
+    );
+    let mut connector = NotionConnector::new(NotionOptions {
+        timezone: Some("Europe/Amsterdam".into()),
+        ..NotionOptions::default()
+    });
+    connector.add_account("work", client, vec![]);
+    connector
+        .add_mapping(
+            atrium_core::mapping::Mapping::from_yaml(&format!(
+                "source: notion:work/{CAL}\nentity: events\nfields:\n  when: {{ property: Date }}\n  kind: {{ property: Type }}\n  location: {{ property: Where }}\n"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    let cal = connector.container("work", CAL);
+    let config = Config::from_yaml(&format!(
+        "hub: {{ bind: '127.0.0.1:7410', data_dir: /nonexistent, timezone: Europe/Amsterdam }}\n\
+         notion: [{{ id: work, token_env: PATH, writable: true }}]\n\
+         google:\n  - id: personal\n    credentials_env: PATH\n    writable: true\n    show: [{{ calendar: {SHOWN}, name: Personal, writable: true }}]\n    projection: {{ calendar: {TARGET} }}\n"
+    ))
+    .unwrap();
+    let db = Db::open_in_memory().unwrap();
+    crate::migrate(&db).unwrap();
+    let events = crate::events::Bus::default();
+    let hub = Arc::new(
+        crate::notion::Hub::with_connector(config.clone(), connector, db.clone())
+            .unwrap()
+            .with_events(events.clone()),
+    );
+    let reg = Registry {
+        projects: vec![Project {
+            id: "vopus".into(),
+            name: "VOPUS".into(),
+            aliases: vec![],
+            keywords: vec![],
+            page: None,
+            task_containers: vec![],
+            calendar_containers: vec![cal.clone()],
+            people: vec![],
+        }],
+        people: vec![Person {
+            id: "anton".into(),
+            name: "Anton".into(),
+            aliases: vec![],
+            emails: vec![SHOWN.into()],
+            identities: vec![Identity {
+                connector: "notion".into(),
+                account: "work".into(),
+                external_id: "b0000000-0000-4000-8000-000000000001".into(),
+            }],
+        }],
+        targets: vec![],
+        read_only: vec![],
+        discovered: vec![],
+        refreshed_at: Some(Utc::now()),
+    };
+    hub.connector().set_directory(reg.directory());
+    let registry = Arc::new(RwLock::new(reg));
+    let key = ServiceAccountKey::new(
+        "atrium@p.iam.gserviceaccount.com",
+        &key_pem(),
+        &format!("{}/token", google.uri()),
+    );
+    let gclient =
+        CalendarClient::for_key(key, true).with_base(&format!("{}/calendar/v3", google.uri()));
+    let calendars = Arc::new(
+        Calendars::for_tests(
+            hub.clone(),
+            vec![(config.google[0].clone(), gclient)],
+            Cache::new(db.clone()),
+            Outbox::new(db.clone()),
+            registry.clone(),
+            Tz::Europe__Amsterdam,
+        )
+        .with_events(events.clone()),
+    );
+    let api = Arc::new(Api {
+        calendars,
+        hub,
+        suggestions: crate::suggestions::Store::new(db.clone()),
+        registry,
+        ai: None,
+        knowledge: None,
+        token: None,
+        tokens: crate::tokens::Store::new(db.clone()),
+        me: Some("anton".into()),
+        timezone: Tz::Europe__Amsterdam,
+        guess_timeout: Duration::from_secs(5),
+        send_timeout: Duration::from_secs(10),
+        tasks: crate::tasks::Cache::new(db.clone()),
+        events,
+        mcp_allowed_origins: Vec::new(),
+    });
+    Setup {
+        notion,
+        google,
+        db,
+        api,
+        cal,
+        shown: ContainerRef {
+            connector: "google".into(),
+            account: "personal".into(),
+            container_id: SHOWN.into(),
+        },
+    }
+}
+
+fn titles(list: &Value) -> Vec<String> {
+    list["meetings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["title"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn both_calendars_sync_and_reads_follow_the_token() {
+    let s = setup().await;
+    s.sync().await;
+    let all = s.token("all", &["meetings:read"]);
+    let work = s.token("work", &["meetings:read:work"]);
+    let tasks = s.token("tasks", &["tasks:read"]);
+    let uri = format!("/v1/meetings?to={}", day(7));
+
+    let (status, list) = s.call("GET", &uri, &all, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(titles(&list), ["Dentist", "Standup", "Board", "Holiday"]);
+    let ms = list["meetings"].as_array().unwrap();
+    let standup = ms.iter().find(|m| m["title"] == "Standup").unwrap();
+    assert_eq!(
+        standup["start"].as_str().unwrap(),
+        utc_text(amsterdam(1, 10, 0)),
+        "Amsterdam time, stored as UTC"
+    );
+    assert_eq!(standup["calendar_name"], "TRL Calendar");
+    assert_eq!(standup["project"], "vopus");
+    let holiday = ms.iter().find(|m| m["title"] == "Holiday").unwrap();
+    assert_eq!(
+        (
+            holiday["all_day"].clone(),
+            holiday["start_date"].clone(),
+            holiday["end_date"].clone()
+        ),
+        (json!(true), json!(day(3)), json!(day(4)))
+    );
+    assert_eq!(holiday["kind"], "time_off");
+    let board = ms.iter().find(|m| m["title"] == "Board").unwrap();
+    assert_eq!(board["writable"], false, "someone else's invitation");
+    assert_eq!(
+        ms.iter().find(|m| m["title"] == "Dentist").unwrap()["attendees"],
+        Value::Null
+    );
+
+    let (_, list) = s.call("GET", &uri, &work, None).await;
+    assert_eq!(titles(&list), ["Standup", "Holiday"]);
+    let (status, _) = s.call("GET", &uri, &tasks, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // A window of one day: the all-day entry is only in its own days.
+    let (_, list) = s
+        .call(
+            "GET",
+            &format!("/v1/meetings?from={}&to={}", day(2), day(2)),
+            &all,
+            None,
+        )
+        .await;
+    assert!(titles(&list).is_empty(), "{list}");
+
+    let (status, cs) = s.call("GET", "/v1/calendar-status", &work, None).await;
+    assert_eq!(status, StatusCode::OK, "{cs}");
+    let cals = cs["calendars"].as_array().unwrap();
+    assert_eq!(cals.len(), 1);
+    assert_eq!(cals[0]["writable"], false, "no write scope");
+    assert_eq!(cals[0]["meetings"], 2);
+    assert!(cs["projection"].is_null(), "needs every projected account");
+    let (_, cs) = s.call("GET", "/v1/calendar-status", &all, None).await;
+    assert_eq!(cs["calendars"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        cs["projection"]["target"],
+        format!("google:personal:{TARGET}")
+    );
+}
+
+#[tokio::test]
+async fn notion_entries_are_created_changed_and_deleted_through_the_outbox() {
+    let s = setup().await;
+    s.sync().await;
+    let agent = s.token("claude", &["meetings:read", "meetings:write:work"]);
+    let mut events = s.api.events.subscribe();
+    let body = json!({
+        "title": "Design review",
+        "calendar": database_ref(&s.cal),
+        "start": amsterdam(1, 14, 0).with_timezone(&Tz::Europe__Amsterdam).to_rfc3339(),
+        "kind": "meeting",
+        "location": "Room 2",
+    });
+    let (status, r) = s.call("POST", "/v1/meetings", &agent, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(r["status"], "sent", "{r}");
+    assert_eq!(r["meeting"]["title"], "Design review");
+    assert_eq!(r["meeting"]["writable"], true);
+    assert_eq!(s.audited()["actor"], "claude");
+    let sent: Vec<Value> = s
+        .notion
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/v1/pages")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(
+        sent[0]["properties"]["Date"]["date"]["time_zone"],
+        "Europe/Amsterdam"
+    );
+    assert_eq!(
+        sent[0]["properties"]["Date"]["date"]["start"],
+        format!("{}T14:00:00", day(1))
+    );
+    assert_eq!(
+        sent[0]["properties"]["Type"],
+        json!({ "select": { "name": "Meeting" } })
+    );
+    let new_ref = r["meeting"]["ref"].as_str().unwrap().to_owned();
+    // Announced to the app, and the cache has it at once.
+    let mut seen = Vec::new();
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(50), events.next()).await {
+        seen.push(e);
+    }
+    assert!(
+        seen.iter().any(
+            |e| matches!(e, HubEvent::MeetingsChanged { meeting: Some(m), .. } if *m == new_ref)
+        ),
+        "{seen:?}"
+    );
+    let (status, got) = s
+        .call("GET", &format!("/v1/meetings/{new_ref}"), &agent, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+
+    // Fields the calendar does not have are refused before anything is queued.
+    let (status, r) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{new_ref}"),
+            &agent,
+            Some(json!({ "attendees": ["anton"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{r}");
+    let (status, r) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{new_ref}"),
+            &agent,
+            Some(json!({ "title": "Design review II" })),
+        )
+        .await;
+    assert_eq!(
+        (status, r["status"].clone()),
+        (StatusCode::OK, json!("sent")),
+        "{r}"
+    );
+    assert_eq!(r["meeting"]["title"], "Design review II");
+
+    let (status, r) = s
+        .call("DELETE", &format!("/v1/meetings/{new_ref}"), &agent, None)
+        .await;
+    assert_eq!(
+        (status, r["status"].clone()),
+        (StatusCode::OK, json!("sent")),
+        "{r}"
+    );
+    let (status, _) = s
+        .call("GET", &format!("/v1/meetings/{new_ref}"), &agent, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Another account's calendar needs its own scope.
+    let (status, _) = s
+        .call(
+            "POST",
+            "/v1/meetings",
+            &agent,
+            Some(json!({ "title": "x", "calendar": database_ref(&s.shown), "date": day(1) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn google_entries_are_written_but_invitations_are_not() {
+    let s = setup().await;
+    s.sync().await;
+    let app = s.token("pixel", &["meetings:read", "meetings:write:personal"]);
+    let body = json!({
+        "title": "Lunch",
+        "calendar": database_ref(&s.shown),
+        "start": utc_text(amsterdam(2, 12, 0)),
+        "timezone": "Europe/Lisbon",
+    });
+    let (status, r) = s
+        .call("POST", "/v1/meetings", &app, Some(body.clone()))
+        .await;
+    assert_eq!(
+        (status, r["status"].clone()),
+        (StatusCode::OK, json!("sent")),
+        "{r}"
+    );
+    let inserts = s
+        .google_calls("POST", &format!("/calendar/v3/calendars/{SHOWN}/events"))
+        .await;
+    assert_eq!(inserts.len(), 1);
+    assert_eq!(inserts[0]["start"]["timeZone"], "Europe/Lisbon");
+    assert!(inserts[0]["id"].as_str().unwrap().starts_with("atrium"));
+    assert!(inserts[0].get("attendees").is_none());
+    // Attendees cannot be given for a Google calendar (nobody is invited).
+    let mut with_people = body.clone();
+    with_people["attendees"] = json!(["anton"]);
+    let (status, _) = s
+        .call("POST", "/v1/meetings", &app, Some(with_people))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let dentist = meeting_ref(&SourceRef {
+        container: s.shown.clone(),
+        external_id: "dentist".into(),
+    });
+    let (status, r) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{dentist}"),
+            &app,
+            Some(json!({ "start": utc_text(amsterdam(1, 10, 0)) })),
+        )
+        .await;
+    assert_eq!(
+        (status, r["meeting"]["title"].clone()),
+        (StatusCode::OK, json!("Dentist (moved)")),
+        "{r}"
+    );
+    let patch = &s.google_calls("PATCH", "/calendar/v3/calendars/").await[0];
+    let end = (amsterdam(1, 10, 30))
+        .with_timezone(&Tz::Europe__Amsterdam)
+        .to_rfc3339();
+    assert_eq!(patch["end"]["dateTime"], end, "keeps its 30 minutes");
+
+    let invite = meeting_ref(&SourceRef {
+        container: s.shown.clone(),
+        external_id: "invite".into(),
+    });
+    let (status, r) = s
+        .call("DELETE", &format!("/v1/meetings/{invite}"), &app, None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{r}");
+}
+
+#[tokio::test]
+async fn the_projection_queues_only_changes_and_keeps_google_in_step() {
+    let s = setup().await;
+    s.sync().await;
+    let cals = &s.api.calendars;
+    let r = cals.project(true, false).await.unwrap();
+    assert_eq!(
+        (r.desired, r.upserts, r.deletes),
+        (1, 1, 0),
+        "the holiday is not a meeting"
+    );
+    cals.flush_all().await;
+    let inserts = s
+        .google_calls("POST", &format!("/calendar/v3/calendars/{TARGET}/events"))
+        .await;
+    assert_eq!(inserts.len(), 1);
+    assert_eq!(inserts[0]["summary"], "Standup");
+    assert_eq!(inserts[0]["start"]["timeZone"], "Europe/Amsterdam");
+    assert!(
+        inserts[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Project: VOPUS")
+    );
+    let id = inserts[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(s.db.recent_audit(1).unwrap()[0].action, "calendar.upsert");
+
+    // Nothing changed: nothing is queued.
+    let r = cals.project(false, false).await.unwrap();
+    assert_eq!(r.queued(), 0);
+
+    // The entry moves in Notion: one update.
+    let standup = SourceRef {
+        container: s.cal.clone(),
+        external_id: STANDUP.into(),
+    };
+    let mut moved = cals.cache().get(&standup).unwrap().unwrap();
+    moved.start += TimeDelta::hours(1);
+    moved.end += TimeDelta::hours(1);
+    moved.updated_at = Utc::now();
+    cals.cache().upsert(&moved).unwrap();
+    assert_eq!(cals.project(false, false).await.unwrap().upserts, 1);
+
+    // It disappears from Notion: deleted from Google.
+    cals.cache().remove(&standup).unwrap();
+    let r = cals.project(false, false).await.unwrap();
+    assert_eq!(r.deletes, 1);
+    cals.flush_all().await;
+    let deleted = s
+        .google
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .any(|r| r.method.as_str() == "DELETE" && r.url.path().ends_with(&id));
+    assert!(deleted);
+    assert!(cals.cache().projection_rows().unwrap().is_empty());
+    let status = cals.projection_status().unwrap().unwrap();
+    assert_eq!((status.sent, status.queued, status.failed), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_pass_that_would_empty_the_calendar_is_refused() {
+    let s = setup().await;
+    let cache = s.api.calendars.cache();
+    cache
+        .set_projection_target(&format!("google:personal:{TARGET}"))
+        .unwrap();
+    for n in 0..12 {
+        cache
+            .put_projection(&ProjectionRow {
+                source: format!("notion:work:{CAL}:gone-{n}"),
+                google_id: format!("atrium{n}"),
+                hash: "h".into(),
+                state: ProjectionState::Sent,
+                outbox_id: None,
+                error: None,
+            })
+            .unwrap();
+    }
+    let r = s.api.calendars.project(false, false).await.unwrap();
+    assert_eq!(r.deletes, 0);
+    assert!(r.refused.unwrap().contains("--allow-deletes"));
+    let status = s.api.calendars.projection_status().unwrap().unwrap();
+    assert!(status.last_error.unwrap().contains("refused"));
+    let r = s.api.calendars.project(false, true).await.unwrap();
+    assert_eq!(r.deletes, 12);
+}

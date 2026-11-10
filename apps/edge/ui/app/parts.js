@@ -10,14 +10,17 @@ import { dueClass, dueLabel, hue, initials, isOpen } from "./format.js";
  * @typedef {import("../types/views").ProjectInfo} ProjectInfo
  * @typedef {import("../types/views").Mark} Mark
  * @typedef {import("../types/views").UpdateTaskRequest} UpdateTaskRequest
- * @typedef {"today"|"inbox"|"projects"|"settings"} Tab
- * @typedef {{ kind: "task", ref: string } | { kind: "suggestion", id: string }} Selected
+ * @typedef {import("../types/views").MeetingItem} MeetingItem
+ * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
+ * @typedef {"today"|"calendar"|"inbox"|"projects"|"settings"} Tab
+ * @typedef {{ kind: "task", ref: string } | { kind: "suggestion", id: string } | { kind: "meeting", ref: string }} Selected
  * @typedef {{
  *   today: string,
  *   wide: boolean,
  *   me: string|null,
  *   person: (id: string) => string,
  *   project: (id: string|null|undefined) => ProjectInfo|undefined,
+ *   projects: () => ProjectInfo[],
  *   peopleOf: (project: string|null|undefined) => string[],
  *   mark: (target: string) => Mark|undefined,
  *   selected: Selected|null,
@@ -25,12 +28,15 @@ import { dueClass, dueLabel, hue, initials, isOpen } from "./format.js";
  *   openProject: (id: string) => void,
  *   go: (tab: Tab) => void,
  *   update: (task: TaskItem, change: UpdateTaskRequest) => void,
+ *   updateMeeting: (m: MeetingItem, change: UpdateMeetingRequest) => void,
+ *   deleteMeeting: (m: MeetingItem) => void,
  *   toast: (text: string, bad?: boolean) => void,
  * }} Ctx
  */
 
 export const ICON = {
   today: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><circle cx="12" cy="14.5" r="1.6" fill="currentColor"/></svg>`,
+  calendar: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4M7.5 13h3M13.5 13h3M7.5 16.5h3"/></svg>`,
   inbox: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 13.5 6.5 5h11l2.5 8.5V19H4z"/><path d="M4 13.5h4.5l1.2 2.2h4.6l1.2-2.2H20"/></svg>`,
   projects: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3.5 7.5V18a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9A1.5 1.5 0 0 0 19 7.5h-7L10 5H5a1.5 1.5 0 0 0-1.5 1.5z"/></svg>`,
   settings: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><path d="M12 13.5V19"/></svg>`,

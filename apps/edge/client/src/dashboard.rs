@@ -9,7 +9,9 @@
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use atrium_core::api::{HubEvent, UpdateTaskRequest, WriteStatus};
+use atrium_core::api::{
+    CreateMeetingRequest, HubEvent, UpdateMeetingRequest, UpdateTaskRequest, WriteStatus,
+};
 use atrium_core::capture::{CaptureMethod, CapturePayload};
 use atrium_core::model::TaskDraft;
 use chrono::{DateTime, Utc};
@@ -239,6 +241,28 @@ impl Dashboard {
         self.begin(Write::UpdateTask { task_ref, change })
     }
 
+    /// Creates a calendar entry. Shows at once (as a placeholder).
+    pub fn create_meeting(&self, mut request: CreateMeetingRequest) -> Uuid {
+        request.idempotency_key = Some(self.key());
+        self.begin(Write::CreateMeeting { request })
+    }
+
+    pub fn update_meeting(&self, meeting_ref: String, mut change: UpdateMeetingRequest) -> Uuid {
+        change.idempotency_key = Some(self.key());
+        self.begin(Write::UpdateMeeting {
+            meeting_ref,
+            change,
+        })
+    }
+
+    pub fn delete_meeting(&self, meeting_ref: String) -> Uuid {
+        let idempotency_key = self.key();
+        self.begin(Write::DeleteMeeting {
+            meeting_ref,
+            idempotency_key,
+        })
+    }
+
     pub fn accept(&self, suggestion: Uuid, draft: TaskDraft) -> Uuid {
         self.begin(Write::Accept { suggestion, draft })
     }
@@ -380,6 +404,9 @@ impl Dashboard {
             let _ = self.refresh(&ViewKey::Inbox).await;
             let _ = self.refresh(&ViewKey::Today).await;
         }
+        if write.is_meeting() {
+            self.meetings_changed().await;
+        }
     }
 
     /// Sends queued writes in order, stopping when the hub is unreachable.
@@ -461,17 +488,36 @@ impl Dashboard {
                         id,
                         target: p.write.target(),
                         ok: status == WriteStatus::Sent,
-                        error: (status != WriteStatus::Sent)
-                            .then(|| "the hub could not write the change to Notion".into()),
+                        error: (status != WriteStatus::Sent).then(|| {
+                            if p.write.is_meeting() {
+                                "the hub could not write the change to the calendar".into()
+                            } else {
+                                "the hub could not write the change to Notion".into()
+                            }
+                        }),
                     });
                     self.changed_everywhere();
+                    if p.write.is_meeting() {
+                        self.meetings_changed().await;
+                    }
                 }
                 if let Some(r) = task {
                     let db = r.rsplit_once(':').map(|(db, _)| db.to_owned());
                     self.task_changed(&r, &db.unwrap_or_default()).await;
                 }
             }
+            HubEvent::MeetingsChanged { .. } => self.meetings_changed().await,
             HubEvent::Resync => self.refresh_all().await,
+        }
+    }
+
+    /// Calendar entries changed: refetch the views that show them.
+    async fn meetings_changed(&self) {
+        let keys = self.store.keys();
+        for k in [ViewKey::Today, ViewKey::Calendar] {
+            if keys.contains(&k) {
+                let _ = self.refresh(&k).await;
+            }
         }
     }
 

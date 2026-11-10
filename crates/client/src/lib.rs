@@ -9,10 +9,12 @@
 use std::time::Duration;
 
 use atrium_core::api::{
-    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
-    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateTaskRequest, WriteResult,
+    AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
+    FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery,
+    MeetingWriteResult, ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateTaskRequest,
+    WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -232,6 +234,55 @@ impl HubClient {
             .await
     }
 
+    // ---- Meetings (calendar entries) ----
+
+    /// `meetings.list`
+    pub async fn list_meetings(&self, q: &MeetingListQuery) -> Result<MeetingList> {
+        self.call::<_, (), _>(Method::GET, "/v1/meetings", Some(q), None)
+            .await
+    }
+
+    /// `meetings.get`
+    pub async fn get_meeting(&self, meeting_ref: &str) -> Result<MeetingItem> {
+        self.get(&format!("/v1/meetings/{}", segment(meeting_ref)))
+            .await
+    }
+
+    /// `meetings.create`
+    pub async fn create_meeting(&self, req: &CreateMeetingRequest) -> Result<MeetingWriteResult> {
+        self.post("/v1/meetings", req).await
+    }
+
+    /// `meetings.update`
+    pub async fn update_meeting(
+        &self,
+        meeting_ref: &str,
+        req: &UpdateMeetingRequest,
+    ) -> Result<MeetingWriteResult> {
+        let path = format!("/v1/meetings/{}", segment(meeting_ref));
+        self.call::<(), _, _>(Method::PATCH, &path, None, Some(req))
+            .await
+    }
+
+    /// `meetings.delete`
+    pub async fn delete_meeting(
+        &self,
+        meeting_ref: &str,
+        idempotency_key: Option<&str>,
+    ) -> Result<MeetingWriteResult> {
+        let path = format!("/v1/meetings/{}", segment(meeting_ref));
+        let q = DeleteMeetingQuery {
+            idempotency_key: idempotency_key.map(str::to_owned),
+        };
+        self.call::<_, (), _>(Method::DELETE, &path, Some(&q), None)
+            .await
+    }
+
+    /// `calendar.status`
+    pub async fn calendar_status(&self) -> Result<CalendarStatus> {
+        self.get("/v1/calendar-status").await
+    }
+
     /// `sync.status` (diagnostics; its shape belongs to the hub).
     pub async fn sync_status(&self) -> Result<Value> {
         self.get("/v1/sync-status").await
@@ -333,6 +384,22 @@ impl HubClient {
     }
 }
 
+/// Whether `text` is a well-formed event whose `type` this build does not
+/// know.
+fn is_unknown_event(text: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    let Some(t) = v.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    let probe = serde_json::json!({ "type": t });
+    // Known types fail here only for missing fields, with a different message.
+    serde_json::from_value::<HubEvent>(probe)
+        .err()
+        .is_some_and(|e| e.to_string().contains("unknown variant"))
+}
+
 /// The open event stream of [`HubClient::events`].
 pub struct Events {
     res: reqwest::Response,
@@ -354,10 +421,16 @@ impl Events {
                 if data.is_empty() {
                     continue; // a keep-alive comment
                 }
-                return Some(
-                    serde_json::from_str(&data.join("\n"))
-                        .map_err(|e| ClientError::Unreachable(format!("bad event: {e}"))),
-                );
+                let text = data.join("\n");
+                match serde_json::from_str(&text) {
+                    Ok(e) => return Some(Ok(e)),
+                    // A newer hub may send event types this build does not
+                    // know: skip them rather than drop the stream.
+                    Err(_) if is_unknown_event(&text) => continue,
+                    Err(e) => {
+                        return Some(Err(ClientError::Unreachable(format!("bad event: {e}"))));
+                    }
+                }
             }
             match self.res.chunk().await {
                 Ok(Some(bytes)) => self
@@ -435,6 +508,7 @@ mod tests {
         let server = MockServer::start().await;
         let body = ": keep-alive\n\n\
                     event: task.changed\ndata: {\"type\":\"task.changed\",\"account\":\"work\",\"database\":\"notion:work:x\",\"task\":null}\n\n\
+                    event: later.thing\ndata: {\"type\":\"later.thing\",\"account\":\"work\"}\n\n\
                     event: resync\ndata: {\"type\":\"resync\"}\n\n";
         Mock::given(method("GET"))
             .and(path("/v1/events"))
@@ -445,6 +519,7 @@ mod tests {
         let mut events = client.events().await.unwrap();
         let first = events.next().await.unwrap().unwrap();
         assert_eq!(first.name(), "task.changed");
+        // An event type from a newer hub is skipped.
         assert_eq!(events.next().await.unwrap().unwrap(), HubEvent::Resync);
         assert!(events.next().await.is_none());
     }

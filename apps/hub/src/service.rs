@@ -40,6 +40,8 @@ use crate::suggestions::GuessMeta;
 use crate::tasks::{Cache, KeyPrefix, SyncStatus, TaskFilter, valid_prefix};
 use crate::tokens::{Forbidden, Principal, Scope};
 
+pub mod meetings;
+
 /// Tasks returned by [`list_tasks`] without a `limit`, and at most.
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 200;
@@ -214,6 +216,15 @@ pub fn visible(api: &Api, p: &Principal, event: &HubEvent) -> bool {
         HubEvent::SuggestionCreated { account, .. }
         | HubEvent::SuggestionUpdated { account, .. } => {
             may_see_suggestion(api, p, account.as_deref())
+        }
+        HubEvent::MeetingsChanged { account, .. } => {
+            p.allows(&Scope::MeetingsRead(Some(account.clone())))
+        }
+        // A finished write is seen by whoever may read its account's tasks
+        // or calendar entries (both kinds of write report through it).
+        HubEvent::WriteFinished { account, .. } => {
+            p.allows(&Scope::TasksRead(Some(account.clone())))
+                || p.allows(&Scope::MeetingsRead(Some(account.clone())))
         }
         _ => event
             .account()

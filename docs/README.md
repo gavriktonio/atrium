@@ -60,6 +60,7 @@ flowchart LR
 | AI router, knowledge base | [AI and knowledge base](components/ai-kb.md) | `crates/ai`, `crates/kb` | M2 |
 | Dashboard, capture | [Atrium app](components/edge.md) | `apps/edge` | M3, M6 |
 | API client, `atrium` CLI | [Client and CLI](components/cli.md) | `crates/client`, `apps/cli` | M4 |
+| Calendars, the Google projection | [Calendars and meetings](components/calendar.md) | `connectors/google`, `apps/hub/src/calendar.rs` | M5 |
 | Shared contracts | [Glossary](glossary.md), [Architecture](architecture.md#core-concepts) | `crates/core` | all |
 | Running it | [Deploy runbook](deploy.md), [Connecting clients](clients.md) | `deploy/`, `integrations/` | M0, M4 |
 | Why it is this way | [Decision records](adr/README.md) | | |

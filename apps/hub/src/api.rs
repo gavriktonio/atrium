@@ -26,10 +26,12 @@ use std::convert::Infallible;
 use atrium_ai::jobs::guess_task_properties::{body_with_capture, prepare};
 use atrium_ai::jobs::{GuessInput, guess_task_properties};
 use atrium_core::api::{
-    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
-    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateTaskRequest, WriteResult, WriteStatus,
+    AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
+    FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery,
+    MeetingWriteResult, ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateTaskRequest,
+    WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::{Task, TaskDraft};
@@ -92,6 +94,8 @@ pub struct Api {
     pub events: crate::events::Bus,
     /// `hub.mcp_allowed_origins`: browser origins `/mcp` accepts.
     pub mcp_allowed_origins: Vec<String>,
+    /// Calendars: the meeting cache, calendar writes and the projection.
+    pub calendars: Arc<crate::calendar::Calendars>,
 }
 
 /// Mounts every operation in [`ops::OPS`], and nothing else, so the
@@ -135,6 +139,12 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "debug.llm_input" => on(m, llm_input),
         "knowledge.search" => on(m, search),
         "sync.status" => on(m, sync_status),
+        "meetings.list" => on(m, list_meetings),
+        "meetings.get" => on(m, get_meeting),
+        "meetings.create" => on(m, create_meeting),
+        "meetings.update" => on(m, update_meeting),
+        "meetings.delete" => on(m, delete_meeting),
+        "calendar.status" => on(m, calendar_status),
         "events.stream" => on(m, events),
         "openapi.get" => on(m, openapi),
         other => panic!("operation {other} has no handler in api::handler"),
@@ -866,6 +876,68 @@ async fn sync_status(State(api): State<Arc<Api>>, caller: Principal) -> ApiResul
 
 /// `GET /v1/openapi.json`: the operation catalog as OpenAPI 3.1. Any valid
 /// token may read it.
+async fn list_meetings(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<MeetingListQuery>, QueryRejection>,
+) -> ApiResult<MeetingList> {
+    let Query(q) = q?;
+    let list = db::blocking(move || service::meetings::list_meetings(&api, &caller, q)).await?;
+    Ok(Json(list))
+}
+
+async fn get_meeting(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(r): Path<String>,
+) -> ApiResult<MeetingItem> {
+    let item = db::blocking(move || service::meetings::get_meeting(&api, &caller, &r)).await?;
+    Ok(Json(item))
+}
+
+async fn create_meeting(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    body: Result<Json<CreateMeetingRequest>, JsonRejection>,
+) -> ApiResult<MeetingWriteResult> {
+    let Json(req) = body?;
+    Ok(Json(
+        service::meetings::create_meeting(&api, &caller, req).await?,
+    ))
+}
+
+async fn update_meeting(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(r): Path<String>,
+    body: Result<Json<UpdateMeetingRequest>, JsonRejection>,
+) -> ApiResult<MeetingWriteResult> {
+    let Json(req) = body?;
+    Ok(Json(
+        service::meetings::update_meeting(&api, &caller, &r, req).await?,
+    ))
+}
+
+async fn delete_meeting(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(r): Path<String>,
+    q: Result<Query<DeleteMeetingQuery>, QueryRejection>,
+) -> ApiResult<MeetingWriteResult> {
+    let Query(q) = q?;
+    Ok(Json(
+        service::meetings::delete_meeting(&api, &caller, &r, q).await?,
+    ))
+}
+
+async fn calendar_status(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+) -> ApiResult<CalendarStatus> {
+    let status = db::blocking(move || service::meetings::calendar_status(&api, &caller)).await?;
+    Ok(Json(status))
+}
+
 async fn openapi(_caller: Principal) -> Json<&'static serde_json::Value> {
     Json(ops::document())
 }
@@ -1129,10 +1201,20 @@ mod tests {
 
         let ai = with_ai.then(|| Arc::new(MockProvider::fixed("ollama", guess_answer()).local()));
         let knowledge = Arc::new(crate::knowledge::Knowledge::open(db.clone(), &config).unwrap());
+        let registry = Arc::new(RwLock::new(reg));
+        let calendars = Arc::new(crate::calendar::Calendars::for_tests(
+            hub.clone(),
+            vec![],
+            crate::meetings::Cache::new(db.clone()),
+            atrium_store::outbox::Outbox::new(db.clone()),
+            registry.clone(),
+            Tz::UTC,
+        ));
         let api = Arc::new(Api {
+            calendars,
             hub,
             suggestions: suggestions::Store::new(db.clone()),
-            registry: Arc::new(RwLock::new(reg)),
+            registry,
             ai: ai.clone().map(|m| {
                 Arc::new(atrium_ai::Router::new(vec![
                     m as Arc<dyn atrium_ai::LlmProvider>,
@@ -1199,6 +1281,7 @@ mod tests {
                 ops::Method::Get => "GET",
                 ops::Method::Post => "POST",
                 ops::Method::Patch => "PATCH",
+                ops::Method::Delete => "DELETE",
             };
             let req = Request::builder()
                 .method(method)
@@ -1434,6 +1517,7 @@ mod tests {
     async fn without_any_token_every_request_is_refused() {
         let s = setup(false).await;
         let api = Arc::new(Api {
+            calendars: s.api.calendars.clone(),
             hub: s.api.hub.clone(),
             suggestions: s.api.suggestions.clone(),
             registry: s.api.registry.clone(),

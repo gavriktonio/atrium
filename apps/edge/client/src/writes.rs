@@ -4,14 +4,16 @@
 //! good is renamed to `<id>.failed.json` and left for inspection, as
 //! [`crate::Queue`] does with captures.
 //!
-//! Every write is safe to retry: task updates carry an idempotency key,
-//! captures their client id, and accepting a suggestion is keyed by the
-//! suggestion on the hub.
+//! Every write is safe to retry: task and calendar writes carry an
+//! idempotency key, captures their client id, and accepting a suggestion is
+//! keyed by the suggestion on the hub.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use atrium_core::api::{UpdateTaskRequest, WriteStatus};
+use atrium_core::api::{
+    CreateMeetingRequest, MeetingWriteResult, UpdateMeetingRequest, UpdateTaskRequest, WriteStatus,
+};
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
 use chrono::{DateTime, Utc};
@@ -38,9 +40,34 @@ pub enum Write {
         client_id: Uuid,
         capture: CapturePayload,
     },
+    /// `meetings.create`; `request.idempotency_key` is always set.
+    CreateMeeting { request: CreateMeetingRequest },
+    /// `meetings.update`; `change.idempotency_key` is always set.
+    UpdateMeeting {
+        meeting_ref: String,
+        change: UpdateMeetingRequest,
+    },
+    /// `meetings.delete`
+    DeleteMeeting {
+        meeting_ref: String,
+        idempotency_key: String,
+    },
+}
+
+/// The placeholder ref of an entry being created with `key`.
+pub fn new_meeting_ref(key: &str) -> String {
+    format!("new:{key}")
 }
 
 impl Write {
+    /// A calendar write.
+    pub fn is_meeting(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateMeeting { .. } | Self::UpdateMeeting { .. } | Self::DeleteMeeting { .. }
+        )
+    }
+
     /// What the write is about: a task ref or a suggestion id.
     pub fn target(&self) -> String {
         match self {
@@ -49,6 +76,12 @@ impl Write {
                 suggestion.to_string()
             }
             Self::Capture { client_id, .. } => client_id.to_string(),
+            Self::CreateMeeting { request } => {
+                new_meeting_ref(request.idempotency_key.as_deref().unwrap_or_default())
+            }
+            Self::UpdateMeeting { meeting_ref, .. } | Self::DeleteMeeting { meeting_ref, .. } => {
+                meeting_ref.clone()
+            }
         }
     }
 }
@@ -134,6 +167,26 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
             Ok(_) => Outcome::Done { task: None },
             Err(e) => Outcome::from_error(e),
         },
+        Write::CreateMeeting { request } => meeting(client.create_meeting(request).await),
+        Write::UpdateMeeting {
+            meeting_ref,
+            change,
+        } => meeting(client.update_meeting(meeting_ref, change).await),
+        Write::DeleteMeeting {
+            meeting_ref,
+            idempotency_key,
+        } => meeting(
+            client
+                .delete_meeting(meeting_ref, Some(idempotency_key))
+                .await,
+        ),
+    }
+}
+
+fn meeting(res: Result<MeetingWriteResult, ClientError>) -> Outcome {
+    match res {
+        Ok(r) => Outcome::from_status(r.status, r.error, Some(r.outbox_id)),
+        Err(e) => Outcome::from_error(e),
     }
 }
 

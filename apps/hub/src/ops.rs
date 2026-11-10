@@ -15,10 +15,12 @@
 use std::sync::OnceLock;
 
 use atrium_core::api::{
-    AcceptRequest, AcceptResponse, ApiError, CaptureRequest, CaptureResponse,
-    CreateSuggestionRequest, CreateTaskRequest, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateTaskRequest, WriteResult,
+    AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
+    CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
+    FormOptions, HubEvent, LlmInput, LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery,
+    MeetingWriteResult, ProjectsResponse, SearchResponse, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateTaskRequest,
+    WriteResult,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -34,6 +36,7 @@ pub enum Method {
     Get,
     Post,
     Patch,
+    Delete,
 }
 
 impl Method {
@@ -42,6 +45,7 @@ impl Method {
             Self::Get => MethodFilter::GET,
             Self::Post => MethodFilter::POST,
             Self::Patch => MethodFilter::PATCH,
+            Self::Delete => MethodFilter::DELETE,
         }
     }
 
@@ -50,6 +54,7 @@ impl Method {
             Self::Get => "get",
             Self::Post => "post",
             Self::Patch => "patch",
+            Self::Delete => "delete",
         }
     }
 }
@@ -156,7 +161,7 @@ const fn body(mut o: Op, b: SchemaFn) -> Op {
 
 use Answer::{Events, Json};
 use Effect::{External, Local, Read};
-use Method::{Get, Patch, Post};
+use Method::{Delete, Get, Patch, Post};
 
 /// Every operation, grouped by resource.
 pub const OPS: &[Op] = &[
@@ -343,6 +348,72 @@ pub const OPS: &[Op] = &[
         Json(s::<Vec<SyncStatus>>),
         "Sync state per task database (diagnostics)",
     ),
+    query(
+        op(
+            "meetings.list",
+            Get,
+            "/v1/meetings",
+            "meetings:read",
+            Read,
+            Json(s::<MeetingList>),
+            "Calendar entries (Notion calendars, shown Google calendars) in a date window",
+        ),
+        inline::<MeetingListQuery>,
+    ),
+    op(
+        "meetings.get",
+        Get,
+        "/v1/meetings/{ref}",
+        "meetings:read",
+        Read,
+        Json(s::<MeetingItem>),
+        "One calendar entry by its ref",
+    ),
+    body(
+        op(
+            "meetings.create",
+            Post,
+            "/v1/meetings",
+            "meetings:write:<account>",
+            External,
+            Json(s::<MeetingWriteResult>),
+            "Create a calendar entry the user asked for (through the outbox)",
+        ),
+        s::<CreateMeetingRequest>,
+    ),
+    body(
+        op(
+            "meetings.update",
+            Patch,
+            "/v1/meetings/{ref}",
+            "meetings:write:<account>",
+            External,
+            Json(s::<MeetingWriteResult>),
+            "Change a calendar entry's title, time, kind, project, attendees or location (through the outbox)",
+        ),
+        s::<UpdateMeetingRequest>,
+    ),
+    query(
+        op(
+            "meetings.delete",
+            Delete,
+            "/v1/meetings/{ref}",
+            "meetings:write:<account>",
+            External,
+            Json(s::<MeetingWriteResult>),
+            "Delete a calendar entry (Notion: to the trash) through the outbox",
+        ),
+        inline::<DeleteMeetingQuery>,
+    ),
+    op(
+        "calendar.status",
+        Get,
+        "/v1/calendar-status",
+        "meetings:read",
+        Read,
+        Json(s::<CalendarStatus>),
+        "Calendars (refs, names, time zones, writability, sync state) and the Google projection",
+    ),
     op(
         "events.stream",
         Get,
@@ -368,7 +439,7 @@ fn path_param(name: &str) -> Value {
     match name {
         "ref" => json!({
             "name": "ref", "in": "path", "required": true,
-            "description": "A task key (`VOP-42`) or ref (`<connector>:<account>:<database>:<id>`) from tasks.list or tasks.today, or a Notion page URL or page id. Pass it unchanged.",
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
             "schema": { "type": "string" }
         }),
         "id" => json!({
@@ -534,7 +605,7 @@ mod tests {
             assert!(o.path.starts_with("/v1/"), "{}", o.path);
             assert_eq!(
                 o.body.is_some(),
-                o.method != Get && !matches!(o.id, "suggestions.dismiss"),
+                o.method != Get && !matches!(o.id, "suggestions.dismiss" | "meetings.delete"),
                 "{}: writes take a body, reads do not",
                 o.id
             );

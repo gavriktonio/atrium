@@ -3,6 +3,8 @@
 // zone; "today" is the hub's date from the Today view when there is one.
 
 /** @typedef {import("../types/views").Priority} Priority */
+/** @typedef {import("../types/views").MeetingItem} MeetingItem */
+/** @typedef {import("../types/views").EventKind} EventKind */
 /** @typedef {import("../types/views").TaskStatus} TaskStatus */
 
 /** @param {Date} d */
@@ -83,3 +85,59 @@ export const hue = (id) => {
   for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return (h % 6) + 1;
 };
+
+// ---- Calendar entries: times are instants, shown in the device's time ----
+
+/** "14:05" in the device's time. @param {string} at */
+export const clock = (at) => new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** "All day", "14:00 – 15:30", or "from 22:00" / "until 09:00" across days. @param {MeetingItem} m @param {string} [day] */
+export function whenLabel(m, day) {
+  if (m.all_day) {
+    return m.start_date === m.end_date ? "All day" : `${shortDate(m.start_date)} – ${shortDate(m.end_date)}`;
+  }
+  const s = new Date(m.start);
+  const e = new Date(m.end);
+  const sDay = isoDate(s);
+  const eDay = isoDate(new Date(e.getTime() - 1));
+  if (sDay === eDay) return `${clock(m.start)} – ${clock(m.end)}`;
+  if (day === sDay) return `from ${clock(m.start)}`;
+  if (day === eDay) return `until ${clock(m.end)}`;
+  return day ? "All day" : `${shortDate(sDay)} ${clock(m.start)} – ${shortDate(eDay)} ${clock(m.end)}`;
+}
+
+/** Whether an entry has ended. @param {MeetingItem} m */
+export const isPast = (m) => new Date(m.end).getTime() <= Date.now();
+
+/** Whether an entry is going on now. @param {MeetingItem} m */
+export const isNow = (m) => !m.all_day && new Date(m.start).getTime() <= Date.now() && !isPast(m);
+
+/** The device's days an entry covers, as `YYYY-MM-DD`. @param {MeetingItem} m @returns {string[]} */
+export function daysOf(m) {
+  const first = m.all_day ? m.start_date : isoDate(new Date(m.start));
+  const last = m.all_day ? m.end_date : isoDate(new Date(new Date(m.end).getTime() - 1));
+  const out = [];
+  for (let d = first; d <= last && out.length < 400; d = addDays(d, 1)) out.push(d);
+  return out;
+}
+
+/** @type {Record<EventKind, string>} */
+export const KIND = { meeting: "Meeting", time_off: "Time off", deadline: "Deadline", other: "Other" };
+
+/** `YYYY-MM-DDTHH:MM` (an <input type="datetime-local"> value) for an instant. @param {string} at */
+export function localInput(at) {
+  const d = new Date(at);
+  return `${isoDate(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** RFC 3339 with the device's offset for a local `YYYY-MM-DDTHH:MM`. @param {string} local */
+export function withOffset(local) {
+  const d = new Date(local);
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const a = Math.abs(off);
+  return `${local}:00${sign}${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
+}
+
+/** The device's IANA time zone, e.g. `Europe/Amsterdam`. */
+export const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;

@@ -22,6 +22,7 @@ atrium-ai.workspace = true
 atrium-core = { workspace = true, features = ["schema"] }
 atrium-kb.workspace = true
 atrium-notion.workspace = true
+atrium-google.workspace = true
 atrium-store.workspace = true
 rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = "0.41.1"
@@ -37,6 +38,7 @@ uuid = { version = "1.29.1", features = ["v4"] }
 qrcode = { version = "0.14.1", default-features = false }
 
 [dev-dependencies]
+aws-lc-rs = "1.19.0"
 http-body-util = "0.1.5"
 tokio = { version = "1.54.1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }

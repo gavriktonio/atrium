@@ -40,7 +40,7 @@ Suggested tokens:
 
 | Client | Name | Scopes |
 |---|---|---|
-| Claude Code, Codex and T3 on the Mac | `agents-mac` | `tasks:read tasks:write:personal tasks:write:work suggestions:write search` |
+| Claude Code, Codex and T3 on the Mac | `agents-mac` | `tasks:read tasks:write:personal tasks:write:work suggestions:write search meetings:read meetings:write:personal meetings:write:work` |
 | Claude Code / Codex on the PC | `agents-pc` | same |
 | Hermes | `hermes` | same (ADR 0004: Hermes is owner-only, so a normal token) |
 | Edge app | (the `hub.api_token_env` token) | `*` |
@@ -51,6 +51,7 @@ in the edge app or the dashboard.
 
 ```sh
 atrium-hub token list
+atrium-hub token grant agents-mac --scope meetings:read --scope meetings:write:work
 atrium-hub token revoke agents-pc
 ```
 
@@ -191,6 +192,11 @@ REST reach all of them.
 | `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status`, `priority`, `due`, `clear_due`, `assignees`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text |
 | `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
 | `search_context` | `search` | `query`, `project`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
+| `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
+| `list_calendars` | `meetings:read` | none | Calendars: `ref`, name, account, time zone, `writable`, optional `fields`; the projection |
+| `create_meeting` | `meetings:write:<account>` | `title`, `calendar` (a ref), `start`/`end` (RFC 3339 with offset) or `date`/`end_date`, `timezone`, `kind`, `project`, `attendees`, `location`, `body`, `idempotency_key` | Creates an entry the user asked for, through the outbox; nobody is invited |
+| `update_meeting` | `meetings:write:<account>` | `ref`, any of the fields above, `clear_project`, `clear_location` | Changes an entry (not recurring Google events or invitations) |
+| `delete_meeting` | `meetings:write:<account>` | `ref`, `idempotency_key` | Deletes an entry (Notion: to the trash) |
 
 - Dates are `YYYY-MM-DD`. Statuses: `todo`, `in_progress`, `blocked`,
   `done`, `cancelled`. Priorities: `urgent`, `high`, `medium`, `low`.
@@ -223,6 +229,12 @@ The Rust types live in `crates/core/src/api.rs`. The common routes:
 | `POST /v1/tasks` | `tasks:write:<account>` | `CreateTaskRequest` | `WriteResult` |
 | `PATCH /v1/tasks/{ref}` | `tasks:write:<account>` | `UpdateTaskRequest` | `WriteResult` |
 | `GET /v1/projects` | `tasks:read` | | `ProjectsResponse` |
+| `GET /v1/meetings` | `meetings:read` | `?from=&to=&account=&project=&kind=&calendar=&text=&limit=` | `MeetingList` |
+| `GET /v1/meetings/{ref}` | `meetings:read:<account>` | | `MeetingItem` |
+| `POST /v1/meetings` | `meetings:write:<account>` | `CreateMeetingRequest` | `MeetingWriteResult` |
+| `PATCH /v1/meetings/{ref}` | `meetings:write:<account>` | `UpdateMeetingRequest` | `MeetingWriteResult` |
+| `DELETE /v1/meetings/{ref}` | `meetings:write:<account>` | `?idempotency_key=` | `MeetingWriteResult` |
+| `GET /v1/calendar-status` | `meetings:read` | | `CalendarStatus` |
 | `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` |
 | `GET /v1/search` | `search` | `?q=&project=&limit=` | `SearchResponse` |
 | `GET /v1/sync-status` | `tasks:read` | | sync state per task database |
