@@ -45,6 +45,7 @@
   - [0015 Task keys](adr/0015-task-keys.md)
   - [0016 Calendars and the Google projection](adr/0016-calendars-and-google-projection.md)
   - [0017 Rich tasks](adr/0017-rich-tasks.md)
+  - [0018 The dashboard redesign](adr/0018-dashboard-redesign.md)
 - [Open questions](open-questions.md)
 
 # Background

@@ -24,6 +24,7 @@ that explain why.
 | [0015](0015-task-keys.md) | Tasks get short keys (`VOP-42`) assigned and resolved by the hub, per database, never reused; `expect_title` guards updates | Accepted, builds on 0012 | [Hub](../components/hub.md), [Client and CLI](../components/cli.md) |
 | [0016](0016-calendars-and-google-projection.md) | Calendars: Notion and Google calendars in one meeting cache, written where they live, Notion entries projected one way into a Google calendar; service account; `meetings.*` | Accepted, amends 0001 | [Calendars and meetings](../components/calendar.md) |
 | [0017](0017-rich-tasks.md) | Tasks carry their source status option and every other property; page bodies are read and written as Markdown, block by block; `tasks.body`, `databases.get` | Accepted, builds on 0001 and 0012 | [Notion](../components/notion.md), [Client and CLI](../components/cli.md) |
+| [0018](0018-dashboard-redesign.md) | The dashboard redesign: the Atrium look, three widths, Briefing, Tasks for everyone, Calendar grids, Review, the project filter, Undo on every action; project settings kept on the device behind `PrefsStore` until the hub stores them | Accepted, builds on 0013 | [Atrium app](../components/edge.md) |
 
 ```mermaid
 flowchart LR
@@ -36,6 +37,7 @@ flowchart LR
   a5 & a9 --> a14["0014 start chat<br/>from a capture"]
   a12 --> a15["0015 task keys"]
   a12 --> a17["0017 rich tasks"]
+  a13 --> a18["0018 dashboard redesign"]
   a1["0001 systems of record"] -- "amended by" --> a16["0016 calendars,<br/>Google projection"]
   a12 --> a16
   a2["0002 hosting"] --> a7["0007 build and deploy"]

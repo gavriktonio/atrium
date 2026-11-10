@@ -4,8 +4,8 @@ The dashboard and the capture tool in one Tauri 2 app. On the desktop it is
 a menu bar app: press the hotkey on selected text anywhere and get a
 pre-filled "new task" form, or press the chat hotkey and start a T3 chat
 about it ([docs/chat.md](../../docs/chat.md)), and open the dashboard window
-(Today, Inbox, Projects) from the menu. On Android the dashboard is the
-whole app. Tracks M3 and M6; see ADR 0005, 0009, 0013 and 0014, and
+(Today, Inbox, Tasks, Calendar, Review, projects) from the menu. On Android the dashboard is the
+whole app. Tracks M3 and M6; see ADR 0005, 0009, 0013, 0014 and 0018, and
 [docs/components/edge.md](../../docs/components/edge.md) for how it works.
 
 | Crate | What | Builds on |
@@ -45,12 +45,16 @@ after the first run) and Settings.
 ## The dashboard
 Opening Atrium (Finder, Spotlight, or the menu bar → **Open Atrium**, or
 `atrium://open`) shows the dashboard window; starting at login keeps it in
-the menu bar. Keys: ⌘N new task (a quick add the hub turns into a
-suggestion), ⌘R refresh, Esc closes the pane. Below 760 px wide it switches
-to the phone layout. **Connection** shows the hub, the last sync and
-changes waiting to be sent, and pairs the device with a link from
-`atrium-hub token create … --qr` (scopes in
-[docs/components/edge.md](../../docs/components/edge.md#pairing-a-device)).
+the menu bar. Keys: ⌘K search and commands, N new task, F the project
+filter, J / K move, X done, S start or status, D date, T due today, P
+priority, A assign, 1–5 the screens, ⌘Z undo, ⌘R refresh, Esc close
+(Settings → Capture and keys lists them). Under 1100 px wide the sidebar
+becomes an icon rail, under 700 px the phone layout. **Settings →
+Connection** shows the hub, the last sync and changes waiting to be sent,
+and pairs the device with a link from `atrium-hub token create … --qr`
+(scopes in [docs/components/edge.md](../../docs/components/edge.md#pairing-a-device)).
+Project aliases, icons, colours, groups and archiving are kept in
+`prefs.json` in the app's data folder for now (ADR 0018).
 
 ## Setup
 1. **Hub and token**: `deploy/enable-capture-api.sh` from the Mac. It
@@ -112,6 +116,19 @@ cd apps/edge/app && ATRIUM_EDGE_HUB_URL=http://127.0.0.1:7411 ATRIUM_EDGE_TOKEN=
 ```
 It adds an "Atrium Dev" login item on first run; turn it off in the menu
 or delete `~/Library/LaunchAgents/Atrium Dev.plist`.
+
+**In a browser**, without building the app: the example below serves `ui/`
+and answers the UI's commands with the real `Dashboard` (cache, writes,
+queue, live events), so every screen can be clicked through or scripted
+at any width. Pairing and opening links are not available there.
+```sh
+python3 apps/edge/dev/fake_hub.py &      # --queued: see "Saving"; --many 250: past the 200 limit
+cargo run -p atrium-edge-client --example browser -- http://127.0.0.1:7411 dev
+open http://127.0.0.1:7420/app.html
+```
+In the fake hub, the "Team hiring" project is read-only and every change
+to "Archive the old statements (locked page)" is refused, to see a
+refused write revert. Stop it for a while to see the offline marks.
 
 **The UI** is checked by TypeScript: `npx -p typescript@5.9.3 tsc -p apps/edge/ui`.
 After an API change, regenerate its types:

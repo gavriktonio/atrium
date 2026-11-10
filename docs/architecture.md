@@ -197,8 +197,9 @@ the front end. The hub's operation catalog is the contract
   instead of one tool call per step.
 - **MCP server** with scoped tokens, for agents without a shell (and quick
   single calls); each tool wraps one catalog operation.
-- **Dashboard (the Atrium app)**: Today (with the day's schedule),
-  Calendar, Inbox/Triage, Projects, and later Meeting review, in the same Tauri app as capture: a window on the desktop,
+- **Dashboard (the Atrium app)**: Today (a Briefing with the day),
+  Tasks, Calendar, Inbox/Triage, Review, project pages, and later Meeting
+  review ([ADR 0018](adr/0018-dashboard-redesign.md)), in the same Tauri app as capture: a window on the desktop,
   the whole app on Android ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
   It reads cached views and writes through Rust, never the hub directly.
 - **Capture (edge app)**: global hotkey → selected text + surrounding context →

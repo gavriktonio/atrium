@@ -5,7 +5,8 @@ On the Mac (and later Windows) it lives in the menu bar: press the hotkey
 on selected text anywhere and a pre-filled "new task" form opens, with the
 hub's guesses for project, assignee, priority and due date. A second
 hotkey opens [Start chat](../chat.md) on the same capture instead. Its
-dashboard window shows Today, the Calendar, the Inbox and Projects. On Android the dashboard is
+dashboard window shows Today, the Inbox, Tasks, the Calendar, Review,
+project pages and Settings ([ADR 0018](../adr/0018-dashboard-redesign.md)). On Android the dashboard is
 the whole app. Only one small crate depends on the OS.
 
 ## At a glance
@@ -14,9 +15,9 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
-| Status | macOS capture, form, offline queue, links, the dashboard and Start chat (T3) done; Android build to verify; Windows backend open; Hermes chats open |
+| Status | macOS capture, form, offline queue, links, the redesigned dashboard and Start chat (T3) done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
 ## Crates
 
@@ -65,15 +66,33 @@ sequenceDiagram
 
 | View | Built from |
 |---|---|
-| `today` | `tasks.today`, `tasks.list` (yours, next 7 days), `suggestions.list` (count), `meetings.list` (today's schedule) |
+| `today` | `tasks.today` (the hub's date and user), `suggestions.list` (count), `meetings.list` (today's schedule) |
+| `tasks` | `projects.list`, then `tasks.list?account=` per account; an account cut at 200 is read again per project (`truncated` when a list still cannot be read whole) |
+| `review` | `projects.list`, then `tasks.review?project=&done_days=14` for every project |
 | `calendar` | `meetings.list` (today and the next 13 days), `calendar.status` (calendars a New entry can go to) |
+| `month:YYYY-MM` | `meetings.list` for the month and a week on each side |
 | `inbox` | `suggestions.list` (pending) |
-| `projects` | `projects.list`, `tasks.list` (open, for counts) |
+| `projects` | `projects.list` |
 | `project:<id>` | `tasks.list?project=`, `knowledge.search` (background) |
+
+The screens derive from these: Today, Tasks and the project pages filter
+`tasks` (with Review's recently done tasks and the tasks finished here
+today) by the project filter and by Mine / Others / Everyone; the
+Calendar merges the month views it shows.
 
 - Unconfirmed writes are applied on top of the cached answers whenever a
   view is read, so a refresh does not undo them; a refused write is
   reverted by dropping it, and the UI shows the hub's reason.
+- Every action says what it did, with Undo for seven seconds and ⌘Z
+  behind it. Undo is the inverse write (`dash_update_task` with the old
+  values, an entry created again after a delete, a created task marked
+  cancelled). Accepting and dismissing a suggestion have no inverse on the
+  hub, so they are held (`hold_ms`) and sent when the message goes;
+  `dash_cancel` takes one back unsent. `write:settled` carries the ref a
+  create made.
+- New task writes `tasks.create` (`dash_create_task`); the task shows as a
+  placeholder (`new:<key>`) until the hub answers, pinned under "Just
+  added".
 - Hub events carry ids: a changed task is fetched with `tasks.get` and
   patched into every view that has it; a sync pass refetches the views
   that show that database; suggestion events refetch the Inbox.
@@ -93,6 +112,24 @@ sequenceDiagram
   ([calendars](calendar.md#access)).
 - Phones close the event stream in the background; the app reconnects and
   refreshes when it comes back to the front.
+
+### Preferences
+How projects are shown (alias, icon, colour, group, archived) and the
+display settings (theme, rows, Today's sections, week start, calendars
+shown, the project filter) are read and saved with `dash_prefs` and
+`dash_save_prefs` (`prefs:changed` follows). They live in `prefs.json`
+in the app's data folder, behind the `PrefsStore` trait
+(`client/src/prefs.rs`), until the hub can store them for every device
+([ADR 0018](../adr/0018-dashboard-redesign.md)). Nothing there changes
+Notion; an archived project is hidden everywhere in the app.
+
+### Layout
+Three widths from the window's width: the phone under 700 px (tabs, menus
+as bottom sheets), an icon rail to 1100 px, the full sidebar above. The
+pane docks from 1180 px (on Today from where two columns still fit) and
+otherwise lies over the list; on Calendar it lies over the grid, on the
+side away from the open day. The look's colours and fonts are in
+`ui/tokens.css`, shared with the capture form and the chat popup.
 
 ### Pairing a device
 
