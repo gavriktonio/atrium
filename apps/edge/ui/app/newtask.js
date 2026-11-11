@@ -1,11 +1,13 @@
 // @ts-check
 // New task: one typed line fills the fields as you type (`by fri`, `+3d`,
 // `!high`, `@ana`, `#project`); a field set by hand keeps its word in the
-// title. The task is created at once (tasks.create, through the hub's
-// outbox) and pinned under "Just added".
+// title. Below it the page body is written with the block editor
+// (notes.js). The task is created at once (tasks.create, through the
+// hub's outbox) and pinned under "Just added".
 
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { dueLabel, parseQuick, PRIORITY } from "./format.js";
+import { BodyEditor } from "./notes.js";
 import { Avatars, ICON, PMark, PriBars } from "./parts.js";
 
 /**
@@ -39,6 +41,7 @@ export function NewTask({ ctx, preset, page, onClose, onCreate }) {
   const { m } = ctx;
   const ref = useRef(/** @type {HTMLInputElement|null} */ (null));
   const [raw, setRaw] = useState("");
+  const [body, setBody] = useState("");
   const [edited, setEdited] = useState(/** @type {Set<string>} */ (new Set()));
   const [hand, setHand] = useState(/** @type {Partial<Draft>} */ ({}));
   const [error, setError] = useState(/** @type {string|null} */ (null));
@@ -83,6 +86,7 @@ export function NewTask({ ctx, preset, page, onClose, onCreate }) {
       if (d.due) req.due = d.due;
       if (d.priority) req.priority = d.priority;
       if (preset.status && preset.status !== "todo") req.status = preset.status;
+      if (body.trim()) req.body = body;
       await onCreate(req, project);
       onClose();
     } catch (e) {
@@ -107,8 +111,15 @@ export function NewTask({ ctx, preset, page, onClose, onCreate }) {
           if (e.key === "Enter" && !e.isComposing) {
             e.preventDefault();
             create();
+          } else if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) {
+            const first = /** @type {HTMLElement|null} */ (document.querySelector("#nt-body [data-b], #nt-body [data-p]"));
+            if (first) {
+              e.preventDefault();
+              first.focus();
+            }
           }
         }} />
+      <${BodyEditor} id="nt-body" value="" onChange=${setBody} ctx=${ctx} placeholder="Add details, a checklist, links… Type / for blocks" />
       <div class="actions">
         <button class="pill" onClick=${menu("t-pr")}><${PMark} m=${m} id=${project} />${project ? P.name : "Choose a project"}${ICON.down}</button>
         <button class=${`pill${d.due ? "" : " ghost"}`} onClick=${menu("t-due")}>${d.due ? dueLabel(d.due, m.today) : "No date"}${ICON.down}</button>
@@ -122,7 +133,7 @@ export function NewTask({ ctx, preset, page, onClose, onCreate }) {
         : html`Write it in one line: <code>by fri</code> <code>tomorrow</code> <code>+3d</code> <code>!high</code> <code>@${m.first(P.people.find((x) => x !== m.me) ?? m.me ?? "name").toLowerCase()}</code> <code>#${(P.name || "project").split(/\s+/)[0].toLowerCase()}</code> fill the fields as you type.`}</div>
       ${error && html`<div class="err" role="alert">${error}</div>`}
       <div class="actions">
-        <span class="hint khint" style="margin:0 auto 0 0">↵ create · esc close</span>
+        <span class="hint khint" style="margin:0 auto 0 0">↵ in the title or ⌘↵ creates · esc closes</span>
         <button class="btn quiet" onClick=${onClose}>Cancel</button>
         <button class="btn primary" disabled=${!title.trim() || !project || busy} onClick=${create}>Create task</button>
       </div>

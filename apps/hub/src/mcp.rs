@@ -187,7 +187,10 @@ struct CreateTaskArgs {
     /// and their options), e.g. {"Sprint": "Sprint 7", "Estimate": 3}.
     #[serde(default)]
     properties: serde_json::Map<String, serde_json::Value>,
-    /// Details, in Markdown.
+    /// The page body: notes, a checklist, details, in Notion-flavored
+    /// Markdown (headings, lists, `- [ ]` to-dos, `<toggle>`,
+    /// `<callout icon="💡">`, tables, `$$` equations, `<u>`,
+    /// `<span color="red">`; see get_task_body).
     body: Option<String>,
     /// Where the task came from: a PR, an issue, a document URL.
     source_link: Option<String>,
@@ -484,9 +487,13 @@ fn tools() -> Vec<Tool> {
         tool::<GetTaskArgs>(
             "get_task_body",
             "A task's page body (its notes, checklists, details) as Markdown, read from Notion \
-             now. `editable` says whether update_task can replace it with `body`; pass the \
-             `version` along as `body_version`. A body with images, tables, toggles or \
-             sub-pages is read-only here (`reason` says why), but append_body still works.",
+             now, in Notion-flavored Markdown: toggles are `<toggle>` (title, blank line, \
+             blocks, `</toggle>`), callouts `<callout icon=\"💡\">`, tables are pipe tables, \
+             equations `$$` lines, mentions `<mention url=...>` and `<date start=... />`; keep \
+             these as they are when editing. `editable` says whether update_task can replace \
+             it with `body`; pass the `version` along as `body_version`. A body with uploaded \
+             files, sub-pages, databases or columns is read-only here (`reason` says why), but \
+             append_body still works.",
         )
         .with_annotations(read_only()),
         tool::<GetDatabaseArgs>(

@@ -1,7 +1,7 @@
 // @ts-check
 // One task: title, status, priority, date, people and project, then its
-// database's other properties and its page body (ADR 0017), read from the
-// hub when the pane opens. Each change is its own write with an Undo,
+// database's other properties and its page body (ADR 0017, 0021), read
+// from the hub when the pane opens. Each change is its own write with an Undo,
 // shown at once and marked until the hub confirms.
 
 import { html, useEffect, useState } from "../vendor/preact-htm.js";
@@ -9,6 +9,8 @@ import { api, message } from "./bridge.js";
 import { ago, daysFrom, dom, dueLabel, isOpen, MO, mon, PRIORITY, STATUS } from "./format.js";
 import { dueCls } from "./model.js";
 import { Editable } from "./calendar.js";
+import { normalize } from "./blocks.js";
+import { BodyEditor, checklist, Markdown } from "./notes.js";
 import { Avatars, flagOk, ICON, PendingTag, PMark, PriBars, StatusBox } from "./parts.js";
 
 /**
@@ -197,83 +199,6 @@ function TextField({ value, kind, save }) {
     onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && /** @type {HTMLElement} */ (e.currentTarget).blur()} />`;
 }
 
-/** Checklist items in a Markdown body. @param {string} md */
-export function checklist(md) {
-  const total = (md.match(/^\s*[-*] \[[ xX]\]/gm) ?? []).length;
-  const done = (md.match(/^\s*[-*] \[[xX]\]/gm) ?? []).length;
-  return total ? { total, done } : null;
-}
-
-/** Inline Markdown: bold, italic, strikethrough, code and links. @param {string} s @param {Ctx} ctx @returns {unknown[]} */
-function inline(s, ctx) {
-  /** @type {unknown[]} */
-  const out = [];
-  const re = /(\*\*([^*]+)\*\*)|(~~([^~]+)~~)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)\s]+)\))|(\*([^*]+)\*)/g;
-  let at = 0;
-  for (let m = re.exec(s); m; m = re.exec(s)) {
-    if (m.index > at) out.push(s.slice(at, m.index));
-    if (m[2]) out.push(html`<b>${m[2]}</b>`);
-    else if (m[4]) out.push(html`<s>${m[4]}</s>`);
-    else if (m[6]) out.push(html`<code>${m[6]}</code>`);
-    else if (m[8]) {
-      const url = m[9];
-      out.push(/^https:/.test(url) ? html`<a href="#" onClick=${(/** @type {Event} */ e) => { e.preventDefault(); ctx.open(url); }} title=${url}>${m[8]}</a>` : m[8]);
-    } else if (m[11]) out.push(html`<i>${m[11]}</i>`);
-    at = m.index + m[0].length;
-  }
-  if (at < s.length) out.push(s.slice(at));
-  return out;
-}
-
-/**
- * The page body as Markdown, rendered: headings, lists, to-dos (tick them
- * when the body is editable), quotes, code and paragraphs.
- * @param {{ md: string, ctx: Ctx, onCheck?: (line: number) => void }} p
- */
-export function Markdown({ md, ctx, onCheck }) {
-  /** @type {unknown[]} */
-  const out = [];
-  /** @type {string[]} */
-  let para = [];
-  const flush = () => {
-    if (para.length) out.push(html`<p key=${out.length}>${inline(para.join(" "), ctx)}</p>`);
-    para = [];
-  };
-  const lines = md.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const ln = lines[i];
-    let m;
-    if (ln.startsWith("```")) {
-      flush();
-      const code = [];
-      for (i++; i < lines.length && !lines[i].startsWith("```"); i++) code.push(lines[i]);
-      out.push(html`<pre key=${out.length}><code>${code.join("\n")}</code></pre>`);
-    } else if ((m = ln.match(/^(#{1,4})\s+(.*)/))) {
-      flush();
-      out.push(html`<div key=${out.length} class=${`mh l${m[1].length}`}>${inline(m[2], ctx)}</div>`);
-    } else if ((m = ln.match(/^(\s*)[-*]\s+\[( |x|X)\]\s+(.*)/))) {
-      flush();
-      const on = m[2] !== " ";
-      const line = i;
-      out.push(html`<div key=${out.length} class=${`li${on ? " on" : ""}`} style=${`margin-left:${m[1].length * 9}px`}>
-        <${StatusBox} s=${on ? "done" : "todo"} sm onClick=${onCheck ? () => onCheck(line) : undefined} disabled=${!onCheck} label=${on ? "Untick" : "Tick"} />
-        <span>${inline(m[3], ctx)}</span></div>`);
-    } else if ((m = ln.match(/^(\s*)(?:[-*]|(\d+)\.)\s+(.*)/))) {
-      flush();
-      out.push(html`<div key=${out.length} class="li" style=${`margin-left:${m[1].length * 9}px`}><i>${m[2] ? `${m[2]}.` : "•"}</i><span>${inline(m[3], ctx)}</span></div>`);
-    } else if ((m = ln.match(/^>\s?(.*)/))) {
-      flush();
-      out.push(html`<div key=${out.length} class="quote">${inline(m[1], ctx)}</div>`);
-    } else if (/^\s*(---|\*\*\*)\s*$/.test(ln)) {
-      flush();
-      out.push(html`<hr key=${out.length} />`);
-    } else if (!ln.trim()) flush();
-    else para.push(ln.trim());
-  }
-  flush();
-  return html`<div class="md">${out}</div>`;
-}
-
 /** The page body: rendered, with Edit for Markdown the hub can replace, or
  * read-only with a box to add to its end.
  * @param {{ task: TaskItem, details: TaskDetails|null, ro: boolean, ctx: Ctx }} p */
@@ -283,12 +208,14 @@ function Notes({ task: t, details, ro, ctx }) {
   // What was saved, shown until the body is read again.
   const [saved, setSaved] = useState(/** @type {string|null} */ (null));
   const [append, setAppend] = useState("");
+  // Editing the Markdown itself instead of blocks.
+  const [raw, setRaw] = useState(false);
   useEffect(() => setSaved(null), [body?.version]);
   const text = saved ?? body?.markdown ?? "";
   const cl = body ? checklist(text) : null;
   /** @param {string} next @param {string} msg */
   const save = (next, msg) => {
-    if (!body || next === text) return;
+    if (!body || normalize(next) === normalize(text)) return;
     // The Undo writes the text back as it was.
     ctx.change(t, { body: next, body_version: body.version }, msg, { body: text });
     setSaved(next);
@@ -310,22 +237,30 @@ function Notes({ task: t, details, ro, ctx }) {
       <p class="none">${details ? `The page body could not be read${ctx.offline ? " while the hub is unreachable" : ""}: ${details.error ?? "unknown error"}` : "Reading the page…"}</p></section>`;
   }
   if (draft !== null) {
-    return html`<section class="notes">${head}
-      <textarea class="mdedit" id="task-body" value=${draft} placeholder="Notes, a checklist (- [ ] …), links…" ref=${(/** @type {HTMLTextAreaElement|null} */ el) => el && !el.dataset.f && ((el.dataset.f = "1"), el.focus())}
-        onInput=${(/** @type {any} */ e) => setDraft(e.currentTarget.value)}
+    const done = () => {
+      save(draft, "Notes saved");
+      setDraft(null);
+    };
+    return html`<section class="notes"
         onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-            save(draft, "Notes saved");
-            setDraft(null);
+            e.preventDefault();
+            done();
           } else if (e.key === "Escape") {
             e.stopPropagation();
             setDraft(null);
           }
-        }}></textarea>
+        }}>${head}
+      ${raw
+        ? html`<textarea class="mdedit" id="task-body" value=${draft} placeholder="Notes, a checklist (- [ ] …), links…" ref=${(/** @type {HTMLTextAreaElement|null} */ el) => el && !el.dataset.f && ((el.dataset.f = "1"), el.focus())}
+            onInput=${(/** @type {any} */ e) => setDraft(e.currentTarget.value)}></textarea>`
+        : html`<${BodyEditor} id="task-body" value=${draft} onChange=${setDraft} ctx=${ctx} autoFocus placeholder="Notes, a checklist, links… Type / for blocks" />`}
       <div class="actions" style="margin-top:8px">
-        <button class="btn primary" onClick=${() => { save(draft, "Notes saved"); setDraft(null); }}>Save</button>
+        <button class="btn primary" onClick=${done}>Save</button>
         <button class="btn quiet" onClick=${() => setDraft(null)}>Cancel</button>
-        <span class="hint">Markdown · saved to the Notion page</span>
+        <span class="hint">${raw ? "Markdown" : html`<kbd>/</kbd> for blocks`} · ⌘↵ saves to the Notion page</span>
+        <span class="grow"></span>
+        <button class="mini" onClick=${() => setRaw(!raw)}>${raw ? "Edit as blocks" : "Edit as Markdown"}</button>
       </div></section>`;
   }
   return html`<section class="notes">${head}

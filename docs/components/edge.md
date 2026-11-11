@@ -100,7 +100,8 @@ Calendar merges the month views it shows.
   Shift-click steps back. A task finished here moves at once to Done
   today, to the folded Done group of a list grouped by status, or to the
   board's Done column; other lists drop it.
-- New task writes `tasks.create` (`dash_create_task`); the task shows as a
+- New task writes `tasks.create` (`dash_create_task`), with the page body
+  written under the title in the block editor; the task shows as a
   placeholder (`new:<key>`) until the hub answers, pinned under "Just
   added".
 - Hub events carry ids: a changed task is fetched with `tasks.get` and
@@ -109,10 +110,18 @@ Calendar merges the month views it shows.
 - The task pane also reads the task's details from the hub when it opens
   (`dash_task_details`: `tasks.get`, `tasks.body` and `databases.get`).
   It shows the database's own status options, every other property with
-  an editor for its type, and the page body as Markdown to edit (saved
-  with its version) or, when Notion has blocks Markdown cannot hold, to
-  read and add to ([ADR 0017](../adr/0017-rich-tasks.md)). Offline it
-  shows the cached task and says what it could not read.
+  an editor for its type, and the page body to edit (saved with its
+  version) or, when Notion has blocks the dialect cannot hold, to read and
+  add to ([ADR 0017](../adr/0017-rich-tasks.md)). Offline it shows the
+  cached task and says what it could not read.
+- Bodies are edited with a Notion-style block editor (`notes.js`, over the
+  dialect in `blocks.js`; [ADR 0021](../adr/0021-rich-page-bodies.md)):
+  `/` opens a menu of block types, Markdown at the start of a line makes
+  a block (`# `, `- `, `[] `, `> ` for a toggle, `" ` for a quote), Enter
+  splits, Backspace undoes, Tab nests, and ⌘B, ⌘I, ⌘U, ⌘E, ⌘⇧S and ⌘K
+  format the selection. The handle beside a block turns it into another
+  type, moves, duplicates or deletes it. "Edit as Markdown" edits the text
+  itself.
 - Calendar entries are created, changed and deleted the same way
   (`dash_create_meeting`, `dash_update_meeting`, `dash_delete_meeting`): a
   new entry shows as a placeholder until the hub answers, and

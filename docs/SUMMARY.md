@@ -48,6 +48,7 @@
   - [0018 The dashboard redesign](adr/0018-dashboard-redesign.md)
   - [0019 Delete, move and the app's settings](adr/0019-delete-move-and-app-settings.md)
   - [0020 Archived projects on the hub](adr/0020-archived-projects-on-the-hub.md)
+  - [0021 Rich page bodies and a block editor](adr/0021-rich-page-bodies.md)
 - [Open questions](open-questions.md)
 
 # Background

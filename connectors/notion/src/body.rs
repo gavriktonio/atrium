@@ -1,28 +1,45 @@
 //! Task page bodies as Markdown that can be read and written back
-//! (ADR 0017).
+//! (ADR 0017, ADR 0021).
 //!
-//! A body is editable when every block is one Markdown can hold:
-//! paragraphs, headings 1–3, bulleted, numbered and to-do lists (nested up
-//! to [`MAX_DEPTH`] levels, with any of these inside), quotes, code and
-//! dividers. Anything else (images, tables, toggles, callouts, sub-pages,
-//! databases, columns, ...) makes it read-only, and it is then rendered by
-//! [`crate::content`] for reading. Two kinds of block are never shown and
-//! never touched: empty paragraphs (Notion's spacing) and the Atrium key
-//! marker.
+//! A body is editable when every block is one this Markdown can hold:
+//! paragraphs, headings 1–3, toggle headings, bulleted, numbered and to-do
+//! lists, toggles and callouts (each with blocks inside, nested up to
+//! [`MAX_DEPTH`] levels), quotes, code, equations, dividers, tables, a
+//! table of contents, bookmarks, embeds, and images, videos, audio, PDFs
+//! and files given by URL. Anything else (uploaded files, sub-pages,
+//! databases, columns, synced blocks, ...) makes it read-only, and it is
+//! then rendered by [`crate::content`] for reading. Two kinds of block are
+//! never shown and never touched: empty paragraphs (Notion's spacing) and
+//! the Atrium key marker.
 //!
 //! Writing compares the blocks with the new Markdown, top-level block by
-//! block: unchanged blocks stay as they are (ids, comments, colours,
-//! underlines and mentions included), a changed block of the same type
-//! with the same children is updated in place, and the rest is deleted and
-//! inserted. Only the text of a changed block is rewritten from Markdown,
-//! so formatting Markdown cannot hold (underline, colour) is lost only
-//! there. Notion's API (2025-09-03) can only insert after a block, so new
-//! blocks at the very top, before unchanged ones, rewrite the whole body.
+//! block: unchanged blocks stay as they are (ids, comments and colours
+//! included), a changed block of the same type with the same children is
+//! updated in place, and the rest is deleted and inserted. Only the text
+//! of a changed block is rewritten from Markdown, so a block's own colour
+//! is kept. Notion's API (2025-09-03) can only insert after a block, so
+//! new blocks at the very top, before unchanged ones, rewrite the whole
+//! body.
 //!
-//! The Markdown is a small, strict dialect, so it reads back exactly as it
-//! was written: `**bold**`, `*italic*`, `~~struck~~`, `` `code` `` and
-//! `[links](url)` inline; `\` escapes `\ * ` [ ] ~` and line starts that
-//! would begin a block; a line break inside a block stays a line break.
+//! The Markdown is a strict dialect of Notion-flavored Markdown, so it
+//! reads back exactly as it was written:
+//! - inline: `**bold**`, `*italic*`, `~~struck~~`, `` `code` ``,
+//!   `[links](url)`, `<u>underline</u>`, `<span color="red">colour</span>`
+//!   (`red_bg` for a background), `$x^2$` equations, and mentions:
+//!   `<mention url="https://www.notion.so/<id>">Page</mention>`,
+//!   `<mention url="user://<id>">@Name</mention>` and
+//!   `<date start="2026-11-11" end="2026-11-12" />`;
+//! - `\` escapes punctuation and line starts that would begin a block; a
+//!   line break inside a block stays a line break;
+//! - containers: `<toggle>`, `<toggle heading="h2">` and
+//!   `<callout icon="💡">` on a line of their own, then the title, a blank
+//!   line, the blocks inside, and the closing tag;
+//! - `$$` lines around an equation; `<table-of-contents />`;
+//!   `![caption](url)` for an image and `<video source="url">caption</video>`
+//!   (likewise `audio`, `pdf`, `file`, `bookmark`, `embed`);
+//! - tables: a pipe table when the first row is a header, otherwise
+//!   `<table header-row="false" header-column="false">` with one
+//!   `<tr><td>…</td></tr>` line per row.
 
 use std::fmt::Write as _;
 
@@ -39,16 +56,88 @@ pub const MAX_BLOCKS: usize = 500;
 /// Notion takes two levels below a block in one request.
 pub const MAX_DEPTH: usize = 3;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    Image,
+    Video,
+    Audio,
+    Pdf,
+    File,
+    Bookmark,
+    Embed,
+}
+
+impl Media {
+    const ALL: [Media; 7] = [
+        Media::Image,
+        Media::Video,
+        Media::Audio,
+        Media::Pdf,
+        Media::File,
+        Media::Bookmark,
+        Media::Embed,
+    ];
+
+    /// The Notion block type, which is also the Markdown tag.
+    fn name(self) -> &'static str {
+        match self {
+            Media::Image => "image",
+            Media::Video => "video",
+            Media::Audio => "audio",
+            Media::Pdf => "pdf",
+            Media::File => "file",
+            Media::Bookmark => "bookmark",
+            Media::Embed => "embed",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Media> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// Hosted files: an `external` URL, not a bare one.
+    fn is_file(self) -> bool {
+        !matches!(self, Media::Bookmark | Media::Embed)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Paragraph,
     Heading(u8),
+    /// A heading with blocks folded under it.
+    ToggleHeading(u8),
     Bulleted,
     Numbered,
-    ToDo { checked: bool },
+    ToDo {
+        checked: bool,
+    },
+    Toggle,
     Quote,
-    Code { language: String },
+    /// An emoji icon, if any.
+    Callout {
+        icon: Option<String>,
+    },
+    Code {
+        language: String,
+    },
+    /// The TeX expression is the node's text.
+    Equation,
     Divider,
+    TableOfContents,
+    /// A file by URL, a bookmark or an embed; the caption is the node's text.
+    Media {
+        media: Media,
+        url: String,
+    },
+    /// Its children are its rows.
+    Table {
+        header_row: bool,
+        header_col: bool,
+    },
+    TableRow {
+        cells: Vec<Vec<Run>>,
+    },
 }
 
 impl Kind {
@@ -56,10 +145,21 @@ impl Kind {
         matches!(self, Kind::Bulleted | Kind::Numbered | Kind::ToDo { .. })
     }
 
+    /// Blocks that can hold others (a table holds only rows).
+    fn holds_children(&self) -> bool {
+        self.is_list()
+            || matches!(
+                self,
+                Kind::Toggle | Kind::ToggleHeading(_) | Kind::Callout { .. } | Kind::Table { .. }
+            )
+    }
+
     /// Same Notion block type (an update in place can change the rest).
     fn same_type(&self, other: &Kind) -> bool {
         match (self, other) {
             (Kind::Heading(a), Kind::Heading(b)) => a == b,
+            (Kind::ToggleHeading(a), Kind::ToggleHeading(b)) => a == b,
+            (Kind::Media { media: a, .. }, Kind::Media { media: b, .. }) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -67,13 +167,39 @@ impl Kind {
     fn block_type(&self) -> String {
         match self {
             Kind::Paragraph => "paragraph".into(),
-            Kind::Heading(l) => format!("heading_{l}"),
+            Kind::Heading(l) | Kind::ToggleHeading(l) => format!("heading_{l}"),
             Kind::Bulleted => "bulleted_list_item".into(),
             Kind::Numbered => "numbered_list_item".into(),
             Kind::ToDo { .. } => "to_do".into(),
+            Kind::Toggle => "toggle".into(),
             Kind::Quote => "quote".into(),
+            Kind::Callout { .. } => "callout".into(),
             Kind::Code { .. } => "code".into(),
+            Kind::Equation => "equation".into(),
             Kind::Divider => "divider".into(),
+            Kind::TableOfContents => "table_of_contents".into(),
+            Kind::Media { media, .. } => media.name().into(),
+            Kind::Table { .. } => "table".into(),
+            Kind::TableRow { .. } => "table_row".into(),
+        }
+    }
+}
+
+/// A mention in rich text. Ids are kept without dashes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mention {
+    Page(String),
+    Database(String),
+    User(String),
+    Date { start: String, end: Option<String> },
+}
+
+impl Mention {
+    /// A date's text, which stands in for Notion's localised one.
+    fn date_text(start: &str, end: Option<&str>) -> String {
+        match end {
+            Some(e) => format!("{start} → {e}"),
+            None => start.to_owned(),
         }
     }
 }
@@ -83,8 +209,14 @@ pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub strike: bool,
+    pub underline: bool,
     pub code: bool,
+    /// A Notion colour (`red`, `red_background`); None is the default.
+    pub color: Option<String>,
     pub link: Option<String>,
+    /// The run is a TeX expression.
+    pub equation: bool,
+    pub mention: Option<Mention>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,9 +237,16 @@ pub struct Node {
 impl Node {
     pub fn new(kind: Kind, text: Vec<Run>, children: Vec<Node>) -> Self {
         let text = match &kind {
-            Kind::Divider => Vec::new(),
-            Kind::Code { .. } => {
+            Kind::Divider | Kind::TableOfContents | Kind::Table { .. } | Kind::TableRow { .. } => {
+                Vec::new()
+            }
+            Kind::Code { .. } | Kind::Equation => {
                 let code: String = text.into_iter().map(|r| r.text).collect();
+                let code = if matches!(kind, Kind::Equation) {
+                    code.trim().to_owned()
+                } else {
+                    code
+                };
                 if code.is_empty() {
                     Vec::new()
                 } else {
@@ -117,8 +256,14 @@ impl Node {
                     }]
                 }
             }
-            Kind::Heading(_) => normalize(text, true),
+            Kind::Heading(_) | Kind::ToggleHeading(_) | Kind::Media { .. } => normalize(text, true),
             _ => normalize(text, false),
+        };
+        let kind = match kind {
+            Kind::TableRow { cells } => Kind::TableRow {
+                cells: cells.into_iter().map(|c| normalize(c, true)).collect(),
+            },
+            k => k,
         };
         Self {
             kind,
@@ -133,15 +278,18 @@ impl Node {
 }
 
 /// Trims every line, drops empty lines (Markdown would split the block
-/// there) and merges runs of the same style. `one_line` joins lines.
+/// there) and merges runs of the same style. `one_line` joins lines. A
+/// mention or an equation stays a run of its own, even next to an equal one.
 fn normalize(runs: Vec<Run>, one_line: bool) -> Vec<Run> {
-    let mut chars: Vec<(char, Style)> = runs
+    let mut chars: Vec<(char, Style, Option<usize>)> = runs
         .into_iter()
-        .flat_map(|r| {
+        .enumerate()
+        .flat_map(|(n, r)| {
             let style = r.style;
+            let atom = is_atom(&style).then_some(n);
             r.text
                 .chars()
-                .map(move |c| (if c == '\r' { '\n' } else { c }, style.clone()))
+                .map(move |c| (if c == '\r' { '\n' } else { c }, style.clone(), atom))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -152,34 +300,49 @@ fn normalize(runs: Vec<Run>, one_line: bool) -> Vec<Run> {
             }
         }
     }
-    let mut lines: Vec<&[(char, Style)]> = Vec::new();
-    for line in chars.split(|(c, _)| *c == '\n') {
-        let start = line.iter().position(|(c, _)| !c.is_whitespace());
-        let end = line.iter().rposition(|(c, _)| !c.is_whitespace());
+    let mut lines: Vec<&[(char, Style, Option<usize>)]> = Vec::new();
+    for line in chars.split(|(c, _, _)| *c == '\n') {
+        let start = line.iter().position(|(c, _, _)| !c.is_whitespace());
+        let end = line.iter().rposition(|(c, _, _)| !c.is_whitespace());
         if let (Some(s), Some(e)) = (start, end) {
             lines.push(&line[s..=e]);
         }
     }
     let mut out: Vec<Run> = Vec::new();
+    let mut last_atom = None;
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
             push_char(&mut out, '\n', &Style::default());
+            last_atom = None;
         }
-        for (c, style) in line.iter() {
+        for (c, style, atom) in line.iter() {
             let c = if one_line && c.is_whitespace() {
                 ' '
             } else {
                 *c
             };
-            push_char(&mut out, c, style);
+            match out.last_mut() {
+                Some(r) if atom.is_some() && *atom == last_atom => r.text.push(c),
+                _ if atom.is_some() => out.push(Run {
+                    text: c.to_string(),
+                    style: style.clone(),
+                }),
+                _ => push_char(&mut out, c, style),
+            }
+            last_atom = *atom;
         }
     }
     out
 }
 
+/// A run that is one thing in Notion: a mention or an equation.
+fn is_atom(style: &Style) -> bool {
+    style.mention.is_some() || style.equation
+}
+
 fn push_char(out: &mut Vec<Run>, c: char, style: &Style) {
     match out.last_mut() {
-        Some(r) if r.style == *style => r.text.push(c),
+        Some(r) if r.style == *style && !is_atom(style) => r.text.push(c),
         _ => out.push(Run {
             text: c.to_string(),
             style: style.clone(),
@@ -187,10 +350,70 @@ fn push_char(out: &mut Vec<Run>, c: char, style: &Style) {
     }
 }
 
+fn push_str(out: &mut Vec<Run>, s: &str, style: &Style) {
+    for c in s.chars() {
+        push_char(out, c, style);
+    }
+}
+
 // ---- Notion blocks → nodes ----
 
+const COLORS: &[&str] = &[
+    "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red",
+];
+
+/// A Notion colour from Markdown (`red`, `red_bg` or `red_background`).
+fn notion_color(c: &str) -> Option<String> {
+    let (base, bg) = match c
+        .strip_suffix("_bg")
+        .or_else(|| c.strip_suffix("_background"))
+    {
+        Some(b) => (b, true),
+        None => (c, false),
+    };
+    COLORS.contains(&base).then(|| {
+        if bg {
+            format!("{base}_background")
+        } else {
+            base.to_owned()
+        }
+    })
+}
+
+/// A Notion id without dashes, lowercased.
+fn plain_id(id: &str) -> String {
+    id.chars()
+        .filter(|c| *c != '-')
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// The mention a rich text item makes, if it is one Markdown can hold.
+fn mention_of(item: &Value) -> Option<Mention> {
+    let m = item.get("mention")?;
+    let id = |k: &str| {
+        m.get(k)
+            .and_then(|v| v.get("id"))
+            .and_then(Value::as_str)
+            .map(plain_id)
+    };
+    match m.get("type").and_then(Value::as_str)? {
+        "page" => id("page").map(Mention::Page),
+        "database" => id("database").map(Mention::Database),
+        "user" => id("user").map(Mention::User),
+        "date" => {
+            let d = m.get("date")?;
+            Some(Mention::Date {
+                start: d.get("start").and_then(Value::as_str)?.to_owned(),
+                end: d.get("end").and_then(Value::as_str).map(str::to_owned),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// The text of a block's `rich_text`, with the styles Markdown can hold.
-/// Mentions and equations become their text (a page mention its link).
+/// Other mentions become their text (a link mention its link).
 fn runs_of(v: Option<&Value>) -> Vec<Run> {
     let Some(items) = v.and_then(Value::as_array) else {
         return Vec::new();
@@ -200,6 +423,13 @@ fn runs_of(v: Option<&Value>) -> Vec<Run> {
         .map(|item| {
             let a = item.get("annotations");
             let flag = |k: &str| a.and_then(|a| a.get(k)).and_then(Value::as_bool) == Some(true);
+            let color = a
+                .and_then(|a| a.get("color"))
+                .and_then(Value::as_str)
+                .filter(|c| *c != "default")
+                .and_then(notion_color);
+            let mention = mention_of(item);
+            let equation = item.get("type").and_then(Value::as_str) == Some("equation");
             let link = item
                 .get("href")
                 .and_then(Value::as_str)
@@ -210,26 +440,39 @@ fn runs_of(v: Option<&Value>) -> Vec<Run> {
                         .and_then(Value::as_str)
                 })
                 .map(str::trim)
-                .filter(|l| !l.is_empty())
+                .filter(|l| !l.is_empty() && mention.is_none() && !equation)
                 .map(str::to_owned);
-            let text = item
-                .get("plain_text")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    item.get("text")
-                        .and_then(|t| t.get("content"))
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or_default()
-                .to_owned();
+            let text = match &mention {
+                Some(Mention::Date { start, end }) => Mention::date_text(start, end.as_deref()),
+                _ if equation => item
+                    .get("equation")
+                    .and_then(|e| e.get("expression"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                _ => item
+                    .get("plain_text")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        item.get("text")
+                            .and_then(|t| t.get("content"))
+                            .and_then(Value::as_str)
+                    })
+                    .unwrap_or_default()
+                    .to_owned(),
+            };
             Run {
                 text,
                 style: Style {
                     bold: flag("bold"),
                     italic: flag("italic"),
                     strike: flag("strikethrough"),
+                    underline: flag("underline"),
                     code: flag("code"),
+                    color,
                     link,
+                    equation,
+                    mention,
                 },
             }
         })
@@ -239,20 +482,35 @@ fn runs_of(v: Option<&Value>) -> Vec<Run> {
 /// A block Markdown can hold as a node, or why it cannot.
 fn node_of(block: &Block, children: Vec<Node>) -> Result<Node, String> {
     let body = block.rest.get(&block.kind).unwrap_or(&Value::Null);
+    let mut text = body.get("rich_text");
     let kind = match block.kind.as_str() {
         "paragraph" => Kind::Paragraph,
         "heading_1" | "heading_2" | "heading_3" => {
+            let level = block.kind[8..].parse().unwrap_or(1);
             if body.get("is_toggleable").and_then(Value::as_bool) == Some(true) {
-                return Err("a toggle heading".into());
+                Kind::ToggleHeading(level)
+            } else {
+                Kind::Heading(level)
             }
-            Kind::Heading(block.kind[8..].parse().unwrap_or(1))
         }
         "bulleted_list_item" => Kind::Bulleted,
         "numbered_list_item" => Kind::Numbered,
         "to_do" => Kind::ToDo {
             checked: body.get("checked").and_then(Value::as_bool) == Some(true),
         },
+        "toggle" => Kind::Toggle,
         "quote" => Kind::Quote,
+        "callout" => {
+            let icon = body.get("icon").filter(|i| !i.is_null());
+            let icon = match icon {
+                None => None,
+                Some(i) if i.get("type").and_then(Value::as_str) == Some("emoji") => {
+                    i.get("emoji").and_then(Value::as_str).map(str::to_owned)
+                }
+                Some(_) => return Err("a callout with a custom icon".into()),
+            };
+            Kind::Callout { icon }
+        }
         "code" => Kind::Code {
             language: body
                 .get("language")
@@ -260,31 +518,84 @@ fn node_of(block: &Block, children: Vec<Node>) -> Result<Node, String> {
                 .unwrap_or("plain text")
                 .to_owned(),
         },
+        "equation" => {
+            let expression = body
+                .get("expression")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let run = Run {
+                text: expression.to_owned(),
+                style: Style::default(),
+            };
+            return Ok(Node::new(Kind::Equation, vec![run], children));
+        }
         "divider" => Kind::Divider,
-        other => return Err(describe(other)),
+        "table_of_contents" => Kind::TableOfContents,
+        "table" => Kind::Table {
+            header_row: body.get("has_column_header").and_then(Value::as_bool) == Some(true),
+            header_col: body.get("has_row_header").and_then(Value::as_bool) == Some(true),
+        },
+        "table_row" => {
+            let cells = body
+                .get("cells")
+                .and_then(Value::as_array)
+                .map(|cells| cells.iter().map(|c| runs_of(Some(c))).collect())
+                .unwrap_or_default();
+            Kind::TableRow { cells }
+        }
+        other => match Media::from_name(other) {
+            Some(media) => {
+                let url = if media.is_file() {
+                    if body.get("type").and_then(Value::as_str) != Some("external") {
+                        return Err(format!("an uploaded {}", describe_media(media)));
+                    }
+                    body.get("external").and_then(|e| e.get("url"))
+                } else {
+                    body.get("url")
+                };
+                let url = url.and_then(Value::as_str).unwrap_or_default().to_owned();
+                if url.is_empty() {
+                    return Err(format!("an empty {}", describe_media(media)));
+                }
+                text = body.get("caption");
+                Kind::Media { media, url }
+            }
+            None => return Err(describe(other)),
+        },
     };
-    if !children.is_empty() && !kind.is_list() {
+    if !children.is_empty() && !kind.holds_children() {
         return Err(format!(
             "blocks nested under a {}",
             kind.block_type().replace('_', " ")
         ));
     }
-    Ok(Node::new(kind, runs_of(body.get("rich_text")), children))
+    if matches!(kind, Kind::Table { .. })
+        && children
+            .iter()
+            .any(|c| !matches!(c.kind, Kind::TableRow { .. }))
+    {
+        return Err("a table with blocks other than rows".into());
+    }
+    Ok(Node::new(kind, runs_of(text), children))
+}
+
+fn describe_media(media: Media) -> &'static str {
+    match media {
+        Media::Pdf => "PDF",
+        Media::Audio => "audio file",
+        m => m.name(),
+    }
 }
 
 fn describe(kind: &str) -> String {
     match kind {
-        "image" => "an image".into(),
-        "table" => "a table".into(),
-        "toggle" => "a toggle".into(),
-        "callout" => "a callout".into(),
         "child_page" => "a sub-page".into(),
         "child_database" => "a database".into(),
         "column_list" | "column" => "columns".into(),
         "synced_block" => "a synced block".into(),
-        "equation" => "an equation".into(),
         "link_to_page" => "a link to a page".into(),
-        "table_of_contents" => "a table of contents".into(),
+        "link_preview" => "a link preview".into(),
+        "breadcrumb" => "a breadcrumb".into(),
         other => format!("a {} block", other.replace('_', " ")),
     }
 }
@@ -374,7 +685,7 @@ fn load_node<'a, S: BlockSource + ?Sized>(
         let mut children = Vec::new();
         if block.has_children {
             if depth >= MAX_DEPTH {
-                return Ok(Err(format!("lists nested more than {MAX_DEPTH} levels")));
+                return Ok(Err(format!("blocks nested more than {MAX_DEPTH} levels")));
             }
             for child in source.children(&block.id, MAX_BLOCKS).await? {
                 if is_hidden(&child) {
@@ -452,6 +763,7 @@ fn lines(nodes: &[Node]) -> Vec<String> {
                 }
             })),
             Kind::Divider => out.push("---".into()),
+            Kind::TableOfContents => out.push("<table-of-contents />".into()),
             Kind::Code { language } => {
                 let code = n.plain();
                 let fence = "`".repeat(longest_run(&code, '`').max(2) + 1);
@@ -466,6 +778,50 @@ fn lines(nodes: &[Node]) -> Vec<String> {
                 }
                 out.push(fence);
             }
+            Kind::Equation => {
+                out.push("$$".into());
+                if !n.text.is_empty() {
+                    out.extend(n.plain().split('\n').map(str::to_owned));
+                }
+                out.push("$$".into());
+            }
+            Kind::Toggle | Kind::ToggleHeading(_) | Kind::Callout { .. } => {
+                let (open, close) = match &n.kind {
+                    Kind::ToggleHeading(l) => (format!("<toggle heading=\"h{l}\">"), "</toggle>"),
+                    Kind::Callout { icon: Some(i) } => (
+                        format!("<callout icon=\"{}\">", attr_value(i)),
+                        "</callout>",
+                    ),
+                    Kind::Callout { icon: None } => ("<callout>".into(), "</callout>"),
+                    _ => ("<toggle>".into(), "</toggle>"),
+                };
+                out.push(open);
+                if !n.text.is_empty() {
+                    out.extend(inline(&n.text).split('\n').map(escape_line_start));
+                }
+                if !n.children.is_empty() {
+                    out.push(String::new());
+                    out.extend(lines(&n.children));
+                }
+                out.push(close.into());
+            }
+            Kind::Media { media, url } => {
+                let caption = inline(&n.text);
+                if *media == Media::Image {
+                    out.push(format!("![{caption}]({})", url_text(url)));
+                } else {
+                    let tag = media.name();
+                    out.push(format!(
+                        "<{tag} source=\"{}\">{caption}</{tag}>",
+                        attr_value(url)
+                    ));
+                }
+            }
+            Kind::Table {
+                header_row,
+                header_col,
+            } => out.extend(table_lines(n, *header_row, *header_col)),
+            Kind::TableRow { .. } => {}
             Kind::Bulleted | Kind::Numbered | Kind::ToDo { .. } => {
                 let marker = match &n.kind {
                     Kind::Numbered => format!("{number}. "),
@@ -503,6 +859,55 @@ fn lines(nodes: &[Node]) -> Vec<String> {
     out
 }
 
+/// A table's rows: a pipe table when only the first row is a header,
+/// otherwise the `<table>` form, which can say so.
+fn table_lines(n: &Node, header_row: bool, header_col: bool) -> Vec<String> {
+    let rows: Vec<&Vec<Vec<Run>>> = n
+        .children
+        .iter()
+        .filter_map(|r| match &r.kind {
+            Kind::TableRow { cells } => Some(cells),
+            _ => None,
+        })
+        .collect();
+    let width = rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
+    let cell = |row: &Vec<Vec<Run>>, i: usize, extra: &[char]| {
+        row.get(i)
+            .map(|c| inline_escaping(c, extra))
+            .unwrap_or_default()
+    };
+    if header_row && !header_col && !rows.is_empty() {
+        let line = |row: &Vec<Vec<Run>>| {
+            let mut s = String::from("|");
+            for i in 0..width {
+                let c = cell(row, i, &['|']);
+                if c.is_empty() {
+                    s.push_str("  |");
+                } else {
+                    let _ = write!(s, " {c} |");
+                }
+            }
+            s
+        };
+        let mut out = vec![line(rows[0]), format!("|{}", " --- |".repeat(width))];
+        out.extend(rows[1..].iter().map(|r| line(r)));
+        return out;
+    }
+    let mut out = vec![format!(
+        "<table header-row=\"{header_row}\" header-column=\"{header_col}\">"
+    )];
+    for row in &rows {
+        let mut s = String::from("<tr>");
+        for i in 0..width {
+            let _ = write!(s, "<td>{}</td>", cell(row, i, &['<']));
+        }
+        s.push_str("</tr>");
+        out.push(s);
+    }
+    out.push("</table>".into());
+    out
+}
+
 fn longest_run(s: &str, ch: char) -> usize {
     let (mut best, mut cur) = (0, 0);
     for c in s.chars() {
@@ -514,7 +919,11 @@ fn longest_run(s: &str, ch: char) -> usize {
 
 /// A paragraph or continuation line that would start a block reads as text.
 fn escape_line_start(line: &str) -> String {
-    if line.starts_with(['#', '>', '-', '+']) || is_divider(line) {
+    if line.starts_with(['#', '>', '-', '+', '|'])
+        || line.starts_with("$$")
+        || is_divider(line)
+        || is_block_tag(line)
+    {
         return format!("\\{line}");
     }
     let digits = line.chars().take_while(char::is_ascii_digit).count();
@@ -524,10 +933,20 @@ fn escape_line_start(line: &str) -> String {
     line.to_owned()
 }
 
-fn escape(text: &str) -> String {
+/// A value inside `"…"` in a tag.
+fn attr_value(s: &str) -> String {
+    s.replace('"', "%22").replace('\n', " ")
+}
+
+/// A URL inside `(…)`.
+fn url_text(url: &str) -> String {
+    url.replace(' ', "%20").replace(')', "%29")
+}
+
+fn escape(text: &str, extra: &[char]) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if matches!(c, '\\' | '*' | '`' | '[' | ']' | '~') {
+        if matches!(c, '\\' | '*' | '`' | '[' | ']' | '~') || extra.contains(&c) {
             out.push('\\');
         }
         out.push(c);
@@ -547,9 +966,31 @@ fn code_span(text: &str) -> String {
 }
 
 fn inline(runs: &[Run]) -> String {
+    inline_escaping(runs, &[])
+}
+
+/// Runs as inline Markdown, escaping `extra` too. `<` and `$` are escaped
+/// only when the text would otherwise read back as a tag or an equation.
+fn inline_escaping(runs: &[Run], extra: &[char]) -> String {
+    let out = inline_with(runs, extra);
+    if parse_inline(&out) == runs {
+        return out;
+    }
+    let mut all = extra.to_vec();
+    all.extend(['<', '$']);
+    inline_with(runs, &all)
+}
+
+fn inline_with(runs: &[Run], extra: &[char]) -> String {
     let mut out = String::new();
     for r in runs {
         let s = &r.style;
+        if let Some(c) = &s.color {
+            let c = c
+                .strip_suffix("_background")
+                .map_or(c.clone(), |b| format!("{b}_bg"));
+            let _ = write!(out, "<span color=\"{c}\">");
+        }
         if s.link.is_some() {
             out.push('[');
         }
@@ -562,10 +1003,40 @@ fn inline(runs: &[Run]) -> String {
         if s.italic {
             out.push('*');
         }
-        if s.code {
-            out.push_str(&code_span(&r.text));
-        } else {
-            out.push_str(&escape(&r.text));
+        if s.underline {
+            out.push_str("<u>");
+        }
+        match &s.mention {
+            Some(Mention::Date { start, end }) => {
+                let _ = write!(out, "<date start=\"{}\"", attr_value(start));
+                if let Some(e) = end {
+                    let _ = write!(out, " end=\"{}\"", attr_value(e));
+                }
+                out.push_str(" />");
+            }
+            Some(m) => {
+                let (url, ty) = match m {
+                    Mention::User(id) => (format!("user://{id}"), ""),
+                    Mention::Database(id) => {
+                        (format!("https://www.notion.so/{id}"), " type=\"database\"")
+                    }
+                    Mention::Page(id) => (format!("https://www.notion.so/{id}"), ""),
+                    Mention::Date { .. } => unreachable!("dates are written above"),
+                };
+                let _ = write!(
+                    out,
+                    "<mention url=\"{url}\"{ty}>{}</mention>",
+                    escape(&r.text, &['<'])
+                );
+            }
+            None if s.equation => {
+                let _ = write!(out, "${}$", r.text);
+            }
+            None if s.code => out.push_str(&code_span(&r.text)),
+            None => out.push_str(&escape(&r.text, extra)),
+        }
+        if s.underline {
+            out.push_str("</u>");
         }
         if s.italic {
             out.push('*');
@@ -577,7 +1048,10 @@ fn inline(runs: &[Run]) -> String {
             out.push_str("~~");
         }
         if let Some(url) = &s.link {
-            let _ = write!(out, "]({})", url.replace(' ', "%20").replace(')', "%29"));
+            let _ = write!(out, "]({})", url_text(url));
+        }
+        if s.color.is_some() {
+            out.push_str("</span>");
         }
     }
     out
@@ -615,6 +1089,10 @@ fn fence_of(t: &str) -> Option<(char, usize)> {
     let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let n = t.chars().take_while(|x| *x == c).count();
     (n >= 3).then_some((c, n))
+}
+
+fn closes_fence(t: &str, (c, n): (char, usize)) -> bool {
+    t.len() >= n && t.chars().all(|x| x == c)
 }
 
 fn is_divider(t: &str) -> bool {
@@ -667,11 +1145,242 @@ fn list_marker(t: &str) -> Option<(Kind, usize, &str)> {
     None
 }
 
+/// Tags that make blocks; a paragraph line starting with one is escaped.
+const BLOCK_TAGS: &[&str] = &[
+    "toggle",
+    "callout",
+    "table",
+    "table-of-contents",
+    "image",
+    "video",
+    "audio",
+    "pdf",
+    "file",
+    "bookmark",
+    "embed",
+];
+
+/// The tag a line starts with (`<name …` or `</name`), if it is a block tag.
+fn is_block_tag(t: &str) -> bool {
+    let Some(rest) = t.strip_prefix('<') else {
+        return false;
+    };
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    BLOCK_TAGS.contains(&name.as_str())
+}
+
+/// An opening tag alone on a line: its name and attributes.
+fn open_tag(t: &str) -> Option<(&str, &str)> {
+    let inner = t.strip_prefix('<')?.strip_suffix('>')?;
+    if inner.starts_with('/') || inner.ends_with('/') || inner.contains(['<', '>']) {
+        return None;
+    }
+    let end = inner.find(' ').unwrap_or(inner.len());
+    Some((&inner[..end], &inner[end..]))
+}
+
+/// The value of attribute `key` in ` key="value"` attributes.
+fn attr(attrs: &str, key: &str) -> Option<String> {
+    let start = attrs.find(&format!(" {key}=\""))? + key.len() + 3;
+    let len = attrs[start..].find('"')?;
+    Some(attrs[start..start + len].replace("%22", "\""))
+}
+
+/// A container's opening tag: `<toggle>`, `<toggle heading="h2">`,
+/// `<callout icon="💡">`.
+fn container_open(t: &str) -> Option<Kind> {
+    let (name, attrs) = open_tag(t)?;
+    match name {
+        "toggle" => match attr(attrs, "heading") {
+            Some(h) => {
+                let level: u8 = h.strip_prefix('h')?.parse().ok()?;
+                (1..=6)
+                    .contains(&level)
+                    .then(|| Kind::ToggleHeading(level.min(3)))
+            }
+            None => Some(Kind::Toggle),
+        },
+        "callout" => Some(Kind::Callout {
+            icon: attr(attrs, "icon").filter(|i| !i.is_empty()),
+        }),
+        _ => None,
+    }
+}
+
+fn is_container_close(t: &str) -> bool {
+    matches!(t, "</toggle>" | "</callout>")
+}
+
+/// The lines inside the container or table opened at line `start`, and
+/// the line after its closing tag.
+fn inner_lines(lines: &[String], start: usize, indent: usize, table: bool) -> (Vec<String>, usize) {
+    let mut depth = 1;
+    let mut fence = None;
+    let mut inner = Vec::new();
+    let mut i = start + 1;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if let Some(f) = fence {
+            if closes_fence(t, f) {
+                fence = None;
+            }
+        } else if let Some(f) = fence_of(t) {
+            fence = Some(f);
+        } else if table {
+            if t == "</table>" {
+                return (inner, i + 1);
+            }
+        } else if container_open(t).is_some() {
+            depth += 1;
+        } else if is_container_close(t) {
+            depth -= 1;
+            if depth == 0 {
+                return (inner, i + 1);
+            }
+        }
+        inner.push(dedent(&lines[i], indent));
+        i += 1;
+    }
+    (inner, i)
+}
+
+/// A one-line media block: `![caption](url)` or `<video source="url">caption</video>`.
+fn media_line(t: &str) -> Option<(Media, String, Vec<Run>)> {
+    if t.starts_with("![") {
+        let chars: Vec<char> = t.chars().collect();
+        let (text_end, url, skip) = link_at(&chars, 1)?;
+        if skip != chars.len() {
+            return None;
+        }
+        let caption: String = chars[2..text_end].iter().collect();
+        return Some((Media::Image, url, parse_inline(&caption)));
+    }
+    let rest = t.strip_prefix('<')?;
+    let name_len = rest.find([' ', '>', '/']).unwrap_or(rest.len());
+    let media = Media::from_name(&rest[..name_len])?;
+    let close = unescaped_find(rest, ">")?;
+    let head = &rest[name_len..close];
+    let (attrs, caption) = if let Some(attrs) = head.strip_suffix('/') {
+        if close + 1 != rest.len() {
+            return None;
+        }
+        (attrs, "")
+    } else {
+        let caption = rest[close + 1..].strip_suffix(&format!("</{}>", media.name()))?;
+        (head, caption)
+    };
+    let url = attr(attrs, "source").or_else(|| attr(attrs, "url"))?;
+    Some((media, url, parse_inline(caption)))
+}
+
+fn is_pipe_separator(t: &str) -> bool {
+    t.starts_with('|') && t.contains('-') && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
+/// A pipe table row's cells, split at unescaped `|` outside code spans.
+fn pipe_cells(t: &str) -> Vec<Vec<Run>> {
+    let chars: Vec<char> = t.trim().chars().collect();
+    let mut cells: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut i = usize::from(chars.first() == Some(&'|'));
+    while i < chars.len() {
+        match chars[i] {
+            '\\' if i + 1 < chars.len() => {
+                cur.push(chars[i]);
+                cur.push(chars[i + 1]);
+                i += 2;
+            }
+            '`' => {
+                let n = chars[i..].iter().take_while(|x| **x == '`').count();
+                let end = code_close(&chars, i + n, n).map_or(i + n, |(_, e)| e + n);
+                cur.extend(&chars[i..end]);
+                i = end;
+            }
+            '|' => {
+                cells.push(std::mem::take(&mut cur));
+                i += 1;
+            }
+            c => {
+                cur.push(c);
+                i += 1;
+            }
+        }
+    }
+    if !cur.trim().is_empty() {
+        cells.push(cur);
+    }
+    cells.iter().map(|c| parse_inline(c.trim())).collect()
+}
+
+/// A `<tr>` line's cells.
+fn html_cells(t: &str) -> Option<Vec<Vec<Run>>> {
+    let mut rest = t.strip_prefix("<tr>")?.strip_suffix("</tr>")?.trim();
+    let mut cells = Vec::new();
+    while !rest.is_empty() {
+        let (open, close) = if rest.starts_with("<td>") {
+            ("<td>", "</td>")
+        } else {
+            ("<th>", "</th>")
+        };
+        rest = rest.strip_prefix(open)?;
+        let end = find_outside_code(rest, close)?;
+        cells.push(parse_inline(rest[..end].trim()));
+        rest = rest[end + close.len()..].trim_start();
+    }
+    Some(cells)
+}
+
+/// The first unescaped `pat` in `s` outside code spans.
+fn find_outside_code(s: &str, pat: &str) -> Option<usize> {
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let plain: Vec<char> = chars.iter().map(|(_, c)| *c).collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match plain[i] {
+            '\\' => i += 2,
+            '`' => {
+                let n = plain[i..].iter().take_while(|x| **x == '`').count();
+                i = code_close(&plain, i + n, n).map_or(i + n, |(_, end)| end + n);
+            }
+            _ if s[chars[i].0..].starts_with(pat) => return Some(chars[i].0),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// A table node; rows are padded to the widest.
+fn table_node(header_row: bool, header_col: bool, rows: Vec<Vec<Vec<Run>>>) -> Node {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let rows = rows
+        .into_iter()
+        .map(|mut cells| {
+            cells.resize(width, Vec::new());
+            Node::new(Kind::TableRow { cells }, Vec::new(), Vec::new())
+        })
+        .collect();
+    Node::new(
+        Kind::Table {
+            header_row,
+            header_col,
+        },
+        Vec::new(),
+        rows,
+    )
+}
+
 fn starts_block(t: &str) -> bool {
     fence_of(t).is_some()
         || is_divider(t)
         || heading(t).is_some()
-        || t.starts_with('>')
+        || t.starts_with(['>', '|'])
+        || t == "$$"
+        || is_block_tag(t)
+        || media_line(t).is_some()
         || list_marker(t).is_some()
 }
 
@@ -693,7 +1402,7 @@ fn parse_lines(lines: &[String]) -> Vec<Node> {
             while i < lines.len() {
                 let l = lines[i].trim();
                 i += 1;
-                if l.len() >= n && l.chars().all(|x| x == c) {
+                if closes_fence(l, (c, n)) {
                     break;
                 }
                 code.push(dedent(&lines[i - 1], indent));
@@ -711,8 +1420,76 @@ fn parse_lines(lines: &[String]) -> Vec<Node> {
             ));
             continue;
         }
+        if t == "$$" {
+            let mut expr = Vec::new();
+            i += 1;
+            while i < lines.len() {
+                let l = lines[i].trim();
+                i += 1;
+                if l == "$$" {
+                    break;
+                }
+                expr.push(dedent(&lines[i - 1], indent));
+            }
+            let text = vec![Run {
+                text: expr.join("\n"),
+                style: Style::default(),
+            }];
+            out.push(Node::new(Kind::Equation, text, Vec::new()));
+            continue;
+        }
         if is_divider(t) {
             out.push(Node::new(Kind::Divider, Vec::new(), Vec::new()));
+            i += 1;
+            continue;
+        }
+        if t == "<table-of-contents />" || t == "<table-of-contents/>" {
+            out.push(Node::new(Kind::TableOfContents, Vec::new(), Vec::new()));
+            i += 1;
+            continue;
+        }
+        if let Some(kind) = container_open(t) {
+            let (inner, next) = inner_lines(lines, i, indent, false);
+            i = next;
+            let title_end = inner
+                .iter()
+                .position(|l| l.trim().is_empty())
+                .unwrap_or(inner.len());
+            let title: Vec<&str> = inner[..title_end].iter().map(|l| l.trim()).collect();
+            out.push(Node::new(
+                kind,
+                parse_inline(&title.join("\n")),
+                parse_lines(&inner[title_end..]),
+            ));
+            continue;
+        }
+        if let Some(("table", attrs)) = open_tag(t) {
+            let (inner, next) = inner_lines(lines, i, indent, true);
+            i = next;
+            let rows = inner.iter().filter_map(|l| html_cells(l.trim())).collect();
+            out.push(table_node(
+                attr(attrs, "header-row").as_deref() == Some("true"),
+                attr(attrs, "header-column").as_deref() == Some("true"),
+                rows,
+            ));
+            continue;
+        }
+        if t.starts_with('|')
+            && lines
+                .get(i + 1)
+                .is_some_and(|l| is_pipe_separator(l.trim()))
+        {
+            let mut rows = vec![pipe_cells(t)];
+            i += 2;
+            while i < lines.len() && lines[i].trim().starts_with('|') {
+                rows.push(pipe_cells(&lines[i]));
+                i += 1;
+            }
+            out.push(table_node(true, false, rows));
+            continue;
+        }
+        if let Some((media, url, caption)) = media_line(t) {
+            out.push(Node::new(Kind::Media { media, url }, caption, Vec::new()));
             i += 1;
             continue;
         }
@@ -902,6 +1679,100 @@ fn is_punct(c: char) -> bool {
     c.is_ascii_punctuation()
 }
 
+/// A mention or date tag at the start of `s`: its run and its length in chars.
+fn mention_at(s: &str, style: &Style) -> Option<(Run, usize)> {
+    if s.starts_with("<date ") {
+        let end = s.find("/>")?;
+        let attrs = &s[5..end];
+        let start = attr(attrs, "start")?;
+        let finish = attr(attrs, "end");
+        let text = Mention::date_text(&start, finish.as_deref());
+        let mention = Mention::Date { start, end: finish };
+        let run = Run {
+            text,
+            style: Style {
+                mention: Some(mention),
+                ..style.clone()
+            },
+        };
+        return Some((run, s[..end + 2].chars().count()));
+    }
+    let rest = s.strip_prefix("<mention ")?;
+    let head_end = rest.find('>')?;
+    let (attrs, label, len) = if let Some(attrs) = rest[..head_end].strip_suffix('/') {
+        (attrs, None, 9 + head_end + 1)
+    } else {
+        let body = &rest[head_end + 1..];
+        let close = unescaped_find(body, "</mention>")?;
+        (
+            &rest[..head_end],
+            Some(&body[..close]),
+            9 + head_end + 1 + close + "</mention>".len(),
+        )
+    };
+    let attrs = format!(" {}", attrs.trim());
+    let url = attr(&attrs, "url")?;
+    let mention = if let Some(id) = url.strip_prefix("user://") {
+        Mention::User(plain_id(id))
+    } else {
+        let tail = url.split(['?', '#']).next().unwrap_or("");
+        let id = plain_id(tail.rsplit(['/', '-']).next().unwrap_or(""));
+        if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        if attr(&attrs, "type").as_deref() == Some("database") {
+            Mention::Database(id)
+        } else {
+            Mention::Page(id)
+        }
+    };
+    let text = match label {
+        Some(l) => parse_inline(l).into_iter().map(|r| r.text).collect(),
+        None => String::new(),
+    };
+    let text = if text.is_empty() {
+        match mention {
+            Mention::User(_) => "@".to_owned(),
+            _ => "Untitled".to_owned(),
+        }
+    } else {
+        text
+    };
+    let run = Run {
+        text,
+        style: Style {
+            mention: Some(mention),
+            ..style.clone()
+        },
+    };
+    Some((run, s[..len].chars().count()))
+}
+
+/// The closing `$` of an inline equation opened at `i`: the opening one
+/// is followed by a non-space and the closing one follows a non-space (so
+/// `$5 and $10` stays text). Text that would still read as an equation is
+/// written with `\$`.
+fn math_close(chars: &[char], i: usize) -> Option<usize> {
+    let next = *chars.get(i + 1)?;
+    if next.is_whitespace() || next == '$' {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < chars.len() {
+        match chars[j] {
+            '\\' => j += 2,
+            '$' => {
+                if !chars[j - 1].is_whitespace() {
+                    return Some(j);
+                }
+                j += 1;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
 /// Inline Markdown as styled runs. Markers toggle a style when they can
 /// close it, or when a matching marker follows; otherwise they are text.
 pub fn parse_inline(text: &str) -> Vec<Run> {
@@ -930,6 +1801,55 @@ pub fn parse_inline(text: &str) -> Vec<Run> {
             i += 2;
             continue;
         }
+        if c == '<' {
+            let rest: String = chars[i..].iter().collect();
+            if let Some((run, len)) = mention_at(&rest, &style) {
+                out.push(run);
+                i += len;
+                continue;
+            }
+            if rest.starts_with("<u>") && !style.underline && rest_has(i + 3, "</u>") {
+                style.underline = true;
+                i += 3;
+                continue;
+            }
+            if rest.starts_with("</u>") && style.underline {
+                style.underline = false;
+                i += 4;
+                continue;
+            }
+            if style.color.is_none()
+                && let Some(after) = rest.strip_prefix("<span color=\"")
+                && let Some(q) = after.find("\">")
+                && let Some(color) = notion_color(&after[..q])
+            {
+                let len = 13 + after[..q].chars().count() + 2;
+                if rest_has(i + len, "</span>") {
+                    style.color = Some(color);
+                    i += len;
+                    continue;
+                }
+            }
+            if rest.starts_with("</span>") && style.color.is_some() {
+                style.color = None;
+                i += 7;
+                continue;
+            }
+        }
+        if c == '$'
+            && let Some(end) = math_close(&chars, i)
+        {
+            let expr: String = chars[i + 1..end].iter().collect();
+            out.push(Run {
+                text: expr,
+                style: Style {
+                    equation: true,
+                    ..style.clone()
+                },
+            });
+            i = end + 1;
+            continue;
+        }
         if c == '`' {
             let n = chars[i..].iter().take_while(|x| **x == '`').count();
             if let Some((start, end)) = code_close(&chars, i + n, n) {
@@ -945,9 +1865,7 @@ pub fn parse_inline(text: &str) -> Vec<Run> {
                     code: true,
                     ..style.clone()
                 };
-                for ch in code.chars() {
-                    push_char(&mut out, ch, &s);
-                }
+                push_str(&mut out, &code, &s);
                 i = end + n;
                 continue;
             }
@@ -1078,10 +1996,39 @@ fn can_link(url: &str) -> bool {
 fn rich_text(runs: &[Run]) -> Value {
     let mut items = Vec::new();
     for r in runs {
+        let s = &r.style;
+        let annotations = json!({
+            "bold": s.bold,
+            "italic": s.italic,
+            "strikethrough": s.strike,
+            "underline": s.underline,
+            "code": s.code,
+            "color": s.color.as_deref().unwrap_or("default"),
+        });
+        if s.equation {
+            items.push(json!({
+                "type": "equation",
+                "equation": { "expression": r.text },
+                "annotations": annotations,
+            }));
+            continue;
+        }
+        if let Some(m) = &s.mention {
+            let mention = match m {
+                Mention::Page(id) => json!({ "type": "page", "page": { "id": id } }),
+                Mention::Database(id) => json!({ "type": "database", "database": { "id": id } }),
+                Mention::User(id) => json!({ "type": "user", "user": { "id": id } }),
+                Mention::Date { start, end } => {
+                    json!({ "type": "date", "date": { "start": start, "end": end } })
+                }
+            };
+            items
+                .push(json!({ "type": "mention", "mention": mention, "annotations": annotations }));
+            continue;
+        }
         let chars: Vec<char> = r.text.chars().collect();
         for chunk in chars.chunks(MAX_TEXT) {
-            let link = r
-                .style
+            let link = s
                 .link
                 .as_deref()
                 .filter(|u| can_link(u) && u.len() <= MAX_TEXT)
@@ -1089,12 +2036,7 @@ fn rich_text(runs: &[Run]) -> Value {
             items.push(json!({
                 "type": "text",
                 "text": { "content": chunk.iter().collect::<String>(), "link": link },
-                "annotations": {
-                    "bold": r.style.bold,
-                    "italic": r.style.italic,
-                    "strikethrough": r.style.strike,
-                    "code": r.style.code,
-                },
+                "annotations": annotations,
             }));
         }
     }
@@ -1106,9 +2048,29 @@ fn rich_text(runs: &[Run]) -> Value {
 /// without children.
 fn block_body(n: &Node) -> Value {
     match &n.kind {
-        Kind::Divider => json!({}),
+        Kind::Divider | Kind::TableOfContents => json!({}),
         Kind::ToDo { checked } => json!({ "rich_text": rich_text(&n.text), "checked": checked }),
         Kind::Code { language } => json!({ "rich_text": rich_text(&n.text), "language": language }),
+        Kind::ToggleHeading(_) => json!({ "rich_text": rich_text(&n.text), "is_toggleable": true }),
+        Kind::Callout { icon } => {
+            let mut b = json!({ "rich_text": rich_text(&n.text) });
+            if let Some(i) = icon {
+                b["icon"] = json!({ "type": "emoji", "emoji": i });
+            }
+            b
+        }
+        Kind::Equation => json!({ "expression": n.plain() }),
+        Kind::Media { media, url } if media.is_file() => json!({
+            "type": "external", "external": { "url": url }, "caption": rich_text(&n.text),
+        }),
+        Kind::Media { url, .. } => json!({ "url": url, "caption": rich_text(&n.text) }),
+        Kind::Table {
+            header_row,
+            header_col,
+        } => json!({ "has_column_header": header_row, "has_row_header": header_col }),
+        Kind::TableRow { cells } => {
+            json!({ "cells": cells.iter().map(|c| rich_text(c)).collect::<Vec<_>>() })
+        }
         _ => json!({ "rich_text": rich_text(&n.text) }),
     }
 }
@@ -1117,6 +2079,19 @@ fn block_body(n: &Node) -> Value {
 pub fn block_json(n: &Node) -> Value {
     let ty = n.kind.block_type();
     let mut body = block_body(n);
+    if let Kind::Table { .. } = n.kind {
+        let width = n
+            .children
+            .iter()
+            .map(|r| match &r.kind {
+                Kind::TableRow { cells } => cells.len(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        body["table_width"] = json!(width);
+    }
     if !n.children.is_empty() {
         body["children"] = Value::Array(n.children.iter().map(block_json).collect());
     }
@@ -1129,11 +2104,15 @@ pub fn update_json(n: &Node) -> Value {
 }
 
 /// Moves children nested deeper than `max` levels up beside their parent,
-/// so Notion takes them in one request.
+/// so Notion takes them in one request. A table keeps its rows.
 pub fn limit_depth(nodes: Vec<Node>, max: usize) -> Vec<Node> {
     fn go(nodes: Vec<Node>, level: usize, max: usize) -> Vec<Node> {
         let mut out = Vec::new();
         for mut n in nodes {
+            if matches!(n.kind, Kind::Table { .. }) {
+                out.push(n);
+                continue;
+            }
             let children = std::mem::take(&mut n.children);
             if level >= max {
                 out.push(n);
@@ -1483,7 +2462,7 @@ mod tests {
         let n = node_of(&block, Vec::new()).unwrap();
         assert_eq!(
             render(std::slice::from_ref(&n)),
-            "**Hi **[Page](https://www.notion.so/abc) there\n"
+            "**Hi **[Page](https://www.notion.so/abc)<span color=\"red\"><u> there</u></span>\n"
         );
         assert_eq!(parse(&render(std::slice::from_ref(&n))), vec![n.clone()]);
         let json = block_json(&n);
@@ -1499,7 +2478,10 @@ mod tests {
             "id": "b2", "type": "image", "has_children": false, "image": {}
         }))
         .unwrap();
-        assert_eq!(node_of(&image, Vec::new()).unwrap_err(), "an image");
+        assert_eq!(
+            node_of(&image, Vec::new()).unwrap_err(),
+            "an uploaded image"
+        );
     }
 
     #[test]
@@ -1516,5 +2498,211 @@ mod tests {
         assert!(!is_hidden(&para("atrium-key: has spaces")));
         assert!(!is_hidden(&para("text")));
         assert_eq!(without_marker("Body\n\natrium-key: k-1\n"), "Body\n");
+    }
+
+    #[test]
+    fn notion_blocks_round_trip() {
+        round_trip(
+            "<toggle>\nDetails *here*\n\n- a\n- b\n\n<callout icon=\"💡\">\nNested\n</callout>\n</toggle>\n",
+        );
+        round_trip("<toggle heading=\"h2\">\nSection\n\nInside\n</toggle>\n");
+        round_trip("<callout>\nNo icon\n</callout>\n");
+        round_trip("<toggle>\nOnly a title\n</toggle>\n\n<toggle>\n\nNo title\n</toggle>\n");
+        round_trip("- item\n\n  <toggle>\n  Inside a list\n\n  - child\n  </toggle>\n- next\n");
+        round_trip("$$\nE = mc^2\n$$\n\n<table-of-contents />\n");
+        round_trip(
+            "![A *cat*](https://e.x/cat%20one.png)\n\n<bookmark source=\"https://e.x\">Site</bookmark>\n\n<video source=\"https://e.x/v.mp4\"></video>\n",
+        );
+        round_trip("| a | b \\| c |\n| --- | --- |\n| `x|y` |  |\n");
+        round_trip(
+            "<table header-row=\"false\" header-column=\"true\">\n<tr><td>a</td><td>**b**</td></tr>\n<tr><td>\\<td></td><td></td></tr>\n</table>\n",
+        );
+        let n = parse("<toggle>\nT\n\n```\n</toggle>\n```\n</toggle>\nafter\n");
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].children[0].plain(), "</toggle>");
+        let t = parse("| h1 | h2 |\n|---|---|\n| only |\n");
+        assert_eq!(
+            t[0].kind,
+            Kind::Table {
+                header_row: true,
+                header_col: false
+            }
+        );
+        assert!(matches!(&t[0].children[1].kind, Kind::TableRow { cells } if cells.len() == 2));
+    }
+
+    #[test]
+    fn rich_inline_round_trips() {
+        for md in [
+            "<u>under</u> and <span color=\"red_bg\">bg</span> and <span color=\"blue\">**both**</span>",
+            "math $x^2 + 1$ inline, but $5 and $10 stay text",
+            "see <mention url=\"https://www.notion.so/0123456789abcdef0123456789abcdef\">Plan</mention> now",
+            "ask <mention url=\"user://0123456789abcdef0123456789abcdef\">@Ana</mention>",
+            "on <date start=\"2026-11-11\" /> to <date start=\"2026-11-12\" end=\"2026-11-14\" />",
+            "literal \\<u> and \\$x$ and <not a tag>",
+        ] {
+            round_trip(md);
+        }
+        let runs = parse_inline("<span color=\"red_bg\">x</span> $y$");
+        assert_eq!(runs[0].style.color.as_deref(), Some("red_background"));
+        assert!(runs[2].style.equation);
+        // Text that would read as a tag or an equation is escaped.
+        let n = Node::new(
+            Kind::Paragraph,
+            vec![Run {
+                text: "a <u>b</u> $c$".into(),
+                style: Style::default(),
+            }],
+            Vec::new(),
+        );
+        assert_eq!(parse(&render(std::slice::from_ref(&n))), vec![n]);
+        // Unknown colours are text.
+        assert_eq!(parse_inline("<span color=\"teal\">x</span>").len(), 1);
+    }
+
+    #[test]
+    fn notion_rich_blocks_read_and_write() {
+        let block = |v: Value| -> Block { serde_json::from_value(v).unwrap() };
+        let callout = block(json!({
+            "id": "c", "type": "callout", "has_children": false,
+            "callout": { "rich_text": [
+                { "type": "mention", "plain_text": "Nov 11, 2026", "mention": { "type": "date", "date": { "start": "2026-11-11", "end": null } } },
+                { "type": "text", "plain_text": " with " },
+                { "type": "equation", "plain_text": "x", "equation": { "expression": "x" } },
+                { "type": "mention", "plain_text": "@Ana", "mention": { "type": "user", "user": { "id": "01234567-89ab-cdef-0123-456789abcdef" } } }
+            ], "icon": { "type": "emoji", "emoji": "💡" }, "color": "gray_background" }
+        }));
+        let n = node_of(&callout, Vec::new()).unwrap();
+        let md = render(std::slice::from_ref(&n));
+        assert_eq!(
+            md,
+            "<callout icon=\"💡\">\n<date start=\"2026-11-11\" /> with $x$<mention url=\"user://0123456789abcdef0123456789abcdef\">@Ana</mention>\n</callout>\n"
+        );
+        assert_eq!(parse(&md), vec![n.clone()]);
+        let json = block_json(&n);
+        assert_eq!(json["callout"]["icon"]["emoji"], "💡");
+        assert_eq!(
+            json["callout"]["rich_text"][0]["mention"]["date"]["start"],
+            "2026-11-11"
+        );
+        assert_eq!(
+            json["callout"]["rich_text"][2]["equation"]["expression"],
+            "x"
+        );
+        assert_eq!(
+            json["callout"]["rich_text"][3]["mention"]["user"]["id"],
+            "0123456789abcdef0123456789abcdef"
+        );
+
+        let heading = block(json!({
+            "id": "h", "type": "heading_2", "has_children": true,
+            "heading_2": { "rich_text": [{ "type": "text", "plain_text": "H" }], "is_toggleable": true }
+        }));
+        let child = node_of(
+            &block(
+                json!({ "id": "p", "type": "paragraph", "has_children": false,
+                "paragraph": { "rich_text": [{ "type": "text", "plain_text": "in" }] } }),
+            ),
+            Vec::new(),
+        )
+        .unwrap();
+        let h = node_of(&heading, vec![child]).unwrap();
+        assert_eq!(
+            render(std::slice::from_ref(&h)),
+            "<toggle heading=\"h2\">\nH\n\nin\n</toggle>\n"
+        );
+        assert_eq!(block_json(&h)["heading_2"]["is_toggleable"], true);
+
+        let image = block(json!({
+            "id": "i", "type": "image", "has_children": false,
+            "image": { "type": "external", "external": { "url": "https://e.x/a.png" }, "caption": [] }
+        }));
+        let img = node_of(&image, Vec::new()).unwrap();
+        assert_eq!(
+            render(std::slice::from_ref(&img)),
+            "![](https://e.x/a.png)\n"
+        );
+        assert_eq!(
+            block_json(&img)["image"]["external"]["url"],
+            "https://e.x/a.png"
+        );
+
+        let table = parse("| a | b |\n| --- | --- |\n| c | d |\n");
+        let json = block_json(&table[0]);
+        assert_eq!(json["table"]["table_width"], 2);
+        assert_eq!(json["table"]["has_column_header"], true);
+        assert_eq!(
+            json["table"]["children"][1]["table_row"]["cells"][1][0]["text"]["content"],
+            "d"
+        );
+        // A table keeps its rows however deep it is.
+        let deep = limit_depth(parse("- a\n  - b\n\n    | x |\n    | --- |\n"), 2);
+        assert!(
+            deep[0]
+                .children
+                .iter()
+                .any(|n| matches!(n.kind, Kind::Table { .. }) && n.children.len() == 1)
+        );
+
+        let custom = block(json!({
+            "id": "c2", "type": "callout", "has_children": false,
+            "callout": { "rich_text": [], "icon": { "type": "external", "external": { "url": "https://e.x/i.png" } } }
+        }));
+        assert!(node_of(&custom, Vec::new()).is_err());
+    }
+
+    #[test]
+    fn review_round_trips() {
+        let run = |text: &str, style: Style| Run {
+            text: text.into(),
+            style,
+        };
+        // Code in a cell of a headerless table keeps its row.
+        let code = Style {
+            code: true,
+            ..Style::default()
+        };
+        let table = table_node(false, false, vec![vec![vec![run("</td>", code)]]]);
+        let md = render(std::slice::from_ref(&table));
+        assert_eq!(parse(&md), vec![table], "{md}");
+        // An equation right before a digit stays an equation.
+        let eq = Style {
+            equation: true,
+            ..Style::default()
+        };
+        let p = Node::new(
+            Kind::Paragraph,
+            vec![run("x", eq.clone()), run("2", Style::default())],
+            Vec::new(),
+        );
+        let md = render(std::slice::from_ref(&p));
+        assert_eq!(parse(&md), vec![p], "{md}");
+        // Equal mentions or equations side by side stay two.
+        let date = Style {
+            mention: Some(Mention::Date {
+                start: "2026-11-11".into(),
+                end: None,
+            }),
+            ..Style::default()
+        };
+        let p = Node::new(
+            Kind::Paragraph,
+            vec![
+                run("2026-11-11", date.clone()),
+                run("2026-11-11", date),
+                run("a", eq.clone()),
+                run("a", eq),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(p.text.len(), 4);
+        let md = render(std::slice::from_ref(&p));
+        assert_eq!(parse(&md), vec![p], "{md}");
+        // Text that looks like money next to digits still reads as text.
+        round_trip("costs $5,$10 total\n");
+        // A backslash before a pipe in a cell keeps the column count.
+        round_trip("| a\\\\\\|b | c |\n| --- | --- |\n");
+        let t = parse("| a\\\\\\|b | c |\n| --- | --- |\n");
+        assert!(matches!(&t[0].children[0].kind, Kind::TableRow { cells } if cells.len() == 2));
     }
 }

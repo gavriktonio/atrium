@@ -63,11 +63,47 @@ flowchart LR
 
 ## Page bodies
 
-A task's body is editable when every block is one Markdown can hold:
-paragraphs, headings 1–3, bulleted, numbered and to-do lists (nested up to
-three levels), quotes, code and dividers. Otherwise it is read-only, with
-a `reason`, and rendered by `content.rs` for reading. Appending works on
-any body.
+A task's body is editable when every block is one the dialect can hold
+([ADR 0021](../adr/0021-rich-page-bodies.md)): paragraphs, headings 1–3,
+toggle headings, bulleted, numbered and to-do lists, toggles and callouts
+(each with blocks inside, nested up to three levels), quotes, code,
+equations, dividers, tables, a table of contents, bookmarks, embeds, and
+images, videos, audio, PDFs and files by URL. Text keeps bold, italic,
+strikethrough, underline, colour, code, links, inline equations and page,
+person and date mentions. Otherwise (an uploaded file, a sub-page, a
+database, columns, a synced block, a callout with a custom icon) it is
+read-only, with a `reason`, and rendered by `content.rs` for reading.
+Appending works on any body.
+
+The dialect is Notion-flavored Markdown, so it reads back exactly as
+written:
+
+```markdown
+## Plan
+
+<callout icon="💡">
+Ask <mention url="user://0123456789abcdef0123456789abcdef">@Ana</mention> by <date start="2026-11-20" />.
+</callout>
+
+<toggle>
+Details
+
+- [ ] Book the room
+- [x] Send the <u>agenda</u>
+</toggle>
+
+| Who | What |
+| --- | --- |
+| Ana | <span color="red">Budget</span> |
+
+$$
+E = mc^2
+$$
+
+![Floor plan](https://example.com/plan.png)
+
+<bookmark source="https://example.com">The venue</bookmark>
+```
 
 ```mermaid
 flowchart LR
@@ -78,9 +114,9 @@ flowchart LR
 ```
 
 - A replace compares old and new top-level blocks. Unchanged ones are
-  kept as they are, with ids, comments, colours and mentions. A changed
-  block of the same type and children is updated in place; the rest are
-  deleted and inserted.
+  kept as they are, with ids, comments and colours. A changed block of
+  the same type and children is updated in place (its own colour is
+  kept); the rest are deleted and inserted, a table with its rows.
 - Empty spacing paragraphs and the `atrium-key:` marker are hidden and
   never touched.
 - Notion can only insert after a block, so new blocks at the very top,

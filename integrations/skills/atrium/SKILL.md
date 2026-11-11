@@ -173,6 +173,11 @@ need updating or are out of date:
   body only when `tasks body` says `"editable": true`. Then edit its
   `markdown`, and pass its `version` as `--body-version`. If the hub
   refuses because the body changed, read it again.
+- Bodies are Notion-flavored Markdown: besides headings, lists and `- [ ]`
+  to-dos, `<toggle>` and `<callout icon="💡">` (the title, a blank line,
+  the blocks inside, the closing tag), pipe tables, `$$` lines around an
+  equation, `<u>`, `<span color="red">`, and mentions (`<mention url=...>`,
+  `<date start="YYYY-MM-DD" />`). Keep tags you did not write as they are.
 - Keep titles short and imperative ("Profile the shader cache on the Quest
   build"). Put detail in `--body`.
 - Don't paste task lists wholesale; summarise what matters for the question.
