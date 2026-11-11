@@ -20,6 +20,9 @@
  * @typedef {import("../types/views").EdgeSettings} EdgeSettings
  * @typedef {import("../types/views").StartHandoff} StartHandoff
  * @typedef {import("../types/views").HandoffStarted} HandoffStarted
+ * @typedef {import("../types/views").HandoffMachines} HandoffMachines
+ * @typedef {import("../types/views").HandoffJob} HandoffJob
+ * @typedef {import("../types/views").HandoffChanged} HandoffChanged
  */
 
 // @ts-ignore: injected by Tauri (app.withGlobalTauri).
@@ -82,8 +85,14 @@ export const api = {
   saveSettings: (settings) => call("dash_save_settings", { settings }),
   /** The Accessibility permission; `ask` shows macOS's prompt and System Settings. @param {boolean} ask @returns {Promise<boolean|null>} */
   accessibility: (ask) => call("dash_accessibility", { ask }),
-  /** Hands a task off to an agent in T3 (the desktop only, ADR 0023). @param {StartHandoff} request @returns {Promise<HandoffStarted>} */
+  /** Hands a task off to an agent in T3, here or on another machine (ADR 0023, 0025). @param {StartHandoff} request @returns {Promise<HandoffStarted>} */
   handoff: (request) => call("dash_handoff", { request }),
+  /** The machines that can start a hand-off, and the project's repository. @param {string|null} project @returns {Promise<HandoffMachines>} */
+  handoffMachines: (project) => call("dash_handoff_machines", { project }),
+  /** A hand-off asked of another machine. @param {number} id @returns {Promise<HandoffJob>} */
+  handoffJob: (id) => call("dash_handoff_job", { id }),
+  /** Sets the repository a project's hand-offs run in (`""` clears it). @param {string} project @param {string} repo @param {string|null} base @returns {Promise<void>} */
+  setProjectRepo: (project, repo, base) => call("dash_set_project_repo", { project, repo, base }),
 };
 
 export const events = {
@@ -97,6 +106,8 @@ export const events = {
   pairFailed: (fn) => on("pair:failed", fn),
   /** @param {(p: Prefs) => void} fn */
   prefsChanged: (fn) => on("prefs:changed", fn),
+  /** A hand-off asked of a machine changed state. @param {(c: HandoffChanged) => void} fn */
+  handoffChanged: (fn) => on("handoff:changed", fn),
   /** The menu bar asks for a screen (`settings/capture`). @param {(route: string) => void} fn */
   route: (fn) => on("route", fn),
 };

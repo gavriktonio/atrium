@@ -124,6 +124,126 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/handoff/jobs/{job}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One hand-off job: pending, claimed, started (with its thread) or failed (with the error)
+         * @description Scope: `tasks:read:<account>`. Effect: read.
+         */
+        get: operations["handoff.jobs.get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/handoff/jobs/{job}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The machine takes a pending job before it starts the thread; a second claim is refused (409)
+         * @description Scope: `tasks:write:<account>`. Effect: local.
+         */
+        post: operations["handoff.jobs.claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/handoff/jobs/{job}/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The machine says how a job went: the thread it started (recorded as the task's thread) or why it could not
+         * @description Scope: `tasks:write:<account>`. Effect: local.
+         */
+        post: operations["handoff.jobs.finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/handoff/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The machines that can start hand-offs: their models, the repositories they have, whether they are online and when they were last used
+         * @description Scope: `tasks:read`. Effect: read.
+         */
+        get: operations["handoff.machines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/handoff/machines/{machine}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A machine reports itself (the Atrium app does this every minute): its models, repositories and when it was last used
+         * @description Scope: `tasks:write`. Effect: local.
+         */
+        post: operations["handoff.machines.report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/handoff/machines/{machine}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A machine's hand-off jobs waiting to start
+         * @description Scope: `tasks:write`. Effect: read.
+         */
+        get: operations["handoff.jobs.pending"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/meetings": {
         parameters: {
             query?: never;
@@ -472,6 +592,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{ref}/handoff/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask a machine (an Atrium app with T3, from `handoff.machines`) to hand the task off: it starts the T3 thread and records it; follow the job with `handoff.jobs.get` or the `handoff.changed` event
+         * @description Scope: `tasks:write:<account>`. Effect: local.
+         */
+        post: operations["tasks.handoff.request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/today": {
         parameters: {
             query?: never;
@@ -799,6 +939,15 @@ export interface components {
             value: unknown;
         };
         /**
+         * @description `POST /v1/handoff/jobs/{id}/finish`: the machine says how it went:
+         *     the thread it started, or why it could not.
+         */
+        FinishHandoffJob: {
+            error?: string | null;
+            thread?: components["schemas"]["HandoffRequest"] | null;
+            warning?: string | null;
+        };
+        /**
          * @description What the capture form can offer: only targets the hub can write to
          *     (a mapped data source in a writable account).
          */
@@ -815,11 +964,121 @@ export interface components {
             /** @description Every writable task database, including ones outside a project. */
             targets: components["schemas"]["TargetOption"][];
         };
+        /** @description A hand-off asked of a machine, and how it went. */
+        HandoffJob: {
+            /** @description Why it failed. */
+            error?: string | null;
+            /** Format: int64 */
+            id: number;
+            machine: string;
+            machine_label: string;
+            mode: components["schemas"]["HandoffMode"];
+            model: string;
+            note?: string;
+            repo?: string | null;
+            /** Format: date-time */
+            requested_at: string;
+            requested_by: string;
+            state: components["schemas"]["HandoffJobState"];
+            t3_tools: boolean;
+            task: string;
+            /** @description Set once it has started. */
+            thread?: components["schemas"]["TaskThread"] | null;
+            /** @description Started, but something after it went wrong. */
+            warning?: string | null;
+        };
+        /**
+         * @description `POST /v1/tasks/{ref}/handoff/request`: asks a machine to hand the
+         *     task off (ADR 0025).
+         */
+        HandoffJobRequest: {
+            /** @description A machine's id from `handoff.machines`. */
+            machine: string;
+            /** @default plan */
+            mode: components["schemas"]["HandoffMode"];
+            /** @description A model label that machine offers. */
+            model: string;
+            note?: string;
+            /**
+             * @description Run in this repository (one of the machine's places); none runs in
+             *     T3's No project.
+             */
+            repo?: string | null;
+            /**
+             * @description Keep T3's tools for a model that can run without them.
+             * @default true
+             */
+            t3_tools: boolean;
+        };
+        HandoffJobState: ("started" | "failed") | "pending" | "claimed";
+        HandoffJobs: {
+            jobs: components["schemas"]["HandoffJob"][];
+        };
+        /**
+         * @description A machine that runs hand-offs: an Atrium app on a desktop with T3
+         *     (ADR 0025). It reports itself every minute.
+         */
+        HandoffMachine: {
+            /**
+             * Format: date-time
+             * @description When someone last used it (keyboard or mouse), as of its last
+             *     report.
+             */
+            active_at?: string | null;
+            /** @description Made up by the app once and kept in its settings. */
+            id: string;
+            /** @description The machine's name (`DESKTOP-2TMRBUG`). */
+            label: string;
+            /**
+             * @description The agents it can start (its `chat.models`).
+             * @default []
+             */
+            models: components["schemas"]["HandoffModel"][];
+            online: boolean;
+            /** @description `macos`, `windows`, `linux`. */
+            os: string;
+            /**
+             * @description The repositories it has as T3 projects.
+             * @default []
+             */
+            places: components["schemas"]["HandoffPlace"][];
+            /**
+             * Format: date-time
+             * @description When it last reported; it is online when that was in the last
+             *     three minutes.
+             */
+            seen_at: string;
+        };
+        /** @description What a hand-off asks the agent to do (ADR 0023). */
+        HandoffMode: "plan" | "do" | "research";
+        /** @description One agent a machine offers. */
+        HandoffModel: {
+            /** @description Its label in the app (`Opus`). */
+            label: string;
+            /**
+             * @description It can run without T3's tools (`piLite`).
+             * @default false
+             */
+            lite: boolean;
+        };
+        /** @description A repository on a machine, as T3 knows it. */
+        HandoffPlace: {
+            /** @description The folder on that machine. */
+            path: string;
+            /**
+             * @description The repository's key, lower case without scheme or `.git`
+             *     (`github.com/gavriktonio/atrium`); a folder with several remotes
+             *     is listed once per remote.
+             */
+            repo: string;
+        };
         /** @description Records that a task was handed off to an agent thread. */
         HandoffRequest: {
             branch?: string | null;
             /** @description An `https://` link that opens the thread. */
             link: string;
+            /** @description The machine's label. */
+            machine?: string | null;
             model?: string | null;
             thread_id: string;
         };
@@ -869,6 +1128,15 @@ export interface components {
             /** @constant */
             type: "project.changed";
         } | {
+            account: string;
+            /** Format: int64 */
+            job: number;
+            machine: string;
+            state: components["schemas"]["HandoffJobState"];
+            task: string;
+            /** @constant */
+            type: "handoff.changed";
+        } | {
             /** @constant */
             type: "resync";
         };
@@ -890,6 +1158,24 @@ export interface components {
          */
         LlmInputRequest: {
             capture: components["schemas"]["CapturePayload"];
+        };
+        /** @description `PUT /v1/handoff/machines/{id}`: a machine reports itself. */
+        MachineReport: {
+            /**
+             * Format: date-time
+             * @description When someone last used the machine.
+             */
+            active_at?: string | null;
+            label: string;
+            /** @default [] */
+            models: components["schemas"]["HandoffModel"][];
+            os: string;
+            /** @default [] */
+            places: components["schemas"]["HandoffPlace"][];
+        };
+        MachinesResponse: {
+            /** @description Online machines first, then by when they were last used. */
+            machines: components["schemas"]["HandoffMachine"][];
         };
         /** @description A calendar entry as the meeting routes and MCP tools return it. */
         MeetingItem: {
@@ -996,6 +1282,8 @@ export interface components {
              * @default []
              */
             people: string[];
+            /** @description The repository its tasks are handed off into (ADR 0025). */
+            repo?: components["schemas"]["ProjectRepo"] | null;
         };
         ProjectOption: {
             id: string;
@@ -1012,6 +1300,19 @@ export interface components {
              *     listed in [`FormOptions::targets`].
              */
             targets: components["schemas"]["ContainerRef"][];
+        };
+        /**
+         * @description The repository a project's hand-offs run in, on whichever machine has
+         *     it, in a new worktree from `base`.
+         */
+        ProjectRepo: {
+            /** @description The branch, tag or commit new worktrees start from. */
+            base: string;
+            /**
+             * @description A repository key, as machines report it
+             *     (`github.com/gavriktonio/atrium`).
+             */
+            repo: string;
         };
         /** @description The projection of Notion entries into Google (ADR 0016). */
         ProjectionInfo: {
@@ -1347,6 +1648,11 @@ export interface components {
             branch?: string | null;
             /** @description Opens the thread in T3 on any device (`https://app.t3.codes/threads/…`). */
             link: string;
+            /**
+             * @description The machine it runs on (its label, `DESKTOP-2TMRBUG`), when known
+             *     (ADR 0025).
+             */
+            machine?: string | null;
             /** @description The model's label in the app (`Opus`). */
             model?: string | null;
             /** Format: date-time */
@@ -1441,6 +1747,10 @@ export interface components {
              * @default null
              */
             archived: boolean | null;
+            /** @description Its base branch (`main` when not given). */
+            base?: string | null;
+            /** @description Set the repository hand-offs run in (`""` clears it). */
+            repo?: string | null;
         };
         /** @description Changes to a task. Absent fields stay as they are. */
         UpdateTaskRequest: {
@@ -1708,6 +2018,203 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FormOptions"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "handoff.jobs.get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A hand-off job id. */
+                job: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffJob"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "handoff.jobs.claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A hand-off job id. */
+                job: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffJob"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "handoff.jobs.finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A hand-off job id. */
+                job: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FinishHandoffJob"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffJob"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "handoff.machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachinesResponse"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "handoff.machines.report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A machine id from handoff.machines. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineReport"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffMachine"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "handoff.jobs.pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A machine id from handoff.machines. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffJobs"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
@@ -2527,6 +3034,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "tasks.handoff.request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffJobRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffJob"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

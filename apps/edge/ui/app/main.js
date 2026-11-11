@@ -65,8 +65,6 @@ import { Today } from "./today.js";
 /** How long a message with Undo stays, and how long a held write waits. */
 const UNDO_MS = 7000;
 const NOTE_MS = 2600;
-/** Where Hand off works: T3 runs on the desktop. */
-const DESKTOP = ["macos", "windows", "linux"];
 const SCREENS = /** @type {Screen[]} */ (["today", "inbox", "tasks", "calendar", "review", "project", "projects", "settings"]);
 
 /** @template {import("../types/views").ViewData} T @param {View|undefined} v @returns {T|null} */
@@ -142,6 +140,8 @@ function App() {
   const [newMeeting, setNewMeeting] = useState(/** @type {{ day?: string }|null} */ (null));
   // The task the Hand off popup is open for (the desktop only).
   const [handoff, setHandoff] = useState(/** @type {string|null} */ (null));
+  // Hand-offs asked of another machine, by job: their task's title.
+  const handoffJobs = useRef(/** @type {Map<number, string>} */ (new Map()));
   const [toast, setToast] = useState(/** @type {Toast|null} */ (null));
   const [note, setNote] = useState(/** @type {{ msg: string, bad?: boolean }|null} */ (null));
   const [drafts, setDrafts] = useState(/** @type {Map<string, TaskDraft>} */ (new Map()));
@@ -258,6 +258,17 @@ function App() {
           if (c.configured && (!old.configured || old.hub_url !== c.hub_url)) api.formOptions().then(setOptions);
           return c;
         });
+      }),
+      events.handoffChanged((c) => {
+        const title = handoffJobs.current.get(c.job);
+        if (title == null || (c.state !== "started" && c.state !== "failed")) return;
+        handoffJobs.current.delete(c.job);
+        api.handoffJob(c.job).then(
+          (j) => j.state === "started"
+            ? say(`Started on ${j.machine_label}${j.thread?.branch ? ` on ${j.thread.branch}` : ""}: ${short(title, 30)}${j.warning ? `, but ${j.warning}` : ""}`, !!j.warning)
+            : say(`${j.machine_label} could not start it: ${j.error ?? "unknown error"}`, true),
+          (e) => say(message(e), true),
+        );
       }),
       events.writeSettled((s) => {
         const entry = byWrite.current.get(s.id);
@@ -681,13 +692,11 @@ function App() {
       setNewTask({ mine: preset?.who ? preset.who === me : listScope === "mine", ...preset });
     },
     newMeeting: (day) => setNewMeeting({ day }),
-    handoff: DESKTOP.includes(info?.os ?? "")
-      ? (t) => {
-          setMenu(null);
-          setPalette(false);
-          setHandoff(t.ref);
-        }
-      : null,
+    handoff: (t) => {
+      setMenu(null);
+      setPalette(false);
+      setHandoff(t.ref);
+    },
     toast: say,
     act: (msg, undo, o) => {
       act(msg, undo ? () => { undo(); bump((n) => n + 1); } : null, o);
@@ -946,9 +955,13 @@ function App() {
       rowFor=${(/** @type {string} */ kind) => selTask && setTimeout(() => rowMenu(kind, selTask))} />`}
     ${newTask && html`<${NewTask} ctx=${ctx} preset=${newTask} page=${route.screen === "project" ? route.project : null} onClose=${() => setNewTask(null)} onCreate=${createTask} />`}
     ${handoffTask && html`<${Handoff} key=${handoffTask.ref} task=${handoffTask} ctx=${ctx} onClose=${() => setHandoff(null)}
-      onStarted=${(/** @type {import("../types/views").HandoffStarted} */ s) => (s.warning
-        ? say(`Started in T3, but ${s.warning}`, true)
-        : say(`Started in T3${s.branch ? ` on ${s.branch}` : ""}: ${short(handoffTask.title, 30)}`))} />`}
+      onStarted=${(/** @type {import("../types/views").HandoffStarted} */ s) => {
+        if (s.job != null) {
+          handoffJobs.current.set(s.job, handoffTask.title);
+          say(`Sent to ${s.machine ?? "the other machine"}: ${short(handoffTask.title, 30)}`);
+        } else if (s.warning) say(`Started in T3, but ${s.warning}`, true);
+        else say(`Started in T3${s.branch ? ` on ${s.branch}` : ""}: ${short(handoffTask.title, 30)}`);
+      }} />`}
     ${newMeeting && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx} day=${newMeeting.day} onClose=${() => setNewMeeting(null)} onAdded=${meetingAdded} />`}
     ${menu && html`<${Menu} key=${`${menu.kind}:${menu.ref ?? ""}`} req=${menu} ctx=${ctx} onClose=${closeMenu} />`}
     ${noteEl}${toastEl}`;

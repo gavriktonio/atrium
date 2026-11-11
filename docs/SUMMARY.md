@@ -51,6 +51,8 @@
   - [0020 Archived projects on the hub](adr/0020-archived-projects-on-the-hub.md)
   - [0021 Rich page bodies and a block editor](adr/0021-rich-page-bodies.md)
   - [0023 Hand off tasks to T3](adr/0023-hand-off-to-t3.md)
+  - [0024 Hand-off amendments](adr/0024-hand-off-amendments.md)
+  - [0025 Hand off to another machine](adr/0025-hand-off-to-other-machines.md)
 - [Open questions](open-questions.md)
 
 # Background

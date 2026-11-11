@@ -65,15 +65,21 @@ impl Default for ChatSettings {
         Self {
             hotkey: "Ctrl+Alt+C".into(),
             default_model: "Opus".into(),
-            models: vec![
-                model("Opus", "claudeAgent", "claude-opus-5-5"),
-                model("Sol", "codex", "gpt-6.1-sol"),
-                model("Sonnet", "claudeAgent", "claude-sonnet-5-5"),
-                ChatModel {
-                    lite_provider: Some("piLite".into()),
-                    ..model("Qwen", "pi", "ollama/qwen3.8:27b-dflash2-nvfp4")
-                },
-            ],
+            models: {
+                let mut models = vec![
+                    model("Opus", "claudeAgent", "claude-opus-5-5"),
+                    model("Sol", "codex", "gpt-6.1-sol"),
+                    model("Sonnet", "claudeAgent", "claude-sonnet-5-5"),
+                ];
+                // The local Qwen runs on the Mac (docs/chat.md).
+                if cfg!(target_os = "macos") {
+                    models.push(ChatModel {
+                        lite_provider: Some("piLite".into()),
+                        ..model("Qwen", "pi", "ollama/qwen3.8:27b-dflash2-nvfp4")
+                    });
+                }
+                models
+            },
             t3: T3Settings::default(),
         }
     }
@@ -82,7 +88,11 @@ impl Default for ChatSettings {
 impl Default for T3Settings {
     fn default() -> Self {
         Self {
-            command: "~/.t3/bin/t3".into(),
+            command: if cfg!(windows) {
+                "~/.t3/bin/t3.cmd".into()
+            } else {
+                "~/.t3/bin/t3".into()
+            },
             project: "~/Atrium/chats".into(),
         }
     }

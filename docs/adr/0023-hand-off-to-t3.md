@@ -1,6 +1,6 @@
 # 0023: Hand off tasks to T3
 
-Status: Accepted (2026-11-11). Builds on [0014](0014-start-chat-from-a-capture.md)
+Status: Accepted (2026-11-11), amended by [0024](0024-hand-off-amendments.md). Builds on [0014](0014-start-chat-from-a-capture.md)
 (the popup's models and `t3 thread start`) and [0012](0012-connection-layer-and-code-mode.md)
 (the operation catalog). Replaces the Notion properties AI Autonomy,
 AI Status, AI Run ID and Result Thread.

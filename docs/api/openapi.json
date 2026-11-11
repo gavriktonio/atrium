@@ -722,6 +722,34 @@
         ],
         "type": "object"
       },
+      "FinishHandoffJob": {
+        "description": "`POST /v1/handoff/jobs/{id}/finish`: the machine says how it went:\nthe thread it started, or why it could not.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HandoffRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "FormOptions": {
         "description": "What the capture form can offer: only targets the hub can write to\n(a mapped data source in a writable account).",
         "properties": {
@@ -767,6 +795,275 @@
         ],
         "type": "object"
       },
+      "HandoffJob": {
+        "description": "A hand-off asked of a machine, and how it went.",
+        "properties": {
+          "error": {
+            "description": "Why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "machine_label": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/HandoffMode"
+          },
+          "model": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requested_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "requested_by": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/HandoffJobState"
+          },
+          "t3_tools": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "string"
+          },
+          "thread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskThread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set once it has started."
+          },
+          "warning": {
+            "description": "Started, but something after it went wrong.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "task",
+          "machine",
+          "machine_label",
+          "model",
+          "mode",
+          "t3_tools",
+          "state",
+          "requested_at",
+          "requested_by"
+        ],
+        "type": "object"
+      },
+      "HandoffJobRequest": {
+        "description": "`POST /v1/tasks/{ref}/handoff/request`: asks a machine to hand the\ntask off (ADR 0025).",
+        "properties": {
+          "machine": {
+            "description": "A machine's id from `handoff.machines`.",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/HandoffMode",
+            "default": "plan"
+          },
+          "model": {
+            "description": "A model label that machine offers.",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "repo": {
+            "description": "Run in this repository (one of the machine's places); none runs in\nT3's No project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "t3_tools": {
+            "default": true,
+            "description": "Keep T3's tools for a model that can run without them.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "model"
+        ],
+        "type": "object"
+      },
+      "HandoffJobState": {
+        "oneOf": [
+          {
+            "enum": [
+              "started",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "Waiting for the machine.",
+            "type": "string"
+          },
+          {
+            "const": "claimed",
+            "description": "The machine is starting the thread.",
+            "type": "string"
+          }
+        ]
+      },
+      "HandoffJobs": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/HandoffJob"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "type": "object"
+      },
+      "HandoffMachine": {
+        "description": "A machine that runs hand-offs: an Atrium app on a desktop with T3\n(ADR 0025). It reports itself every minute.",
+        "properties": {
+          "active_at": {
+            "description": "When someone last used it (keyboard or mouse), as of its last\nreport.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Made up by the app once and kept in its settings.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The machine's name (`DESKTOP-2TMRBUG`).",
+            "type": "string"
+          },
+          "models": {
+            "default": [],
+            "description": "The agents it can start (its `chat.models`).",
+            "items": {
+              "$ref": "#/components/schemas/HandoffModel"
+            },
+            "type": "array"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "os": {
+            "description": "`macos`, `windows`, `linux`.",
+            "type": "string"
+          },
+          "places": {
+            "default": [],
+            "description": "The repositories it has as T3 projects.",
+            "items": {
+              "$ref": "#/components/schemas/HandoffPlace"
+            },
+            "type": "array"
+          },
+          "seen_at": {
+            "description": "When it last reported; it is online when that was in the last\nthree minutes.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "os",
+          "seen_at",
+          "online"
+        ],
+        "type": "object"
+      },
+      "HandoffMode": {
+        "description": "What a hand-off asks the agent to do (ADR 0023).",
+        "oneOf": [
+          {
+            "const": "plan",
+            "description": "Post a plan and questions, then wait.",
+            "type": "string"
+          },
+          {
+            "const": "do",
+            "description": "Work through to a pull request.",
+            "type": "string"
+          },
+          {
+            "const": "research",
+            "description": "Find things out; write them into the task body; no code.",
+            "type": "string"
+          }
+        ]
+      },
+      "HandoffModel": {
+        "description": "One agent a machine offers.",
+        "properties": {
+          "label": {
+            "description": "Its label in the app (`Opus`).",
+            "type": "string"
+          },
+          "lite": {
+            "default": false,
+            "description": "It can run without T3's tools (`piLite`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
+      "HandoffPlace": {
+        "description": "A repository on a machine, as T3 knows it.",
+        "properties": {
+          "path": {
+            "description": "The folder on that machine.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository's key, lower case without scheme or `.git`\n(`github.com/gavriktonio/atrium`); a folder with several remotes\nis listed once per remote.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "path"
+        ],
+        "type": "object"
+      },
       "HandoffRequest": {
         "description": "Records that a task was handed off to an agent thread.",
         "properties": {
@@ -779,6 +1076,13 @@
           "link": {
             "description": "An `https://` link that opens the thread.",
             "type": "string"
+          },
+          "machine": {
+            "description": "The machine's label.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "model": {
             "type": [
@@ -962,6 +1266,40 @@
             "type": "object"
           },
           {
+            "description": "A hand-off asked of a machine changed state (ADR 0025).",
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "job": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/HandoffJobState"
+              },
+              "task": {
+                "type": "string"
+              },
+              "type": {
+                "const": "handoff.changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "job",
+              "machine",
+              "state",
+              "task",
+              "account"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Events were missed (a slow reader): reload what you show.",
             "properties": {
               "type": {
@@ -1010,6 +1348,59 @@
         },
         "required": [
           "capture"
+        ],
+        "type": "object"
+      },
+      "MachineReport": {
+        "description": "`PUT /v1/handoff/machines/{id}`: a machine reports itself.",
+        "properties": {
+          "active_at": {
+            "description": "When someone last used the machine.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "models": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HandoffModel"
+            },
+            "type": "array"
+          },
+          "os": {
+            "type": "string"
+          },
+          "places": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HandoffPlace"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "os"
+        ],
+        "type": "object"
+      },
+      "MachinesResponse": {
+        "properties": {
+          "machines": {
+            "description": "Online machines first, then by when they were last used.",
+            "items": {
+              "$ref": "#/components/schemas/HandoffMachine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machines"
         ],
         "type": "object"
       },
@@ -1339,6 +1730,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectRepo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The repository its tasks are handed off into (ADR 0025)."
           }
         },
         "required": [
@@ -1376,6 +1778,24 @@
           "id",
           "name",
           "targets"
+        ],
+        "type": "object"
+      },
+      "ProjectRepo": {
+        "description": "The repository a project's hand-offs run in, on whichever machine has\nit, in a new worktree from `base`.",
+        "properties": {
+          "base": {
+            "description": "The branch, tag or commit new worktrees start from.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "A repository key, as machines report it\n(`github.com/gavriktonio/atrium`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "base"
         ],
         "type": "object"
       },
@@ -2257,6 +2677,13 @@
             "description": "Opens the thread in T3 on any device (`https://app.t3.codes/threads/…`).",
             "type": "string"
           },
+          "machine": {
+            "description": "The machine it runs on (its label, `DESKTOP-2TMRBUG`), when known\n(ADR 0025).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "model": {
             "description": "The model's label in the app (`Opus`).",
             "type": [
@@ -2472,6 +2899,20 @@
             "description": "Archive (`true`) or restore (`false`) the project. An archived\nproject and its tasks, calendar entries and pages are hidden from\nevery device and agent unless asked for.",
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "base": {
+            "description": "Its base branch (`main` when not given).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "Set the repository hand-offs run in (`\"\"` clears it).",
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -2900,6 +3341,288 @@
         ],
         "x-atrium-effect": "read",
         "x-atrium-scope": "capture"
+      }
+    },
+    "/v1/handoff/jobs/{job}": {
+      "get": {
+        "description": "Scope: `tasks:read:<account>`. Effect: read.",
+        "operationId": "handoff.jobs.get",
+        "parameters": [
+          {
+            "description": "A hand-off job id.",
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One hand-off job: pending, claimed, started (with its thread) or failed (with the error)",
+        "tags": [
+          "handoff"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read:<account>"
+      }
+    },
+    "/v1/handoff/jobs/{job}/claim": {
+      "post": {
+        "description": "Scope: `tasks:write:<account>`. Effect: local.",
+        "operationId": "handoff.jobs.claim",
+        "parameters": [
+          {
+            "description": "A hand-off job id.",
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "The machine takes a pending job before it starts the thread; a second claim is refused (409)",
+        "tags": [
+          "handoff"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
+    "/v1/handoff/jobs/{job}/finish": {
+      "post": {
+        "description": "Scope: `tasks:write:<account>`. Effect: local.",
+        "operationId": "handoff.jobs.finish",
+        "parameters": [
+          {
+            "description": "A hand-off job id.",
+            "in": "path",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishHandoffJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "The machine says how a job went: the thread it started (recorded as the task's thread) or why it could not",
+        "tags": [
+          "handoff"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
+    "/v1/handoff/machines": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "handoff.machines",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachinesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "The machines that can start hand-offs: their models, the repositories they have, whether they are online and when they were last used",
+        "tags": [
+          "handoff"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
+      }
+    },
+    "/v1/handoff/machines/{machine}": {
+      "post": {
+        "description": "Scope: `tasks:write`. Effect: local.",
+        "operationId": "handoff.machines.report",
+        "parameters": [
+          {
+            "description": "A machine id from handoff.machines.",
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffMachine"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "A machine reports itself (the Atrium app does this every minute): its models, repositories and when it was last used",
+        "tags": [
+          "handoff"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "tasks:write"
+      }
+    },
+    "/v1/handoff/machines/{machine}/jobs": {
+      "get": {
+        "description": "Scope: `tasks:write`. Effect: read.",
+        "operationId": "handoff.jobs.pending",
+        "parameters": [
+          {
+            "description": "A machine id from handoff.machines.",
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffJobs"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "A machine's hand-off jobs waiting to start",
+        "tags": [
+          "handoff"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:write"
       }
     },
     "/v1/meetings": {
@@ -4203,6 +4926,61 @@
           }
         },
         "summary": "Record that a task was handed off to an agent thread (a T3 thread started from the Atrium app); it becomes the task's `thread` on every device (Notion is not changed)",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
+    "/v1/tasks/{ref}/handoff/request": {
+      "post": {
+        "description": "Scope: `tasks:write:<account>`. Effect: local.",
+        "operationId": "tasks.handoff.request",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Ask a machine (an Atrium app with T3, from `handoff.machines`) to hand the task off: it starts the T3 thread and records it; follow the job with `handoff.jobs.get` or the `handoff.changed` event",
         "tags": [
           "tasks"
         ],

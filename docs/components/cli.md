@@ -62,8 +62,9 @@ JSON on a terminal and one line of JSON otherwise (or with `--compact`).
 ### Tables for agents that read
 `atrium today`, `atrium tasks list` and `atrium tasks review` also take `--format table`: one
 tab-separated line per task (`id`, `status`, `priority`, `due`,
-`assignees`, `updated`, `title`, plus `project` when the tasks span
-several), then `#` notes, for example when more tasks matched than
+`assignees`, `updated`, `title`, `url`, plus `project` when the tasks
+span several), then `#` notes, among them that agents should name a task
+to the user by its title linked to its `url`, not by its key, for example when more tasks matched than
 `--limit` or when `--due-before` left out undated tasks. The JSON is for
 `jq` pipelines; the table is for agents that read the list. It is about a
 fifth of the tokens: the 170 tasks of one work project are 32.7k tokens as

@@ -146,7 +146,7 @@ struct ShownThread {
 
 /// The link that opens a thread in T3 (`t3 thread show`). Blocking.
 pub(crate) fn thread_link(command: &str, thread: &str) -> Result<String, String> {
-    let out = Command::new(command)
+    let out = crate::machine::command(command)
         .args(["thread", "show", thread, "--messages", "0", "--json"])
         .stdin(Stdio::null())
         .output()
@@ -169,7 +169,7 @@ pub(crate) fn thread_link(command: &str, thread: &str) -> Result<String, String>
 /// Starts a T3 thread and returns its id. Blocking: run it off the main
 /// thread.
 pub(crate) fn start_t3(command: &str, args: &[String], message: &str) -> Result<String, String> {
-    let mut child = Command::new(command)
+    let mut child = crate::machine::command(command)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

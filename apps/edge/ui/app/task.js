@@ -68,7 +68,7 @@ export function TaskPane({ task: t, ctx, onClose }) {
       ${t.project ? html`<button class="lnk ell" onClick=${() => t.project && ctx.openProject(t.project)}>${P.name}</button>` : html`<span>No project</span>`}
       <span class="grow"></span>
       <${PendingTag} mark=${ctx.mark(t.ref)} />
-      ${t.thread && html`<button class="mini" title=${`The thread this task was handed off to${t.thread.model ? `, with ${t.thread.model}` : ""}, started ${ago(t.thread.started_at)}`}
+      ${t.thread && html`<button class="mini" title=${`The thread this task was handed off to${t.thread.model ? `, with ${t.thread.model}` : ""}${t.thread.machine ? `, on ${t.thread.machine}` : ""}, started ${ago(t.thread.started_at)}`}
         onClick=${() => t.thread && ctx.open(t.thread.link)}>Open in T3</button>`}
       ${ctx.handoff && !ro && !t.ref.startsWith("new:") && html`<button class="mini" title="Hand the task off to an agent in T3 (H)" onClick=${() => ctx.handoff?.(t)}>Hand off</button>`}
       ${t.url && html`<button class="ib" title="Open in Notion" aria-label="Open in Notion" onClick=${() => t.url && ctx.open(t.url)}>${ICON.ext}</button>`}

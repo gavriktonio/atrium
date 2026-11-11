@@ -35,8 +35,9 @@ use anyhow::{Context, bail};
 use atrium_client::{ClientError, HubClient, segment};
 use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteTaskQuery,
-    MeetingListQuery, ProjectsQuery, TaskItem, TaskListQuery, TaskReview, TaskReviewQuery,
-    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
+    HandoffJobRequest, HandoffJobState, HandoffMode, MeetingListQuery, ProjectsQuery, TaskItem,
+    TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest, UpdateProjectRequest,
+    UpdateTaskRequest,
 };
 use atrium_core::model::{EventKind, Priority, TaskStatus};
 use atrium_core::suggestion::SuggestionStatus;
@@ -126,6 +127,9 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Hand tasks off to agents in T3 on any machine with the Atrium app.
+    #[command(subcommand)]
+    Handoff(HandoffCommand),
     /// Calendar entries: list, read, create, change, delete (meetings.*).
     #[command(subcommand)]
     Meetings(MeetingsCommand),
@@ -410,6 +414,60 @@ enum ProjectsCommand {
         /// A project id from `atrium projects --include-archived`.
         project: String,
     },
+    /// Set the repository the project's hand-offs run in, on whichever
+    /// machine has it (`atrium handoff machines` lists them).
+    Repo {
+        /// A project id from `atrium projects`.
+        project: String,
+        /// A repository key (`github.com/me/garden`); `""` clears it.
+        repo: String,
+        /// The branch new worktrees start from (default main).
+        #[arg(long)]
+        base: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HandoffCommand {
+    /// The machines that can start hand-offs: online or not, last used,
+    /// their models and repositories (handoff.machines).
+    Machines,
+    /// Ask a machine to hand a task off to an agent in T3
+    /// (tasks.handoff.request).
+    Start {
+        /// The task's key, ref, Notion URL or page id.
+        task_ref: String,
+        /// The machine's label or id (default: the one used last).
+        #[arg(long)]
+        machine: Option<String>,
+        /// A model label the machine offers (default: its first).
+        #[arg(long)]
+        model: Option<String>,
+        /// plan (the default), do or research.
+        #[arg(long, value_enum, default_value_t = ModeArg::Plan)]
+        mode: ModeArg,
+        #[arg(long, default_value = "")]
+        note: String,
+        /// Run in this repository (default: the project's, when the
+        /// machine has it); none with --no-project.
+        #[arg(long, conflicts_with = "no_project")]
+        repo: Option<String>,
+        /// Run in T3's No project.
+        #[arg(long)]
+        no_project: bool,
+        /// Wait up to a minute for the thread to start.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// One hand-off job (handoff.jobs.get).
+    Job { id: i64 },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ModeArg {
+    Plan,
+    Do,
+    Research,
 }
 
 #[derive(Subcommand)]
@@ -725,7 +783,8 @@ fn task_table(tasks: &[TaskItem], ids: &[String], notes: &[String]) -> String {
 
 /// A header and one tab-separated line per task. A project column appears
 /// when the tasks span several projects; `extra` adds a named column
-/// before the title.
+/// before the title. The Notion link comes last, so agents can link the
+/// tasks they name.
 fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])>) -> Vec<String> {
     let projects: BTreeSet<_> = tasks.iter().map(|t| t.project.as_deref()).collect();
     let with_project = projects.len() > 1;
@@ -736,7 +795,7 @@ fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])
     if let Some((name, _)) = extra {
         head.push(name);
     }
-    head.push("title");
+    head.extend(["title", "url"]);
     let mut lines = vec![head.join("\t")];
     for (i, (t, id)) in tasks.iter().zip(ids).enumerate() {
         let mut row = vec![
@@ -754,6 +813,7 @@ fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])
             row.push(cell(values.get(i).map_or("", String::as_str)));
         }
         row.push(cell(&t.title));
+        row.push(cell(t.url.as_deref().unwrap_or_default()));
         lines.push(row.join("\t"));
     }
     lines
@@ -767,6 +827,7 @@ fn table_notes(tasks: &[TaskItem]) -> Vec<String> {
         lines.push(
             "# id is the task's key: pass it to `atrium tasks get` or `atrium tasks update`".into(),
         );
+        lines.push("# to the user, name a task by its title, linked to its url".into());
     }
     let read_only: BTreeSet<String> = tasks
         .iter()
@@ -1061,14 +1122,100 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Projects {
             command: Some(c), ..
         } => {
-            let (project, archived) = match c {
-                ProjectsCommand::Archive { project } => (project, true),
-                ProjectsCommand::Restore { project } => (project, false),
-            };
-            let req = UpdateProjectRequest {
-                archived: Some(archived),
+            let (project, req) = match c {
+                ProjectsCommand::Archive { project } => (
+                    project,
+                    UpdateProjectRequest {
+                        archived: Some(true),
+                        ..UpdateProjectRequest::default()
+                    },
+                ),
+                ProjectsCommand::Restore { project } => (
+                    project,
+                    UpdateProjectRequest {
+                        archived: Some(false),
+                        ..UpdateProjectRequest::default()
+                    },
+                ),
+                ProjectsCommand::Repo {
+                    project,
+                    repo,
+                    base,
+                } => (
+                    project,
+                    UpdateProjectRequest {
+                        repo: Some(repo),
+                        base,
+                        ..UpdateProjectRequest::default()
+                    },
+                ),
             };
             out.print(&hub.update_project(&project, &req).await?)?;
+        }
+        Command::Handoff(HandoffCommand::Machines) => out.print(&hub.handoff_machines().await?)?,
+        Command::Handoff(HandoffCommand::Job { id }) => out.print(&hub.handoff_job(id).await?)?,
+        Command::Handoff(HandoffCommand::Start {
+            task_ref,
+            machine,
+            model,
+            mode,
+            note,
+            repo,
+            no_project,
+            wait,
+        }) => {
+            let machines = hub.handoff_machines().await?.machines;
+            let m = match &machine {
+                Some(want) => machines
+                    .iter()
+                    .find(|m| &m.id == want || m.label.eq_ignore_ascii_case(want)),
+                None => machines.iter().find(|m| m.online),
+            }
+            .ok_or_else(|| {
+                anyhow::anyhow!("no such machine online; `atrium handoff machines` lists them")
+            })?;
+            let repo = if no_project {
+                None
+            } else if repo.is_some() {
+                repo
+            } else {
+                let task = hub.get_task(&task_ref).await?;
+                let projects = hub.projects().await?.projects;
+                task.project
+                    .and_then(|p| projects.into_iter().find(|x| x.id == p))
+                    .and_then(|p| p.repo)
+                    .map(|r| r.repo)
+                    .filter(|r| m.places.iter().any(|x| &x.repo == r))
+            };
+            let model = model
+                .or_else(|| m.models.first().map(|x| x.label.clone()))
+                .ok_or_else(|| anyhow::anyhow!("{} offers no models", m.label))?;
+            let req = HandoffJobRequest {
+                machine: m.id.clone(),
+                model,
+                mode: match mode {
+                    ModeArg::Plan => HandoffMode::Plan,
+                    ModeArg::Do => HandoffMode::Do,
+                    ModeArg::Research => HandoffMode::Research,
+                },
+                note,
+                repo,
+                t3_tools: true,
+            };
+            let mut job = hub.request_handoff(&task_ref, &req).await?;
+            if wait {
+                for _ in 0..60 {
+                    if matches!(
+                        job.state,
+                        HandoffJobState::Started | HandoffJobState::Failed
+                    ) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    job = hub.handoff_job(job.id).await?;
+                }
+            }
+            out.print(&job)?;
         }
         Command::Database { db_ref } => out.print(&hub.database(&db_ref).await?)?,
         Command::Suggest(a) => {
@@ -1407,10 +1554,11 @@ mod tests {
         let table = task_table(&tasks, &ids, &["a note".into()]);
         assert_eq!(
             table,
-            "id\tstatus\tpriority\tdue\tassignees\tupdated\ttitle\n\
-             VOP-12\tin_progress\thigh\t-\tivan-sakal,balsa\t2026-11-09\tReal time multiplayer\n\
-             XRI-3\t-\t-\t2026-11-30\t-\t2026-11-09\tOpera scene\n\
+            "id\tstatus\tpriority\tdue\tassignees\tupdated\ttitle\turl\n\
+             VOP-12\tin_progress\thigh\t-\tivan-sakal,balsa\t2026-11-09\tReal time multiplayer\thttps://app.notion.com/p/x\n\
+             XRI-3\t-\t-\t2026-11-30\t-\t2026-11-09\tOpera scene\thttps://app.notion.com/p/x\n\
              # id is the task's key: pass it to `atrium tasks get` or `atrium tasks update`\n\
+             # to the user, name a task by its title, linked to its url\n\
              # read-only, writes are refused: XRI-…\n\
              # a note"
         );
@@ -1421,9 +1569,11 @@ mod tests {
         ];
         let table = task_table(&mixed, &["a".into(), "b".into()], &[]);
         assert!(
-            table.starts_with("id\tstatus\tpriority\tdue\tassignees\tupdated\tproject\ttitle\n")
+            table.starts_with(
+                "id\tstatus\tpriority\tdue\tassignees\tupdated\tproject\ttitle\turl\n"
+            )
         );
-        assert!(table.contains("\tlife\tLaundry"), "{table}");
+        assert!(table.contains("\tlife\tLaundry\t"), "{table}");
         assert_eq!(task_table(&[], &[], &[]), "# no tasks match");
     }
 
@@ -1459,12 +1609,13 @@ mod tests {
              16 without a due date, 7 unassigned\n\
              # open per person: veljko 2 (1 in progress)\n\
              # flagged: stale = no edit for 30+ days, idle_* = no edit for 14+ days\n\
-             id\tstatus\tpriority\tdue\tassignees\tupdated\twarnings\ttitle\n\
-             VOP-7\ttodo\thigh\t-\tveljko\t2026-11-09\tstale,idle_priority\tVoice chat\n\
+             id\tstatus\tpriority\tdue\tassignees\tupdated\twarnings\ttitle\turl\n\
+             VOP-7\ttodo\thigh\t-\tveljko\t2026-11-09\tstale,idle_priority\tVoice chat\thttps://app.notion.com/p/x\n\
              # done or cancelled, last edited in the last 14 days:\n\
-             id\tstatus\tpriority\tdue\tassignees\tupdated\ttitle\n\
-             VOP-2\tdone\t-\t-\t-\t2026-11-09\tMovement\n\
-             # id is the task's key: pass it to `atrium tasks get` or `atrium tasks update`"
+             id\tstatus\tpriority\tdue\tassignees\tupdated\ttitle\turl\n\
+             VOP-2\tdone\t-\t-\t-\t2026-11-09\tMovement\thttps://app.notion.com/p/x\n\
+             # id is the task's key: pass it to `atrium tasks get` or `atrium tasks update`\n\
+             # to the user, name a task by its title, linked to its url"
         );
     }
 
