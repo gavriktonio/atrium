@@ -710,9 +710,9 @@ pub fn handoff_task(api: &Api, p: &Principal, r: &str, req: HandoffRequest) -> R
     if too_long(&model, MAX_KEY) || too_long(&branch, MAX_KEY) {
         return bad(format!("model and branch are at most {MAX_KEY} characters"));
     }
-    if api.tasks.get(&source)?.is_none() {
+    let Some(task) = api.tasks.get(&source)? else {
         return Err(Error::NotFound(format!("no task {r}")));
-    }
+    };
     let thread = TaskThread {
         thread_id,
         link,
@@ -728,7 +728,13 @@ pub fn handoff_task(api: &Api, p: &Principal, r: &str, req: HandoffRequest) -> R
         database: database_ref(&source.container),
         task: Some(task_ref(&source)),
     });
-    get_task(api, p, &task_ref(&source))
+    // Answered like a write: the write scope is enough to see the task.
+    let key = api.tasks.keys_of([&source])?.into_values().next();
+    Ok(TaskItem {
+        key,
+        thread: Some(thread),
+        ..item(api, &task)
+    })
 }
 
 /// A task's page body, read from its source now.

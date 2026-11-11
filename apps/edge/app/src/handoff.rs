@@ -48,8 +48,20 @@ pub async fn dash_handoff(app: AppHandle, request: StartHandoff) -> Result<Hando
             "{folder} does not exist: change it in Settings → Capture and keys → Hand off to T3"
         ));
     }
-    let previous = task.thread.as_ref().and_then(|t| t.branch.as_deref());
-    let branch = target.map(|_| handoff::branch(&task, previous));
+    // Names already in use: the repository's task branches (also from a
+    // hand-off the hub never recorded) and the last recorded one.
+    let mut taken = match target {
+        Some(_) => {
+            let f = folder.clone();
+            tauri::async_runtime::spawn_blocking(move || task_branches(&f))
+                .await
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    taken.extend(task.thread.as_ref().and_then(|t| t.branch.clone()));
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    let branch = target.map(|_| handoff::branch(&task, &taken));
     let base = target.map(|t| t.base.as_str());
     let worktree = base.zip(branch.as_deref());
     let project = request
@@ -123,4 +135,25 @@ pub async fn dash_handoff(app: AppHandle, request: StartHandoff) -> Result<Hando
         branch,
         warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
     })
+}
+
+/// The repository's local `task/…` branches; none when it can't be read
+/// (then `t3` reports a clash).
+fn task_branches(folder: &str) -> Vec<String> {
+    let out = Command::new("git")
+        .args([
+            "-C",
+            folder,
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/task/",
+        ])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
 }

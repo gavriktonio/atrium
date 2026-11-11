@@ -58,7 +58,7 @@ thread starts, and doesn't change it after that.
 Settings → Capture and keys → **Hand off to T3**: each project's folder
 and base branch. A project with a folder works in that repository, in a
 new worktree on `task/<key>-<slug>` (`task/tas-200-alcohol-and-water`);
-handing the same task off again makes `-2`, `-3`. Other projects run in
+when that branch exists already, the next free `-2`, `-3`. Other projects run in
 the chats project (`chat.t3.project`), without a worktree. The agents and
 the `t3` command are Start chat's, in the same pane. In `edge.yaml`:
 
@@ -89,8 +89,10 @@ link. From a shell: `atrium tasks get TAS-200 | jq .thread`.
 - **A `t3` error about the project**: the folder is not a T3 project
   (`t3 project add`, above). About the provider or model: see
   [Chat from a capture](chat.md#troubleshooting).
-- **A `t3` error about the branch**: the branch exists already, from a
-  hand-off the hub didn't record. Delete it or hand off again.
+- **A `t3` error about the branch**: the app skips the repository's
+  local `task/…` branches and the last recorded one, so this means a
+  remote-only branch or a folder git couldn't read. Delete the branch, or
+  hand off again.
 - **"Started in T3, but the hub did not record the thread"**: the hub was
   unreachable or refused it. The thread runs; the task has no Open in T3
   button. Hand off again later, or open the thread from T3.

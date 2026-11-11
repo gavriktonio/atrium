@@ -140,9 +140,9 @@ pub fn slug(title: &str) -> String {
 }
 
 /// The branch for a code task: `task/<key>-<slug>` (the ref's last part
-/// without a key), with `-2`, `-3`, … when `previous` (the task's last
-/// hand-off) already used that name.
-pub fn branch(task: &TaskItem, previous: Option<&str>) -> String {
+/// without a key), with `-2`, `-3`, … while the name is `taken`: by the
+/// repository's branches or the task's last recorded hand-off.
+pub fn branch(task: &TaskItem, taken: &[&str]) -> String {
     let id = task.key.clone().unwrap_or_else(|| {
         let tail = task.task_ref.rsplit(':').next().unwrap_or_default();
         tail.chars()
@@ -155,20 +155,13 @@ pub fn branch(task: &TaskItem, previous: Option<&str>) -> String {
     if !s.is_empty() {
         name = format!("{name}-{s}");
     }
-    let Some(prev) = previous else {
+    if !taken.contains(&name.as_str()) {
         return name;
-    };
-    if prev == name {
-        return format!("{name}-2");
     }
-    match prev
-        .strip_prefix(&name)
-        .and_then(|r| r.strip_prefix('-'))
-        .and_then(|n| n.parse::<u32>().ok())
-    {
-        Some(n) => format!("{name}-{}", n + 1),
-        None => name,
-    }
+    (2u32..)
+        .map(|n| format!("{name}-{n}"))
+        .find(|b| !taken.contains(&b.as_str()))
+        .expect("a free suffix")
 }
 
 /// The thread's title: the task's key and title, shortened.
@@ -321,15 +314,15 @@ mod tests {
     #[test]
     fn branches_are_named_after_the_key_and_count_up() {
         let t = task(Some("TAS-200"), "Alcohol and water");
-        assert_eq!(branch(&t, None), "task/tas-200-alcohol-and-water");
-        let first = branch(&t, None);
-        assert_eq!(branch(&t, Some(&first)), format!("{first}-2"));
-        assert_eq!(
-            branch(&t, Some(&format!("{first}-2"))),
-            format!("{first}-3")
-        );
-        assert_eq!(branch(&t, Some("task/other")), first);
-        assert_eq!(branch(&task(None, "Hi"), None), "task/415f1078-hi");
+        let first = branch(&t, &[]);
+        assert_eq!(first, "task/tas-200-alcohol-and-water");
+        let second = format!("{first}-2");
+        assert_eq!(branch(&t, &[&first]), second);
+        assert_eq!(branch(&t, &[&first, &second]), format!("{first}-3"));
+        // A branch left by a hand-off the hub never recorded is skipped too.
+        assert_eq!(branch(&t, &["task/other", &first]), second);
+        assert_eq!(branch(&t, &["task/other"]), first);
+        assert_eq!(branch(&task(None, "Hi"), &[]), "task/415f1078-hi");
     }
 
     #[test]

@@ -29,23 +29,27 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
   /** @type {Hit[]} */
   const out = [];
   const st = ctx.sel?.kind === "task" ? m.task(ctx.sel.ref) : undefined;
-  if (st && st.writable) {
+  if (st) {
     /** @type {[string, () => void][]} */
-    const acts = [
-      [isOpen(st.status) ? "Mark done" : "Reopen", () => ctx.finish(st)],
-      ["Set a date…", () => rowFor("t-due")],
-      ["Set the priority…", () => rowFor("t-pri")],
-      ["Change the status…", () => rowFor("t-status")],
-      ["Move to project…", () => rowFor("t-move")],
-    ];
-    if (m.project(st.project).people.length) acts.push(["Assign…", () => rowFor("t-who")]);
-    const handoff = ctx.handoff;
-    if (handoff) acts.push(["Hand off to T3…", () => handoff(st)]);
+    const acts = [];
+    if (st.writable) {
+      acts.push(
+        [isOpen(st.status) ? "Mark done" : "Reopen", () => ctx.finish(st)],
+        ["Set a date…", () => rowFor("t-due")],
+        ["Set the priority…", () => rowFor("t-pri")],
+        ["Change the status…", () => rowFor("t-status")],
+        ["Move to project…", () => rowFor("t-move")],
+      );
+      if (m.project(st.project).people.length) acts.push(["Assign…", () => rowFor("t-who")]);
+      const handoff = ctx.handoff;
+      if (handoff) acts.push(["Hand off to T3…", () => handoff(st)]);
+    }
+    // A recorded thread opens even when the account is read-only now.
     if (st.thread) {
       const link = st.thread.link;
       acts.push(["Open its T3 thread", () => ctx.open(link)]);
     }
-    acts.push(["Delete the task", () => ctx.remove(st)]);
+    if (st.writable) acts.push(["Delete the task", () => ctx.remove(st)]);
     for (const [l, run] of acts) if (hit(l)) out.push({ ic: html`<${StatusBox} s=${st.status ?? "todo"} sm />`, l, hint: out.length ? "the same task" : short(st.title, 30), run });
   }
   for (const [v, l] of /** @type {[import("./parts.js").Screen, string][]} */ ([["today", "Today"], ["inbox", "Inbox"], ["tasks", "Tasks"], ["calendar", "Calendar"], ["review", "Review"], ["settings", "Settings"]])) {

@@ -1036,6 +1036,15 @@ async fn a_hand_off_shows_its_thread_on_every_read() {
         .collect();
     assert_eq!(threads.iter().filter(|t| !t.is_null()).count(), 1);
 
+    // The write scope alone is enough, for recording and for the answer.
+    let write_only = s.token("script", &["tasks:write:personal"]);
+    let third = json!({ "thread_id": "mcp:w", "link": "https://app.t3.codes/threads/env/mcp%3Aw" });
+    let (status, task) = s
+        .call("POST", "/v1/tasks/TAS-1/handoff", &write_only, Some(third))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    assert_eq!(task["thread"]["started_by"], "script");
+
     // The latest hand-off wins.
     let again =
         json!({ "thread_id": "mcp:def", "link": "https://app.t3.codes/threads/env/mcp%3Adef" });
