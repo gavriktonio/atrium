@@ -18,6 +18,7 @@
   - [Capture probe](capture-probe.md)
 - [Client and CLI](components/cli.md)
 - [Calendars and meetings](components/calendar.md)
+- [Time tracking](components/time-tracking.md)
 
 # Guides
 
@@ -51,6 +52,7 @@
   - [0020 Archived projects on the hub](adr/0020-archived-projects-on-the-hub.md)
   - [0021 Rich page bodies and a block editor](adr/0021-rich-page-bodies.md)
   - [0023 Hand off tasks to T3](adr/0023-hand-off-to-t3.md)
+  - [0026 Time tracking from Toggl](adr/0026-time-tracking-from-toggl.md)
 - [Open questions](open-questions.md)
 
 # Background

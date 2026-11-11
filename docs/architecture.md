@@ -98,8 +98,9 @@ A connector is a package exporting a manifest:
 
 The core never imports a specific connector. Planned first connectors:
 `notion` (multi-workspace, multi-database), `google-calendar` (multi-account),
-`gmail`, `openwhispr` (on the edge agent). Later: `discord`, `toggl`,
-`linear`, `github`, ...
+`gmail`, `openwhispr` (on the edge agent), and `toggl` (read-only, for
+[time tracking](components/time-tracking.md)). Later: `discord`, `linear`,
+`github`, ...
 
 ### Property mapping
 Each Notion data source gets a declarative mapping file:
