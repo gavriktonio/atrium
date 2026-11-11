@@ -18,9 +18,10 @@ use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectsResponse,
-    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
-    TodayResponse, UpdateMeetingRequest, UpdateTaskRequest, WriteResult,
+    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery,
+    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
+    WriteResult,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -64,7 +65,7 @@ impl Method {
 pub enum Effect {
     /// Changes nothing.
     Read,
-    /// Changes only the hub's own state (suggestions).
+    /// Changes only the hub's own state (suggestions, archived projects).
     Local,
     /// Writes to an external system, through the outbox and the audit log.
     External,
@@ -252,14 +253,29 @@ pub const OPS: &[Op] = &[
         ),
         inline::<DeleteTaskQuery>,
     ),
-    op(
-        "projects.list",
-        Get,
-        "/v1/projects",
-        "tasks:read",
-        Read,
-        Json(s::<ProjectsResponse>),
-        "Projects, their task databases (with refs, writability and status options) and people",
+    query(
+        op(
+            "projects.list",
+            Get,
+            "/v1/projects",
+            "tasks:read",
+            Read,
+            Json(s::<ProjectsResponse>),
+            "Projects, their task databases (with refs, writability and status options) and people; archived projects only with include_archived",
+        ),
+        inline::<ProjectsQuery>,
+    ),
+    body(
+        op(
+            "projects.update",
+            Patch,
+            "/v1/projects/{project}",
+            "tasks:write:<account>",
+            Local,
+            Json(s::<ProjectInfo>),
+            "Archive or restore a project the user asked to: an archived project, its tasks, calendar entries and pages are hidden from every list unless asked for (Notion is not changed)",
+        ),
+        s::<UpdateProjectRequest>,
     ),
     op(
         "databases.get",
@@ -476,6 +492,11 @@ fn path_param(name: &str) -> Value {
             "name": "id", "in": "path", "required": true,
             "description": "A suggestion id.",
             "schema": { "type": "string", "format": "uuid" }
+        }),
+        "project" => json!({
+            "name": "project", "in": "path", "required": true,
+            "description": "A project id from projects.list.",
+            "schema": { "type": "string" }
         }),
         other => panic!("path parameter {{{other}}} is not described in ops::path_param"),
     }

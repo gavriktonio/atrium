@@ -81,6 +81,14 @@ async fn hybrid_search_finds_and_filters() {
     assert!(hits.iter().all(|h| h.project.as_deref() == Some("harbor")));
     assert_eq!(hits.len(), 2);
 
+    let mut without = q("pricing invoice");
+    without.exclude_projects = vec!["harbor".into()];
+    let hits = kb.search(&without).await.unwrap();
+    assert!(hits.iter().all(|h| h.project.as_deref() != Some("harbor")));
+    without.exclude_projects = vec!["pixengine".into()];
+    let hits = kb.search(&without).await.unwrap();
+    assert_eq!(hits.len(), 2, "documents of other projects remain");
+
     let mut by_source = q("pricing invoice October");
     by_source.sources = vec!["email".into()];
     let hits = kb.search(&by_source).await.unwrap();

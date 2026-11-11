@@ -109,19 +109,20 @@ the meantime is refused instead of overwritten.
 | Command | Operation |
 |---|---|
 | `atrium today [--format table]` | `tasks.today` |
-| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --text --limit --format table]` | `tasks.list` |
+| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --include-archived --text --limit --format table]` | `tasks.list` |
 | `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
 | `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get`, with the other properties |
 | `atrium tasks body <key or ref> [--markdown]` | `tasks.body` |
 | `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
 | `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
 | `atrium tasks delete <key or ref> [--expect-title --idempotency-key]` | `tasks.delete`: to Notion's trash |
-| `atrium projects` | `projects.list` (with each database's `statuses`) |
+| `atrium projects [--include-archived]` | `projects.list` (with each database's `statuses`; archived projects only when asked) |
+| `atrium projects archive\|restore <id>` | `projects.update`: hide a project on every device and from agents, or show it again |
 | `atrium database <ref>` | `databases.get`: every property, its type, field, writability and options |
 | `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
 | `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |
-| `atrium search <words> [--project --limit]` | `knowledge.search` |
-| `atrium meetings list [--from --to \| --days N --account --project --kind --calendar --text --limit]` | `meetings.list` |
+| `atrium search <words> [--project --include-archived --limit]` | `knowledge.search` |
+| `atrium meetings list [--from --to \| --days N --account --project --kind --calendar --text --include-archived --limit]` | `meetings.list` |
 | `atrium meetings get <ref>` | `meetings.get` |
 | `atrium meetings create --title ... --calendar <ref> (--start <rfc3339> [--end] \| --date [--end-date]) [--timezone --kind --project --attendee --location --body \| --body-file - --idempotency-key]` | `meetings.create` |
 | `atrium meetings update <ref> [--title --start --end --date --end-date --kind --project \| --clear-project --location \| --clear-location --attendee \| --clear-attendees]` | `meetings.update` |

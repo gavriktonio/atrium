@@ -136,14 +136,26 @@ with `ask` shows macOS's prompt and opens System Settings. The menu bar's
 (`app.html#settings/capture`, or a `route` event to an open window).
 
 ### Preferences
-How projects are shown (alias, icon, colour, group, archived) and the
-display settings (theme, rows, Today's sections, week start, calendars
-shown, the project filter) are read and saved with `dash_prefs` and
+How projects are shown (alias, icon, colour, group) and the display
+settings (theme, rows, Today's sections, week start, calendars shown, the
+project filter) are read and saved with `dash_prefs` and
 `dash_save_prefs` (`prefs:changed` follows). They live in `prefs.json`
 in the app's data folder, behind the `PrefsStore` trait
 (`client/src/prefs.rs`), until the hub can store them for every device
 ([ADR 0018](../adr/0018-dashboard-redesign.md)). Nothing there changes
-Notion; an archived project is hidden everywhere in the app.
+Notion.
+
+### Archived projects
+Archiving is kept on the hub, so every device and agent hides the same
+projects ([ADR 0020](../adr/0020-archived-projects-on-the-hub.md)).
+Settings → Projects archives and restores with `dash_archive_project`, a
+queued write (`projects.update`) that shows at once, waits while offline
+and has Undo. The Projects view is read with `include_archived=true`, so
+Settings can list archived projects; every other view gets what the hub
+returns, without them, and the screens hide archived projects as well.
+`project.changed` refreshes every view. On start, projects still marked
+archived in `prefs.json` (from before) are archived on the hub once and
+cleared from the file.
 
 ### Layout
 Three widths from the window's width: the phone under 700 px (tabs, menus

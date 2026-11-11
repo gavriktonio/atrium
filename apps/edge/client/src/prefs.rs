@@ -1,11 +1,16 @@
 //! How the dashboard shows projects (a shorter name, an icon, a colour, a
-//! group, archived) and its display settings (theme, rows, Today's
-//! sections, ...). Nothing here changes Notion.
+//! group) and its display settings (theme, rows, Today's sections, ...).
+//! Nothing here changes Notion.
 //!
-//! The project settings are meant to live on the hub, so every device
-//! shows the same. Until the hub has a preferences API they are kept on
-//! this device ([`FilePrefs`]); the UI only sees [`PrefsStore`], which a
-//! hub-backed store can implement later (ADR 0018).
+//! Archiving is not here: the hub keeps it, so every device and agent
+//! hides the same projects (`projects.update`, ADR 0020). Projects
+//! archived on this device before that are handed to the hub once with
+//! [`take_archived`].
+//!
+//! The other project settings are meant to live on the hub too. Until the
+//! hub has a preferences API they are kept on this device ([`FilePrefs`]);
+//! the UI only sees [`PrefsStore`], which a hub-backed store can implement
+//! later (ADR 0018).
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -52,7 +57,8 @@ pub struct ProjectPrefs {
     /// A [`ProjectGroup`] id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
-    /// Hidden everywhere in the app.
+    /// Archived on this device, from before the hub kept archiving; read
+    /// only to hand it to the hub ([`take_archived`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
 }
@@ -96,6 +102,28 @@ impl Prefs {
         self.projects.retain(|_, p| !p.is_default());
         self
     }
+}
+
+/// The projects archived on this device before the hub kept archiving:
+/// clears them here and answers their ids, to archive on the hub. Nothing
+/// is saved when there are none.
+pub fn take_archived(store: &dyn PrefsStore) -> io::Result<Vec<ProjectId>> {
+    let mut prefs = store.load();
+    let ids: Vec<ProjectId> = prefs
+        .projects
+        .iter()
+        .filter(|(_, p)| p.archived)
+        .map(|(id, _)| id.clone())
+        .collect();
+    if !ids.is_empty() {
+        for id in &ids {
+            if let Some(p) = prefs.projects.get_mut(id) {
+                p.archived = false;
+            }
+        }
+        store.save(prefs)?;
+    }
+    Ok(ids)
 }
 
 /// Where the preferences are kept.
@@ -206,6 +234,27 @@ mod tests {
         );
         assert_eq!(saved.ui["theme"], "dark");
         assert_eq!(saved.kept, "device");
+    }
+
+    #[test]
+    fn archiving_kept_on_the_device_is_taken_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FilePrefs::new(dir.path().join("prefs.json"));
+        let prefs: Prefs = serde_json::from_value(json!({
+            "projects": {
+                "old": { "archived": true },
+                "xr": { "archived": true, "alias": "XR" },
+                "live": { "icon": "star" },
+            },
+        }))
+        .unwrap();
+        store.save(prefs).unwrap();
+        assert_eq!(take_archived(&store).unwrap(), ["old", "xr"]);
+        let left = store.load();
+        assert!(!left.projects.contains_key("old"), "nothing else was set");
+        assert_eq!(left.projects["xr"].alias.as_deref(), Some("XR"));
+        assert!(left.projects.values().all(|p| !p.archived));
+        assert!(take_archived(&store).unwrap().is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // @ts-check
 // What every screen derives from the cached views and the preferences:
-// projects as Atrium shows them (alias, icon, colour, group, archived), the
+// projects as Atrium shows them (alias, icon, colour, group; archived comes
+// from the hub), the
 // sidebar's tree of accounts, groups and projects, the project filter,
 // whose task is whose, and one list of every known task.
 
@@ -40,7 +41,7 @@ export function projectsOf(infos, dbs, prefs) {
       icon: pref.icon ?? "",
       color: pref.color ?? hue(p.id),
       group: pref.group && prefs.groups.some((g) => g.id === pref.group) ? pref.group : "",
-      archived: !!pref.archived,
+      archived: !!p.archived,
       people: p.people ?? [],
       databases: p.databases,
       writable: own.some((d) => d.writable),

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use atrium_core::api::{
     CreateMeetingRequest, CreateTaskRequest, DeleteTaskQuery, MeetingWriteResult,
-    UpdateMeetingRequest, UpdateTaskRequest, WriteStatus,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -60,6 +60,12 @@ pub enum Write {
         meeting_ref: String,
         idempotency_key: String,
     },
+    /// `projects.update`: archive or restore a project on the hub, for
+    /// every device. Setting the same value again changes nothing.
+    UpdateProject {
+        project: String,
+        change: UpdateProjectRequest,
+    },
 }
 
 /// The placeholder ref of an entry being created with `key`.
@@ -81,7 +87,8 @@ impl Write {
         )
     }
 
-    /// What the write is about: a task ref or a suggestion id.
+    /// What the write is about: a task or entry ref, a suggestion id or a
+    /// project id.
     pub fn target(&self) -> String {
         match self {
             Self::UpdateTask { task_ref, .. } | Self::DeleteTask { task_ref, .. } => {
@@ -100,6 +107,7 @@ impl Write {
             Self::UpdateMeeting { meeting_ref, .. } | Self::DeleteMeeting { meeting_ref, .. } => {
                 meeting_ref.clone()
             }
+            Self::UpdateProject { project, .. } => project.clone(),
         }
     }
 }
@@ -235,6 +243,15 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
                 .delete_meeting(meeting_ref, Some(idempotency_key))
                 .await,
         ),
+        Write::UpdateProject { project, change } => {
+            match client.update_project(project, change).await {
+                Ok(_) => Outcome::Done {
+                    task: None,
+                    created: None,
+                },
+                Err(e) => Outcome::from_error(e),
+            }
+        }
     }
 }
 

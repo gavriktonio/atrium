@@ -31,6 +31,8 @@ pub struct SearchQuery {
     pub limit: usize,
     pub project: Option<ProjectId>,
     pub sources: Vec<String>,
+    /// Leave out documents of these projects (archived ones).
+    pub exclude_projects: Vec<ProjectId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

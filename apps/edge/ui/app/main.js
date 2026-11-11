@@ -555,6 +555,12 @@ function App() {
       act(`Deleted: ${short(t.title)}`, () => api.cancel(id).then((ok) => !ok && say("Already deleted: restore it from Notion's trash.", true)), { write: id });
     }, (e) => say(message(e), true));
   };
+  /** Archives or restores a project on the hub, so every device hides it; Undo does the opposite. @param {string} pid @param {boolean} archived @param {string} msg */
+  const archive = (pid, archived, msg) => {
+    api.archiveProject(pid, archived).then((id) => {
+      act(msg, () => api.archiveProject(pid, !archived).catch((e) => say(message(e), true)), { write: id });
+    }, (e) => say(message(e), true));
+  };
   /** Moves a task to another project, in its database. @param {TaskItem} t @param {string} pid */
   const move = (t, pid) => {
     const why = m.whyNotMove(t, pid);
@@ -662,7 +668,7 @@ function App() {
     // The same button again closes its menu.
     menu: (req) => setMenu((cur) => (cur && cur.kind === req.kind && cur.ref === req.ref && cur.at === req.at && req.at instanceof HTMLElement ? null : req)),
     closeMenu: () => setMenu(null),
-    change, tick, finish, start, remove, move, drag, setDrag, updateMeeting, deleteMeeting,
+    change, tick, finish, start, remove, move, archive, drag, setDrag, updateMeeting, deleteMeeting,
     newTask: (preset) => {
       setMenu(null);
       setPalette(false);

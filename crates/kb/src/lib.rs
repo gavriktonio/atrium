@@ -336,6 +336,7 @@ impl Kb {
         };
         let fts = Self::fts_query(&query.text);
         let project = query.project.clone();
+        let excluded = query.exclude_projects.clone();
         let sources = query.sources.clone();
         let accounts = accounts.map(<[String]>::to_vec);
 
@@ -346,6 +347,13 @@ impl Kb {
             if let Some(p) = &project {
                 filter.push_str(" AND d.project = ?");
                 filter_params.push(p.clone());
+            }
+            if !excluded.is_empty() {
+                filter.push_str(&format!(
+                    " AND (d.project IS NULL OR d.project NOT IN ({}))",
+                    vec!["?"; excluded.len()].join(", ")
+                ));
+                filter_params.extend(excluded.iter().cloned());
             }
             if !sources.is_empty() {
                 filter.push_str(&format!(

@@ -909,6 +909,30 @@
             "type": "object"
           },
           {
+            "description": "A project was archived or restored: what is hidden changed.",
+            "properties": {
+              "account": {
+                "description": "The project's account, when it has one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "project": {
+                "type": "string"
+              },
+              "type": {
+                "const": "project.changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "project"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Events were missed (a slow reader): reload what you show.",
             "properties": {
               "type": {
@@ -1260,6 +1284,11 @@
               "string",
               "null"
             ]
+          },
+          "archived": {
+            "default": false,
+            "description": "Archived on the hub: left out of lists, searches and calendars\nunless asked for (`include_archived`). Notion is not changed.",
+            "type": "boolean"
           },
           "databases": {
             "description": "Refs of the project's task databases, the default first.",
@@ -2342,6 +2371,20 @@
         },
         "type": "object"
       },
+      "UpdateProjectRequest": {
+        "description": "A change to how the hub treats a project. Nothing here changes Notion.",
+        "properties": {
+          "archived": {
+            "default": null,
+            "description": "Archive (`true`) or restore (`false`) the project. An archived\nproject and its tasks, calendar entries and pages are hidden from\nevery device and agent unless asked for.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "UpdateTaskRequest": {
         "description": "Changes to a task. Absent fields stay as they are.",
         "properties": {
@@ -2799,6 +2842,16 @@
             }
           },
           {
+            "description": "Entries of archived projects are left out unless set, or unless\n`project` names one.",
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
             "in": "query",
             "name": "kind",
             "required": false,
@@ -3109,6 +3162,18 @@
       "get": {
         "description": "Scope: `tasks:read`. Effect: read.",
         "operationId": "projects.list",
+        "parameters": [
+          {
+            "description": "Archived projects, and their task databases, are left out unless set.",
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3131,7 +3196,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Projects, their task databases (with refs, writability and status options) and people",
+        "summary": "Projects, their task databases (with refs, writability and status options) and people; archived projects only with include_archived",
         "tags": [
           "projects"
         ],
@@ -3139,11 +3204,76 @@
         "x-atrium-scope": "tasks:read"
       }
     },
+    "/v1/projects/{project}": {
+      "patch": {
+        "description": "Scope: `tasks:write:<account>`. Effect: local.",
+        "operationId": "projects.update",
+        "parameters": [
+          {
+            "description": "A project id from projects.list.",
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectInfo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Archive or restore a project the user asked to: an archived project, its tasks, calendar entries and pages are hidden from every list unless asked for (Notion is not changed)",
+        "tags": [
+          "projects"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "tasks:write:<account>"
+      }
+    },
     "/v1/search": {
       "get": {
         "description": "Scope: `search`. Effect: read.",
         "operationId": "knowledge.search",
         "parameters": [
+          {
+            "description": "Pages of archived projects are left out unless set, or unless\n`project` names one.",
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
           {
             "description": "How many sections to return (default 5, at most 20).",
             "in": "query",
@@ -3528,6 +3658,16 @@
             "schema": {
               "format": "date",
               "type": "string"
+            }
+          },
+          {
+            "description": "Tasks of archived projects are left out unless set, or unless\n`project` names one.",
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           },
           {

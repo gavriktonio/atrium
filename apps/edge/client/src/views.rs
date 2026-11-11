@@ -5,8 +5,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use atrium_core::api::{
-    CalendarInfo, MeetingItem, MeetingListQuery, PersonLoad, ProjectsResponse, ReviewCounts,
-    ReviewedTask, SearchHit, TaskItem, TaskListQuery, TaskReviewQuery,
+    CalendarInfo, MeetingItem, MeetingListQuery, PersonLoad, ProjectsQuery, ProjectsResponse,
+    ReviewCounts, ReviewedTask, SearchHit, TaskItem, TaskListQuery, TaskReviewQuery,
 };
 use atrium_core::model::{AccountId, PersonId, ProjectId, TaskStatus};
 use atrium_core::suggestion::Suggestion;
@@ -308,8 +308,13 @@ pub async fn fetch(
         ViewKey::Inbox => ViewData::Inbox(InboxView {
             suggestions: client.pending().await?,
         }),
+        // Archived ones too: Settings lists them, and the screens hide them.
         ViewKey::Projects => ViewData::Projects(ProjectsView {
-            directory: client.projects().await?,
+            directory: client
+                .list_projects(&ProjectsQuery {
+                    include_archived: true,
+                })
+                .await?,
         }),
         ViewKey::Project(id) => {
             ViewData::Project(fetch_project(client, id, project_name.unwrap_or(id)).await?)
@@ -564,7 +569,7 @@ async fn fetch_project(
     };
     let (list, background) = tokio::join!(
         client.list_tasks(&q),
-        client.search(name, Some(id), Some(BACKGROUND_HITS))
+        client.search(name, Some(id), false, Some(BACKGROUND_HITS))
     );
     let mut list = list?;
     sort_tasks(&mut list.tasks);

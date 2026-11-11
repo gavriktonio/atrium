@@ -35,8 +35,8 @@ use anyhow::{Context, bail};
 use atrium_client::{ClientError, HubClient, segment};
 use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteTaskQuery,
-    MeetingListQuery, TaskItem, TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest,
-    UpdateTaskRequest,
+    MeetingListQuery, ProjectsQuery, TaskItem, TaskListQuery, TaskReview, TaskReviewQuery,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
 };
 use atrium_core::model::{EventKind, Priority, TaskStatus};
 use atrium_core::suggestion::SuggestionStatus;
@@ -89,8 +89,15 @@ enum Command {
     #[command(subcommand)]
     Tasks(TasksCommand),
     /// Projects, their task databases (refs, writable, statuses) and people
-    /// (projects.list).
-    Projects,
+    /// (projects.list); `archive` and `restore` hide a project and show it
+    /// again (projects.update).
+    Projects {
+        /// Include archived projects (hidden by default).
+        #[arg(long)]
+        include_archived: bool,
+        #[command(subcommand)]
+        command: Option<ProjectsCommand>,
+    },
     /// One task database with every property: type, field, writability
     /// and options (databases.get).
     Database {
@@ -112,6 +119,9 @@ enum Command {
         /// Only this project id.
         #[arg(long)]
         project: Option<String>,
+        /// Include archived projects (hidden by default).
+        #[arg(long)]
+        include_archived: bool,
         /// How many sections (default 5, at most 20).
         #[arg(long)]
         limit: Option<usize>,
@@ -201,6 +211,10 @@ struct ListArgs {
     /// Include done and cancelled tasks.
     #[arg(long)]
     include_done: bool,
+    /// Include tasks of archived projects (hidden unless `--project`
+    /// names one).
+    #[arg(long)]
+    include_archived: bool,
     /// Part of the title (case-insensitive).
     #[arg(long)]
     text: Option<String>,
@@ -384,6 +398,21 @@ struct UpdateArgs {
 }
 
 #[derive(Subcommand)]
+enum ProjectsCommand {
+    /// Hide a project, its tasks, calendar entries and pages on every
+    /// device until restored. Notion is not changed.
+    Archive {
+        /// A project id from `atrium projects`.
+        project: String,
+    },
+    /// Show an archived project again.
+    Restore {
+        /// A project id from `atrium projects --include-archived`.
+        project: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum MeetingsCommand {
     /// Entries in a date window (default: today and the next 7 days).
     List {
@@ -408,6 +437,10 @@ enum MeetingsCommand {
         calendar: Option<String>,
         #[arg(long)]
         text: Option<String>,
+        /// Include entries of archived projects (hidden unless `--project`
+        /// names one).
+        #[arg(long)]
+        include_archived: bool,
         /// How many (default 100, at most 500).
         #[arg(long)]
         limit: Option<usize>,
@@ -902,6 +935,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 due_on_or_before: a.due_before,
                 due_on_or_after: a.due_after,
                 include_done: a.include_done,
+                include_archived: a.include_archived,
                 text: a.text,
                 limit: a.limit,
             };
@@ -1017,7 +1051,25 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             out.print(&hub.delete_task(&task_ref, &q).await?)?;
         }
-        Command::Projects => out.print(&hub.projects().await?)?,
+        Command::Projects {
+            include_archived,
+            command: None,
+        } => out.print(
+            &hub.list_projects(&ProjectsQuery { include_archived })
+                .await?,
+        )?,
+        Command::Projects {
+            command: Some(c), ..
+        } => {
+            let (project, archived) = match c {
+                ProjectsCommand::Archive { project } => (project, true),
+                ProjectsCommand::Restore { project } => (project, false),
+            };
+            let req = UpdateProjectRequest {
+                archived: Some(archived),
+            };
+            out.print(&hub.update_project(&project, &req).await?)?;
+        }
         Command::Database { db_ref } => out.print(&hub.database(&db_ref).await?)?,
         Command::Suggest(a) => {
             let body = a.draft.body()?;
@@ -1045,10 +1097,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Search {
             query,
             project,
+            include_archived,
             limit,
         } => {
             let q = query.join(" ");
-            out.print(&hub.search(&q, project.as_deref(), limit).await?)?;
+            out.print(
+                &hub.search(&q, project.as_deref(), include_archived, limit)
+                    .await?,
+            )?;
         }
         Command::Meetings(MeetingsCommand::List {
             from,
@@ -1059,6 +1115,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             kind,
             calendar,
             text,
+            include_archived,
             limit,
         }) => {
             let to = match (to, days) {
@@ -1077,6 +1134,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 kind,
                 calendar,
                 text,
+                include_archived,
                 limit,
             };
             out.print(&hub.list_meetings(&q).await?)?;

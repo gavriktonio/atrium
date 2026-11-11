@@ -9,8 +9,8 @@
 //! - [`chat`]: the "Start chat" popup's models, surfaces and first message.
 //! - [`Dashboard`]: the dashboard's cached [`views`], its [`writes`] and
 //!   the hub's live events.
-//! - [`prefs`]: how projects are shown (aliases, icons, groups, archiving)
-//!   and the dashboard's display settings.
+//! - [`prefs`]: how projects are shown (aliases, icons, groups) and the
+//!   dashboard's display settings. Archiving is on the hub.
 
 pub mod chat;
 mod dashboard;

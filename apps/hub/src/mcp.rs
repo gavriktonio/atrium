@@ -29,8 +29,8 @@ use std::sync::Arc;
 
 use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteMeetingQuery,
-    DeleteTaskQuery, MeetingListQuery, TaskListQuery, TaskReviewQuery, UpdateMeetingRequest,
-    UpdateTaskRequest,
+    DeleteTaskQuery, MeetingListQuery, ProjectsQuery, TaskListQuery, TaskReviewQuery,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
 };
 use atrium_core::model::{EventKind, PersonId, Priority, ProjectId, TaskStatus};
 use axum::http::request::Parts;
@@ -64,7 +64,9 @@ YYYY-MM-DD. Calendar entries (meetings) come from `list_meetings`; create one wi
 `create_meeting` in a calendar from `list_calendars`. Use `create_task` only for tasks the user asked for, and `create_suggestion` for \
 ones they did not. Some accounts are read-only in the hub's config: writes to them are \
 refused, and `list_projects` shows which task databases are writable. Each task has a short \
-`key` (e.g. VOP-42) and a long `ref`; pass either to `get_task` and `update_task` unchanged.";
+`key` (e.g. VOP-42) and a long `ref`; pass either to `get_task` and `update_task` unchanged. \
+Projects the user archived are left out of lists, searches and calendars unless you pass \
+`include_archived` or name the project.";
 
 /// The `/mcp` endpoint.
 pub fn service(api: Arc<Api>) -> StreamableHttpService<Server, NeverSessionManager> {
@@ -118,10 +120,31 @@ struct ListTasksArgs {
     /// Include done and cancelled tasks (default false).
     #[serde(default)]
     include_done: bool,
+    /// Include tasks of archived projects (default false; naming the
+    /// project includes them too).
+    #[serde(default)]
+    include_archived: bool,
     /// Case-insensitive part of the title.
     text: Option<String>,
     /// How many tasks to return (default 50, at most 200).
     limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+struct ListProjectsArgs {
+    /// Include archived projects (default false: hidden).
+    #[serde(default)]
+    include_archived: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateProjectArgs {
+    /// A project id from list_projects.
+    project: ProjectId,
+    /// true archives the project, false restores it.
+    archived: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -261,6 +284,9 @@ struct SearchArgs {
     query: String,
     /// Only this project (an id from list_projects).
     project: Option<ProjectId>,
+    /// Include archived projects (default false: hidden).
+    #[serde(default)]
+    include_archived: bool,
     /// How many sections to return (default 5, at most 20).
     limit: Option<usize>,
 }
@@ -281,6 +307,9 @@ struct ListMeetingsArgs {
     calendar: Option<String>,
     /// Case-insensitive part of the title.
     text: Option<String>,
+    /// Include archived projects (default false: hidden).
+    #[serde(default)]
+    include_archived: bool,
     /// How many entries (default 100, at most 500).
     limit: Option<usize>,
 }
@@ -380,6 +409,7 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("get_task_body", "tasks.body"),
     ("get_database", "databases.get"),
     ("list_projects", "projects.list"),
+    ("update_project", "projects.update"),
     ("create_task", "tasks.create"),
     ("update_task", "tasks.update"),
     ("delete_task", "tasks.delete"),
@@ -467,16 +497,31 @@ fn tools() -> Vec<Tool> {
              before setting a property you have not seen the options of.",
         )
         .with_annotations(read_only()),
-        tool::<NoArgs>(
+        tool::<ListProjectsArgs>(
             "list_projects",
             "The user's projects, their task databases and who can be assigned tasks there. \
              Each database has a `ref` to pass to create_task as `database`, and `writable`: \
              some accounts are read-only in the hub's config, so tasks cannot be created or \
              changed in their databases. Each database also lists its `statuses`: the status \
              options it uses, with what each means. Call this before create_task when you don't \
-             know which database a task belongs in.",
+             know which database a task belongs in. Archived projects (and their databases) \
+             are left out unless include_archived; they come with `archived: true`.",
         )
         .with_annotations(read_only()),
+        tool::<UpdateProjectArgs>(
+            "update_project",
+            "Archive (archived: true) or restore (false) a project the user asked you to. An \
+             archived project, its tasks, calendar entries and pages are hidden from the user's \
+             devices and from every list, search and calendar until restored. Notion is not \
+             changed. Returns the project as list_projects shows it.",
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        ),
         tool::<CreateTaskArgs>(
             "create_task",
             "Create a task in Notion that the user asked for in this conversation: their \
@@ -636,6 +681,7 @@ impl Server {
                     due_on_or_before: a.due_on_or_before,
                     due_on_or_after: a.due_on_or_after,
                     include_done: a.include_done,
+                    include_archived: a.include_archived,
                     text: a.text,
                     limit: a.limit,
                 };
@@ -676,8 +722,26 @@ impl Server {
                 )
             }
             "list_projects" => {
-                args::<NoArgs>(req)?;
-                json_result(self.blocking(p, service::list_projects).await)
+                let a: ListProjectsArgs = args(req)?;
+                let q = ProjectsQuery {
+                    include_archived: a.include_archived,
+                };
+                json_result(
+                    self.blocking(p, move |api, p| service::list_projects(api, p, q))
+                        .await,
+                )
+            }
+            "update_project" => {
+                let a: UpdateProjectArgs = args(req)?;
+                let r = UpdateProjectRequest {
+                    archived: Some(a.archived),
+                };
+                json_result(
+                    self.blocking(p, move |api, p| {
+                        service::update_project(api, p, &a.project, r)
+                    })
+                    .await,
+                )
             }
             "create_task" => {
                 let a: CreateTaskArgs = args(req)?;
@@ -735,6 +799,7 @@ impl Server {
                     kind: a.kind,
                     calendar: a.calendar,
                     text: a.text,
+                    include_archived: a.include_archived,
                     limit: a.limit,
                 };
                 json_result(
@@ -813,7 +878,9 @@ impl Server {
             }
             "search_context" => {
                 let a: SearchArgs = args(req)?;
-                json_result(service::search(api, p, &a.query, a.project, a.limit).await)
+                json_result(
+                    service::search(api, p, &a.query, a.project, a.include_archived, a.limit).await,
+                )
             }
             other => return Err(format!("unknown tool {other:?}")),
         })

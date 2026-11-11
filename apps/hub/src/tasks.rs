@@ -199,6 +199,8 @@ pub struct TaskFilter {
     /// Only these containers (empty = all).
     pub containers: Vec<ContainerRef>,
     pub project: Option<ProjectId>,
+    /// Leave out tasks of these projects (archived ones).
+    pub exclude_projects: Vec<ProjectId>,
     /// Tasks whose assignees include this person.
     pub assignee: Option<PersonId>,
     pub due_on_or_before: Option<NaiveDate>,
@@ -491,6 +493,16 @@ impl Where {
         }
     }
 
+    fn exclude_projects(&mut self, projects: &[ProjectId]) {
+        if !projects.is_empty() {
+            let marks = vec!["?"; projects.len()].join(", ");
+            self.push(
+                &format!("(t.project IS NULL OR t.project NOT IN ({marks}))"),
+                projects.iter().map(|p| Self::text(p)),
+            );
+        }
+    }
+
     fn open(&mut self) {
         self.push(
             "(t.status IS NULL OR t.status NOT IN ('done', 'cancelled'))",
@@ -626,6 +638,7 @@ impl Cache {
         if let Some(p) = &filter.project {
             w.push("t.project = ?", [Where::text(p)]);
         }
+        w.exclude_projects(&filter.exclude_projects);
         if let Some(a) = &filter.assignee {
             w.push(
                 "EXISTS (SELECT 1 FROM json_each(t.assignees) WHERE value = ?)",
@@ -661,15 +674,17 @@ impl Cache {
     /// `me`, or unassigned in a data source whose mapping has no assignee
     /// field (a personal database). Unassigned tasks in databases that do
     /// have one are left out. With `me = None`, every open task due today or
-    /// earlier. `accounts` as in [`TaskFilter::accounts`].
+    /// earlier. `accounts` and `exclude_projects` as in [`TaskFilter`].
     pub fn today(
         &self,
         me: Option<&str>,
         today: NaiveDate,
         accounts: &[AccountId],
+        exclude_projects: &[ProjectId],
     ) -> anyhow::Result<Vec<Task>> {
         let mut w = Where::default();
         w.accounts(accounts);
+        w.exclude_projects(exclude_projects);
         w.open();
         w.push("t.due <= ?", [SqlValue::Text(today.to_string())]);
         if let Some(me) = me {
@@ -1255,7 +1270,7 @@ pub async fn run(
                 };
                 Some(me)
             };
-            print_tasks(&cache.today(me.as_deref(), today, &[])?);
+            print_tasks(&cache.today(me.as_deref(), today, &[], &[])?);
             warn_if_never_synced(&cache)?;
         }
         TasksCommand::List {
@@ -1736,15 +1751,19 @@ pub(crate) mod tests {
         }
 
         assert_eq!(
-            titles(&cache.today(Some("alex"), today, &[]).unwrap()),
+            titles(&cache.today(Some("alex"), today, &[], &[]).unwrap()),
             ["Mine, overdue", "Personal errand"]
         );
         assert_eq!(
-            titles(&cache.today(Some("alex"), today, &["work".into()]).unwrap()),
+            titles(
+                &cache
+                    .today(Some("alex"), today, &["work".into()], &[])
+                    .unwrap()
+            ),
             ["Mine, overdue"]
         );
         assert_eq!(
-            titles(&cache.today(None, today, &[]).unwrap()),
+            titles(&cache.today(None, today, &[], &[]).unwrap()),
             [
                 "Mine, overdue",
                 "Sam's, today",

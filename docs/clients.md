@@ -184,18 +184,19 @@ REST reach all of them.
 | Tool | Scope | Arguments | What it does |
 |---|---|---|---|
 | `today` | `tasks:read` | none | Your open tasks due today or overdue, across every account the token may read, plus today's date, the time zone and your person id |
-| `list_tasks` | `tasks:read` | `account`, `project`, `assignee` (person id or `me`), `due_on_or_before`, `due_on_or_after`, `include_done`, `text`, `limit` (default 50, max 200) | Tasks matching the filters, soonest due first; `truncated` says more matched |
+| `list_tasks` | `tasks:read` | `account`, `project`, `assignee` (person id or `me`), `due_on_or_before`, `due_on_or_after`, `include_done`, `include_archived`, `text`, `limit` (default 50, max 200) | Tasks matching the filters, soonest due first; `truncated` says more matched |
 | `review_tasks` | `tasks:read:<account>` | `project`, `stale_days` (default 30), `idle_days` (default 14), `done_days` (default 14) | What in one project's tasks needs attention: open tasks flagged `overdue`, `stale`, `unassigned`, `idle_priority`, `idle_in_progress` or `blocked`; counts; each person's open tasks; recently done tasks |
 | `get_task` | `tasks:read:<account>` | `ref`: the task's key (`VOP-42`), ref, Notion URL or page id | One task, with `status_option` and its database's other `properties` |
 | `get_task_body` | `tasks:read:<account>` | `ref` | The page body as Markdown, whether `update_task` can replace it (`editable`, else a `reason`) and its `version` |
 | `get_database` | `tasks:read:<account>` | `ref`: a database ref | Every property of a task database: `type`, the `field` it fills, `writable`, `options` |
-| `list_projects` | `tasks:read` | none | Projects, their task databases (with `ref`, `writable`, `project_field` and `statuses`) and assignable people |
+| `list_projects` | `tasks:read` | `include_archived` | Projects, their task databases (with `ref`, `writable`, `project_field` and `statuses`) and assignable people |
+| `update_project` | `tasks:write:<account>` | `project`, `archived` | Archives (`true`) or restores (`false`) a project: hidden from every device and agent, Notion unchanged |
 | `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status` or `status_option`, `priority`, `due`, `assignees`, `properties`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
 | `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status` or `status_option`, `priority`, `due`, `clear_due`, `assignees`, `project`, `properties`, `body` (with `body_version`) or `append_body`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text. `project` moves it, only where its database has `project_field` |
 | `delete_task` | `tasks:write:<account>` | `ref`, `expect_title`, `idempotency_key` | Deletes a task (Notion: to the trash, where it can be restored) |
 | `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
-| `search_context` | `search` | `query`, `project`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
-| `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
+| `search_context` | `search` | `query`, `project`, `include_archived`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
+| `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `include_archived`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
 | `list_calendars` | `meetings:read` | none | Calendars: `ref`, name, account, time zone, `writable`, optional `fields`; the projection |
 | `create_meeting` | `meetings:write:<account>` | `title`, `calendar` (a ref), `start`/`end` (RFC 3339 with offset) or `date`/`end_date`, `timezone`, `kind`, `project`, `attendees`, `location`, `body`, `idempotency_key` | Creates an entry the user asked for, through the outbox; nobody is invited |
 | `update_meeting` | `meetings:write:<account>` | `ref`, any of the fields above, `clear_project`, `clear_location` | Changes an entry (not recurring Google events or invitations) |
@@ -217,6 +218,10 @@ REST reach all of them.
   account covers all of them. Some accounts are read-only in the hub config
   (`writable: false`): writes there are refused whatever the token says, and
   `list_projects` marks their databases `writable: false`.
+- Projects the user archived, and their tasks, calendar entries and pages,
+  are left out of every list and search unless `include_archived` is set
+  or `project` names one; `today` always leaves them out. Projects come
+  with `archived` ([ADR 0020](adr/0020-archived-projects-on-the-hub.md)).
 - Refusals (a missing scope, a read-only account, bad arguments) come back
   as tool errors with a message, not as protocol errors.
 
@@ -230,19 +235,20 @@ The Rust types live in `crates/core/src/api.rs`. The common routes:
 | Route | Scope | Body / query | Answer |
 |---|---|---|---|
 | `GET /v1/today` | `tasks:read` | | `TodayResponse` |
-| `GET /v1/tasks` | `tasks:read` | `?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&limit=` | `TaskList` |
+| `GET /v1/tasks` | `tasks:read` | `?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&include_archived=&text=&limit=` | `TaskList` |
 | `GET /v1/tasks/{ref}` | `tasks:read:<account>` | | `TaskItem` |
 | `POST /v1/tasks` | `tasks:write:<account>` | `CreateTaskRequest` | `WriteResult` |
 | `PATCH /v1/tasks/{ref}` | `tasks:write:<account>` | `UpdateTaskRequest` | `WriteResult` |
-| `GET /v1/projects` | `tasks:read` | | `ProjectsResponse` |
-| `GET /v1/meetings` | `meetings:read` | `?from=&to=&account=&project=&kind=&calendar=&text=&limit=` | `MeetingList` |
+| `GET /v1/projects` | `tasks:read` | `?include_archived=` | `ProjectsResponse` |
+| `PATCH /v1/projects/{project}` | `tasks:write:<account>` | `UpdateProjectRequest` (`archived`) | `ProjectInfo` |
+| `GET /v1/meetings` | `meetings:read` | `?from=&to=&account=&project=&kind=&calendar=&text=&include_archived=&limit=` | `MeetingList` |
 | `GET /v1/meetings/{ref}` | `meetings:read:<account>` | | `MeetingItem` |
 | `POST /v1/meetings` | `meetings:write:<account>` | `CreateMeetingRequest` | `MeetingWriteResult` |
 | `PATCH /v1/meetings/{ref}` | `meetings:write:<account>` | `UpdateMeetingRequest` | `MeetingWriteResult` |
 | `DELETE /v1/meetings/{ref}` | `meetings:write:<account>` | `?idempotency_key=` | `MeetingWriteResult` |
 | `GET /v1/calendar-status` | `meetings:read` | | `CalendarStatus` |
 | `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` |
-| `GET /v1/search` | `search` | `?q=&project=&limit=` | `SearchResponse` |
+| `GET /v1/search` | `search` | `?q=&project=&include_archived=&limit=` | `SearchResponse` |
 | `GET /v1/sync-status` | `tasks:read` | | sync state per task database |
 | `GET /v1/events` | `events` | | Server-Sent Events |
 | `GET /v1/openapi.json` | any token | | the OpenAPI document |
@@ -270,6 +276,7 @@ events of accounts it may read (events without an account go to every
 | `suggestion.updated` | `id`, `status` (`accepted`/`dismissed`), `account` |
 | `task.changed` | `account`, `database` (ref), `task` (ref, or null when a sync pass changed the database) |
 | `write.finished` | `outbox_id`, `account`, `status` (`sent`/`failed`), `task` (ref) |
+| `project.changed` | `project` (id), `account` (or null): archived or restored, so what is hidden changed |
 | `resync` | none: events were missed, reload what you show |
 
 Idle streams get a keep-alive comment every 15 s. A token revoked while a

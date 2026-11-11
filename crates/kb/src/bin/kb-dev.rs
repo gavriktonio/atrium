@@ -124,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
                     limit: *limit,
                     project: project.clone(),
                     sources: source.clone(),
+                    exclude_projects: Vec::new(),
                 })
                 .await?;
             for (i, h) in hits.iter().enumerate() {

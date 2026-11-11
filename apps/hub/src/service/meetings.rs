@@ -112,6 +112,8 @@ pub fn list_meetings(api: &Api, p: &Principal, q: MeetingListQuery) -> Result<Me
         })?],
         None => Vec::new(),
     };
+    let project = q.project.filter(|p| !p.trim().is_empty());
+    let hidden = super::hidden_projects(api, q.include_archived, project.as_deref())?;
     // All-day entries are stored as UTC dates, so look a day further each
     // way and keep the entries whose days overlap the window.
     let filter = MeetingFilter {
@@ -119,7 +121,7 @@ pub fn list_meetings(api: &Api, p: &Principal, q: MeetingListQuery) -> Result<Me
         ends_after: Some(day_start(api, from) - TimeDelta::days(1)),
         starts_before: Some(day_start(api, to + TimeDelta::days(1)) + TimeDelta::days(1)),
         containers,
-        project: q.project.filter(|p| !p.trim().is_empty()),
+        project,
         kind: q.kind,
         text: q.text.filter(|t| !t.trim().is_empty()),
         limit: None,
@@ -129,7 +131,7 @@ pub fn list_meetings(api: &Api, p: &Principal, q: MeetingListQuery) -> Result<Me
         .iter()
         .filter(|e| {
             let (a, b) = e.days(&api.timezone);
-            a <= to && b >= from
+            a <= to && b >= from && e.project.as_ref().is_none_or(|p| !hidden.contains(p))
         })
         .map(|e| item(api, e))
         .collect();

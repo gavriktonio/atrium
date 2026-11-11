@@ -9,7 +9,7 @@
 //! `registry_assignees`, and each scan only reads pages edited since the
 //! last one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -164,11 +164,18 @@ impl Registry {
             .map(|p| p.id.clone())
     }
 
-    pub fn form_options(&self, me: Option<PersonId>) -> FormOptions {
+    /// What the capture form offers, without the `archived` projects and
+    /// their databases.
+    pub fn form_options(
+        &self,
+        me: Option<PersonId>,
+        archived: &BTreeSet<ProjectId>,
+    ) -> FormOptions {
         FormOptions {
             projects: self
                 .projects
                 .iter()
+                .filter(|p| !archived.contains(&p.id))
                 .map(|p| ProjectOption {
                     id: p.id.clone(),
                     name: p.name.clone(),
@@ -179,6 +186,7 @@ impl Registry {
             targets: self
                 .targets
                 .iter()
+                .filter(|t| t.project_id.as_ref().is_none_or(|p| !archived.contains(p)))
                 .map(|t| TargetOption {
                     target: t.container.clone(),
                     name: t.name.clone(),
@@ -735,7 +743,7 @@ mod tests {
         );
         assert_eq!(reg.targets[2].people, ["marco", "ines"], "not the guest's");
         assert!(reg.targets[3].people.is_empty(), "no assignee field");
-        let opts = reg.form_options(None);
+        let opts = reg.form_options(None, &BTreeSet::new());
         assert_eq!(opts.projects[0].people, ["anton", "marco", "ines"]);
         assert!(opts.projects[1].people.is_empty());
     }
