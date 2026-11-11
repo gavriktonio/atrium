@@ -382,6 +382,38 @@ fn list(results: Vec<Value>) -> Value {
     json!({ "object": "list", "results": results, "next_cursor": null, "has_more": false })
 }
 
+/// A data source whose property ids are `p<n>`, plus a rollup no run reads.
+fn data_source(id: &str, props: &[&str]) -> Value {
+    let mut schema = serde_json::Map::new();
+    for (i, name) in props.iter().chain(&["Project entries"]).enumerate() {
+        schema.insert(
+            (*name).to_owned(),
+            json!({ "id": format!("p{i}"), "name": name, "type": "rich_text", "rich_text": {} }),
+        );
+    }
+    json!({ "object": "data_source", "id": id, "title": [],
+            "parent": { "type": "database_id", "database_id": "db" }, "properties": schema })
+}
+
+#[test]
+fn a_run_reads_every_property_it_compares() {
+    let (p, _) = settle(&[toggl_entry(1001, "2026-11-10T09:00:00Z", 60)]);
+    for w in &p.writes {
+        let read = match w.kind {
+            Kind::Entry => ENTRY_PROPS,
+            Kind::Project => PROJECT_PROPS,
+            Kind::Summary => SUMMARY_PROPS,
+        };
+        for name in w.properties.as_object().unwrap().keys() {
+            assert!(
+                name == "Last Synced At" || read.contains(&name.as_str()),
+                "{:?} writes {name} but does not read it",
+                w.kind
+            );
+        }
+    }
+}
+
 fn database(id: &str, source: &str) -> Value {
     json!({ "object": "database", "id": id, "title": [], "parent": { "type": "workspace", "workspace": true },
             "data_sources": [{ "id": source, "name": "x" }] })
@@ -419,10 +451,19 @@ async fn a_run_sends_its_writes_through_the_outbox_and_keeps_the_mirror() {
             .mount(&toggl)
             .await;
     }
-    for (db, ds) in [("db1", ENTRIES), ("db2", PROJECTS), ("db3", SUMMARIES)] {
+    for (db, ds, props) in [
+        ("db1", ENTRIES, ENTRY_PROPS),
+        ("db2", PROJECTS, PROJECT_PROPS),
+        ("db3", SUMMARIES, SUMMARY_PROPS),
+    ] {
         Mock::given(method("GET"))
             .and(path(format!("/v1/databases/{db}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(database(db, ds)))
+            .mount(&notion)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/data_sources/{ds}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(data_source(ds, props)))
             .mount(&notion)
             .await;
     }
@@ -431,8 +472,10 @@ async fn a_run_sends_its_writes_through_the_outbox_and_keeps_the_mirror() {
         (PROJECTS, vec![alpha_page()]),
         (SUMMARIES, vec![]),
     ] {
+        // Only the properties a run reads: never the rollup.
         Mock::given(method("POST"))
             .and(path(format!("/v1/data_sources/{ds}/query")))
+            .and(wiremock::matchers::query_param("filter_properties", "p0"))
             .respond_with(ResponseTemplate::new(200).set_body_json(list(rows)))
             .mount(&notion)
             .await;

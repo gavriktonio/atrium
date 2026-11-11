@@ -28,6 +28,54 @@ const OPTION_MAX: usize = 100;
 /// How much of an entry's description goes into its row's name.
 const NAME_DESCRIPTION: usize = 80;
 const NO_PROJECT: &str = "No Project";
+
+/// The properties a run reads from each database: what it compares or
+/// keys on. Rows carry rollups (a summary lists every entry of its
+/// project), so reading everything costs far more memory than the hub has.
+pub const ENTRY_PROPS: &[&str] = &[
+    "Name",
+    "Toggl Entry ID",
+    "Workspace ID",
+    "Workspace",
+    "Project ID",
+    "Project",
+    "Client ID",
+    "Client",
+    "Task ID",
+    "Task",
+    "Description",
+    "Time",
+    "Date",
+    "Duration Hours",
+    "Duration Seconds",
+    "Billable",
+    "Tags",
+    "User ID",
+    "Source",
+    "Deleted in Toggl",
+];
+pub const PROJECT_PROPS: &[&str] = &[
+    "Project",
+    "Toggl Project ID",
+    "Client",
+    "Active",
+    "Billable Default",
+    "Entries Count",
+    "First Entry",
+    "Last Entry",
+];
+pub const SUMMARY_PROPS: &[&str] = &[
+    "Name",
+    "Project Page",
+    "Project",
+    "Period Type",
+    "Period Start",
+    "Period End",
+    "Year",
+    "ISO Week",
+    "Month",
+    "Entries Count",
+];
 const SYNCED_AT: &str = "Last Synced At";
 
 /// One property value to write.

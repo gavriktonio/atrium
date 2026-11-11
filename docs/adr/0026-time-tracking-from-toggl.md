@@ -29,8 +29,10 @@ polling Notion and needs no public ingress.
   back instead. That weekly pass **fixes** gaps rather than only reporting
   them, and it replaces the Monday check. Toggl serves at most three months,
   so both reads are limited to 89 days.
-- A run reads the three databases whole (about 15 requests for 1,400
-  entries) and writes only the values that differ. Date-times compare in UTC
+- A run reads the three databases whole (about 22 requests for 1,400
+  entries and 600 summaries). It asks only for the properties it compares,
+  because rollups make full rows huge, and it writes only the values that
+  differ. Date-times compare in UTC
   to the minute, and an entry's day is its local start day in
   `hub.timezone`.
 - Writes go through the outbox (`notion-time:<account>`) and the audit log,
