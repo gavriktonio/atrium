@@ -1,7 +1,8 @@
 // @ts-check
-// One task: title, status, priority, date, people and project, then its
-// database's other properties and its page body (ADR 0017, 0021), read
-// from the hub when the pane opens. Each change is its own write with an Undo,
+// One task: title, status, priority, date, people and project, its size
+// and parent task, then its subtasks (ADR 0022), its database's other
+// properties and its page body (ADR 0017, 0021), read from the hub when
+// the pane opens. Each change is its own write with an Undo,
 // shown at once and marked until the hub confirms.
 
 import { html, useEffect, useState } from "../vendor/preact-htm.js";
@@ -11,7 +12,9 @@ import { dueCls } from "./model.js";
 import { Editable } from "./calendar.js";
 import { normalize } from "./blocks.js";
 import { BodyEditor, checklist, Markdown } from "./notes.js";
-import { Avatars, flagOk, ICON, PendingTag, PMark, PriBars, StatusBox } from "./parts.js";
+import { Avatars, chainOf, flagOk, ICON, PendingTag, PMark, PriBars } from "./parts.js";
+import { sizeName, StatusIcon } from "./sizes.js";
+import { Subtasks } from "./subtasks.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
@@ -61,11 +64,17 @@ export function TaskPane({ task: t, ctx, onClose }) {
   const statuses = details?.database?.statuses ?? P.statuses;
   const who = t.assignees ?? [];
   const near = t.due ? Math.abs(daysFrom(t.due, m.today)) < 7 : false;
+  const db = m.dbOf(t) ?? details?.database;
+  const chain = chainOf(m, t);
+  const parent = t.parent ? m.task(t.parent.ref) ?? t.parent : null;
   return html`
     <div class="dbar">
       ${narrow && html`<button class="ib" onClick=${onClose} aria-label="Back">${ICON.back}</button>`}
-      <${PMark} m=${m} id=${t.project} />
-      ${t.project ? html`<button class="lnk ell" onClick=${() => t.project && ctx.openProject(t.project)}>${P.name}</button>` : html`<span>No project</span>`}
+      <span class="pcrumb">
+        <${PMark} m=${m} id=${t.project} />
+        ${t.project ? html`<button class="lnk ell" onClick=${() => t.project && ctx.openProject(t.project)}>${P.name}</button>` : html`<span>No project</span>`}
+        ${chain.map((a) => html`<span class="sep" key=${`s${a.ref}`}>›</span><button key=${a.ref} class="lnk ell" title=${a.title} onClick=${() => ctx.select({ kind: "task", ref: a.ref })}>${a.title || "Untitled"}</button>`)}
+      </span>
       <span class="grow"></span>
       <${PendingTag} mark=${ctx.mark(t.ref)} />
       ${t.thread && html`<button class="mini" title=${`The thread this task was handed off to${t.thread.model ? `, with ${t.thread.model}` : ""}, started ${ago(t.thread.started_at)}`}
@@ -83,7 +92,7 @@ export function TaskPane({ task: t, ctx, onClose }) {
       <dl class="props">
         <dt class="caps">Status</dt>
         <dd>
-          <button class="pill" id="task-status" disabled=${ro} onClick=${menu("t-status")}><${StatusBox} s=${t.status ?? "todo"} sm />${t.status_option ?? STATUS[t.status ?? "todo"]}${!ro && ICON.down}</button>
+          <button class="pill" id="task-status" disabled=${ro} onClick=${menu("t-status")}><${StatusIcon} t=${t} sm />${t.status_option ?? STATUS[t.status ?? "todo"]}${!ro && ICON.down}</button>
           ${open && !ro && html`<button class="mini" onClick=${() => ctx.finish(t)}>Mark done</button>`}
           ${!open && !ro && html`<button class="mini" onClick=${() => ctx.finish(t)}>Reopen</button>`}
           ${statuses.length > 0 && !ro && html`<span class="faint small">${statuses.length} statuses in this database</span>`}
@@ -93,6 +102,15 @@ export function TaskPane({ task: t, ctx, onClose }) {
         <dt class="caps">Due</dt>
         <dd><button class=${`pill${t.due ? "" : " ghost"}`} id="task-due" disabled=${ro} onClick=${menu("t-due")}>
           ${t.due ? html`<span class=${`due ${dueCls(t, m.today)}`}>${dueLabel(t.due, m.today)}</span>${near && html`<span class="faint">${dom(t.due)} ${MO[mon(t.due)]}</span>`}` : "No date"}${!ro && ICON.down}</button></dd>
+        ${(db?.size_field || t.size) &&
+        html`<dt class="caps">Size</dt>
+          <dd><button class=${`pill${t.size ? "" : " ghost"}`} id="task-size" disabled=${ro || !db?.size_field} onClick=${menu("t-size")} title="The task's own effort">
+            ${t.size && html`<${StatusIcon} t=${{ size: t.size }} sm plain />`}${sizeName(t.size)}${!ro && db?.size_field && ICON.down}</button></dd>`}
+        ${(db?.subtask_field || parent) &&
+        html`<dt class="caps">Part of</dt>
+          <dd><button class=${`pill${parent ? "" : " ghost"}`} id="task-parent" disabled=${ro || !db?.subtask_field || t.ref.startsWith("new:")} onClick=${menu("t-parent")} title="Make it a subtask of another task">
+            ${parent ? html`<${StatusIcon} t=${parent} sm /><span class="ell">${parent.title || "Untitled"}</span>` : "None"}${!ro && db?.subtask_field && ICON.down}</button>
+            ${parent && html`<button class="mini" onClick=${() => parent && ctx.select({ kind: "task", ref: parent.ref })}>Open</button>`}</dd>`}
         <dt class="caps">People</dt>
         <dd>
           ${who.map((a) => html`<span class="person" key=${a}><${Avatars} ids=${[a]} m=${m} />${m.first(a)}${a === m.me ? " (me)" : ""}</span>`)}
@@ -107,6 +125,7 @@ export function TaskPane({ task: t, ctx, onClose }) {
           ${P.alias && html`<span class="faint">· ${P.full} in Notion</span>`}<span class="faint">· ${t.account}</span></dd>
         <${Properties} task=${t} details=${details} ro=${ro} ctx=${ctx} />
       </dl>
+      <${Subtasks} key=${`subs:${t.ref}`} t=${t} ctx=${ctx} body=${details?.body} ro=${ro || t.ref.startsWith("new:")} canLink=${!!db?.subtask_field} />
       <${Notes} key=${t.ref} task=${t} details=${details} ro=${ro} ctx=${ctx} />
     </div>
     <div class="dfoot"><span>Edited ${ago(t.updated_at)}</span><span class="grow">Notion · ${t.account}</span>

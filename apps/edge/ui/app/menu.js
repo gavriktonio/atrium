@@ -2,27 +2,50 @@
 // Menus: a popover next to what opened it, or a bottom sheet with a title
 // and Cancel on the phone. One component draws every menu; `build` says
 // what is in each (a task's row menu, its status, date, priority and
-// people, the list's Filter and Display, the project filter, a project's
-// icon and group, and plain choices). The arrows walk a menu, Enter picks,
+// people, size and parent task, the list's Filter and Display, the
+// project filter, a project's icon and group, and plain choices). The arrows walk a menu, Enter picks,
 // Esc closes it and gives the focus back to what opened it.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { addDays, dow, isOpen, parseDate, PRIORITY, shortDate, STATUS } from "./format.js";
+import { addDays, dow, isOpen, parseDate, PRIORITY, short, shortDate, STATUS } from "./format.js";
 import { DUE, focusLabel, idsOf } from "./model.js";
-import { Avatars, flagOk, ICON, PMark, PriBars, PROJECT_ICONS, StatusBox } from "./parts.js";
+import { Avatars, chainOf, flagOk, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf } from "./parts.js";
+import { isParent, SIZES, StatusIcon } from "./sizes.js";
+import { addSubtasksTo } from "./subtasks.js";
 
 /**
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {import("./parts.js").MenuReq} MenuReq
  * @typedef {import("../types/views").TaskItem} TaskItem
  * @typedef {import("../types/views").Priority} Priority
- * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string, off?: string|null }} Item
- * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown }} Built
+ * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string, off?: string|null, find?: string }} Item
+ * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown, find?: string }} Built
  * @typedef {{ project: string|null, due: string|null, priority: Priority|null, assignees: string[] }} Draft
  */
 
 /** @type {Priority[]} */
 const PRIS = ["urgent", "high", "medium", "low"];
+
+/** The task's database ref (`connector:account:database`). @param {TaskItem} t */
+const dbOfRef = (t) => t.ref.split(":").slice(0, 3).join(":");
+
+/** `t` and every task under it, as far as the views know them. @param {import("./model.js").Model} m @param {TaskItem} t */
+function treeOf(m, t) {
+  const out = new Set([t.ref]);
+  /** @param {TaskItem} x @param {number} d */
+  const walk = (x, d) => {
+    for (const k of subtasksOf(m, x)) {
+      if (out.has(k.ref) || d > 30) continue;
+      out.add(k.ref);
+      walk(k, d + 1);
+    }
+  };
+  walk(t, 0);
+  return out;
+}
+
+/** A task in a picker: its parents' titles, then its own. @param {import("./model.js").Model} m @param {TaskItem} t */
+const pickLabel = (m, t) => [...chainOf(m, t).map((a) => short(a.title, 18)), t.title || "Untitled"].join(" › ");
 
 /** Shortcut dates, for a task's date menu. @param {string} today */
 export function datePresets(today) {
@@ -71,6 +94,13 @@ export function build(req, ctx) {
         );
         if (m.project(t.project).people.length) items.push({ v: "t-who", l: "Assign…", n: "A", run: () => ctx.menu({ ...req, kind: "t-who" }) });
         items.push({ v: "t-move", l: "Move to project…", n: "M", run: () => ctx.menu({ ...req, kind: "t-move" }) });
+        const db = m.dbOf(t);
+        if (db?.size_field) items.push({ v: "t-size", l: "Size…", run: () => ctx.menu({ ...req, kind: "t-size" }) });
+        if (db?.subtask_field && !t.ref.startsWith("new:")) {
+          items.push({ head: "Subtasks" }, { v: "t-parent", l: "Make a subtask of…", run: () => ctx.menu({ ...req, kind: "t-parent" }) });
+          if (!isParent(t)) items.push({ v: "split", l: "Add subtasks", run: () => addSubtasksTo(ctx, t) });
+          if (t.parent) items.push({ v: "out", l: "Move out of its parent", run: () => ctx.change(t, { parent: null }, `Moved out of ${short(t.parent?.title ?? "its parent", 30)}`) });
+        }
       }
       if (t.url) items.push({ v: "notion", l: "Open in Notion", run: () => t.url && ctx.open(t.url) });
       if (!ro) items.push({ v: "delete", l: "Delete", n: "⌘⌫", cls: "danger", run: () => ctx.remove(t) });
@@ -84,7 +114,7 @@ export function build(req, ctx) {
           single: true,
           title: t.title,
           items: /** @type {import("../types/views").TaskStatus[]} */ (["todo", "in_progress", "blocked", "done", "cancelled"]).map((s) => ({
-            v: s, l: STATUS[s], ic: html`<${StatusBox} s=${s} sm />`, on: t.status === s,
+            v: s, l: STATUS[s], ic: html`<${StatusIcon} t=${{ size: t.size, status: s }} sm />`, on: t.status === s,
             run: () => t.status !== s && ctx.change(t, { status: s }, `Status: ${STATUS[s]}`),
           })),
         };
@@ -98,7 +128,7 @@ export function build(req, ctx) {
           if (g) items.push({ head: g });
         }
         items.push({
-          v: s.name, l: s.name, ic: html`<${StatusBox} s=${s.status ?? "todo"} sm />`,
+          v: s.name, l: s.name, ic: html`<${StatusIcon} t=${{ size: t.size, status: s.status ?? "todo" }} sm />`,
           on: t.status_option ? t.status_option === s.name : false,
           run: () => t.status_option !== s.name && ctx.change(t, { status_option: s.name }, `Status: ${s.name}`),
         });
@@ -161,6 +191,51 @@ export function build(req, ctx) {
         single: true,
         title: t.title,
         note: none ? why[0] : "The task stays in its Notion database; greyed projects cannot be named there.",
+      };
+    }
+    case "t-size": {
+      if (!t) return { items: [] };
+      /** @type {Item[]} */
+      const items = SIZES.map(([v, l, d]) => ({
+        v, l, n: d, ic: html`<${StatusIcon} t=${{ size: v }} sm plain />`, on: t.size === v,
+        run: () => t.size !== v && ctx.change(t, { size: v }, `Size: ${l}`),
+      }));
+      items.push({ v: "", l: "No size", ic: html`<${StatusIcon} t=${{}} sm plain />`, on: !t.size, run: () => t.size && ctx.change(t, { size: null }, "Size removed") });
+      return { items, single: true, title: t.title, note: "The task's own effort, whether or not it has subtasks." };
+    }
+    case "t-parent": {
+      if (!t) return { items: [] };
+      // In its own database (Notion's sub-items), never itself or a task under it.
+      const below = treeOf(m, t);
+      const near = (/** @type {TaskItem} */ x) => isParent(x) || x.project === t.project;
+      const cands = m.every
+        .filter((x) => dbOfRef(x) === dbOfRef(t) && isOpen(x.status) && !below.has(x.ref) && x.ref !== t.parent?.ref && !x.ref.startsWith("new:"))
+        .sort((a, b) => Number(near(b)) - Number(near(a)) || Number(isParent(b)) - Number(isParent(a)) || a.title.localeCompare(b.title));
+      /** @type {Item[]} */
+      const items = cands.map((x) => ({
+        v: x.ref, l: pickLabel(m, x), find: pickLabel(m, x), ic: html`<${StatusIcon} t=${x} sm />`,
+        n: x.project !== t.project ? m.project(x.project).name : undefined,
+        run: () => ctx.change(t, { parent: x.ref }, `Made a subtask of ${short(x.title, 30)}`),
+      }));
+      if (t.parent) items.push({ v: "-", l: "No parent", ic: ICON.out, run: () => ctx.change(t, { parent: null }, `Moved out of ${short(t.parent?.title ?? "its parent", 30)}`) });
+      return { items, single: true, title: t.title, find: "Find a task", note: cands.length ? "A subtask stays in its parent's Notion database." : "No other open task in this database." };
+    }
+    case "t-adopt": {
+      if (!t) return { items: [] };
+      const above = new Set([t.ref, ...chainOf(m, t).map((a) => a.ref)]);
+      const mine = new Set((t.subtasks ?? []).map((l) => l.ref));
+      const loose = (/** @type {TaskItem} */ x) => x.project === t.project && !x.parent;
+      const cands = m.every
+        .filter((x) => dbOfRef(x) === dbOfRef(t) && isOpen(x.status) && !above.has(x.ref) && !mine.has(x.ref) && x.writable && !x.ref.startsWith("new:"))
+        .sort((a, b) => Number(loose(b)) - Number(loose(a)) || a.title.localeCompare(b.title));
+      return {
+        single: true, title: t.title, find: "Find a task",
+        items: cands.map((x) => ({
+          v: x.ref, l: pickLabel(m, x), find: pickLabel(m, x), ic: html`<${StatusIcon} t=${x} sm />`,
+          n: x.project !== t.project ? m.project(x.project).name : undefined,
+          run: () => ctx.change(x, { parent: t.ref }, `Added to ${short(t.title, 30)}`),
+        })),
+        note: cands.length ? "A task that has a parent leaves it." : "No other open task in this database.",
       };
     }
     case "t-pr": {
@@ -255,7 +330,7 @@ function filterMenu(req, ctx) {
   items.push({ v: "-", l: "Unassigned", ic: html`<span class="av"><i>?</i></span>`, n: loose, on: L.who.has("-"), run: flip("who", "-") });
   items.push({ head: "Status" });
   for (const s of /** @type {import("../types/views").TaskStatus[]} */ (["in_progress", "todo", "blocked", "done"])) {
-    items.push({ v: s, l: STATUS[s], ic: html`<${StatusBox} s=${s} sm />`, on: L.s.has(s), run: flip("s", s) });
+    items.push({ v: s, l: STATUS[s], ic: html`<${StatusIcon} t=${{ status: s }} sm />`, on: L.s.has(s), run: flip("s", s) });
   }
   items.push({ head: "Priority" });
   for (const p of [...PRIS, "none"]) {
@@ -370,6 +445,9 @@ export function Menu({ req, ctx, onClose }) {
     /** @type {HTMLElement|null|undefined} */ (first)?.focus({ preventScroll: true });
   }, [!!pos, req.kind, req.ref]);
   const got = built.date && q.trim() ? parseDate(q, ctx.m.today) : null;
+  const needle = built.find ? q.trim().toLowerCase() : "";
+  /** @param {Item} it */
+  const hidden = (it) => !!needle && "v" in it && it.find !== undefined && !it.find.toLowerCase().includes(needle);
   /** @param {Item} it */
   const pick = (it) => {
     if (!("run" in it)) return;
@@ -397,6 +475,7 @@ export function Menu({ req, ctx, onClose }) {
     cur = [];
   };
   for (const it of built.items) {
+    if (hidden(it)) continue;
     if ("head" in it) {
       flush();
       cur.push(html`<span class="caps" key=${`h${it.head}`}>${it.head}</span>`);
@@ -430,6 +509,18 @@ export function Menu({ req, ctx, onClose }) {
             }
           }} />
         <span class=${got ? "" : "no"}>${q.trim() ? (got ? `↵ ${shortDate(got)}` : "not a date") : ""}</span>
+      </div>`}
+      ${built.find &&
+      html`<div class="pin">
+        <input value=${q} placeholder=${built.find} aria-label=${built.find} autocomplete="off"
+          onInput=${(/** @type {any} */ e) => setQ(e.currentTarget.value)}
+          onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+            const first = built.items.find((it) => "run" in it && !hidden(it) && !it.off);
+            if (e.key === "Enter" && first) {
+              e.preventDefault();
+              pick(first);
+            }
+          }} />
       </div>`}
       ${built.custom}
       ${out}

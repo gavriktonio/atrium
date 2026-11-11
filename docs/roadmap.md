@@ -63,6 +63,7 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [ ] Mapping wizard (CLI): AI drafts the mapping YAML, the human reviews it (heuristic draft done: `notion-dev draft-mapping`)
 - [x] Incremental sync into the canonical store (local task cache, every 60 s, hourly full pass for removals); outbox + audit log for writes
 - [x] CLI: `atrium-hub tasks today|list|sync`, `atrium-hub notion create-task`
+- [x] Task sizes and sub-items ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)): `size`, `parent` and `subtasks` mapping fields, read and written (subtask order through the relation; unverified that Notion keeps it)
 - [x] Rich tasks ([ADR 0017](adr/0017-rich-tasks.md)): every status option, every other property (read and write by name, `databases.get`), page bodies as Markdown (`tasks.body`, replace block by block, append)
 - [ ] Rich tasks, later: filter `tasks.list` by status option or property; edit read-only bodies' supported blocks around the others; relations shown by title
 
@@ -139,6 +140,7 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Delete tasks on every surface (`tasks.delete`), move them between projects by dragging (`project_field`), the app's settings and the Accessibility permission in Settings, a status box that steps ([ADR 0019](adr/0019-delete-move-and-app-settings.md))
 - [x] Archived projects kept on the hub and hidden from every read unless asked for ([ADR 0020](adr/0020-archived-projects-on-the-hub.md))
 - [x] Hand off a task to an agent in T3 (model, plan first by default, the project's repository in a new worktree), the thread kept on the hub and opened from every device ([ADR 0023](adr/0023-hand-off-to-t3.md), [guide](handoff.md))
+- [x] Task sizes and subtasks ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)): one status icon (shape = size, fill = progress), parent tasks folding their subtasks in every list, the board and the pane, progress and next subtask from the hub, reorder by dragging, to-dos into subtasks
 - [ ] Project settings (aliases, icons, groups) stored on the hub, so every device shares them; checklist counts on list rows; each database's statuses as board columns; what "Still relevant" stores; snooze; a "Not sent · Retry" state from the outbox
 - [ ] Windows build of the app
 - [ ] Later: Android share target and widget, push notifications (needs an ADR)

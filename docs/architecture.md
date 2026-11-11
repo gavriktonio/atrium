@@ -114,6 +114,9 @@ fields:
   due:      { property: "Deadline" }
   project:  { property: "Project", relation: projects }   # relation → canonical Project
   assignee: { property: "Owner", people: true }
+  size:     { property: "Size" }           # optional: quick, session, feature (ADR 0022)
+  parent:   { property: "Parent item" }    # optional: the sub-item relation,
+  subtasks: { property: "Sub-items" }      #   both sides, in Notion's order
 passthrough: ["Sprint", "Estimate"]  # shown in UI, not normalised
 ```
 

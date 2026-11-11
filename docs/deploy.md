@@ -291,6 +291,24 @@ databases are XR-IT Development Planning and VOPUS Development Planning
 (`/etc/atrium/mappings/work-*.yaml`). XR-IT `TODOs` is unmapped
 (`work-xrit-todos.yaml.disabled`; only `.yaml`/`.yml` files load).
 
+## Task mappings
+
+Each mapped task database has a file in `/etc/atrium/mappings/`. Draft a
+new one with `atrium-hub notion draft-mapping <account> <data_source_id>`
+and review it before saving. The personal Tasks v2 database also maps its
+size and sub-items ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)); add
+these lines under `fields:` (the drafts include them when the database has
+the properties):
+
+```yaml
+  size:     { property: "Size", values: { "Quick": quick, "Session": session, "Feature": feature } }
+  parent:   { property: "Parent item" }
+  subtasks: { property: "Sub-items" }
+```
+
+Restart the hub (or wait for the next registry refresh), then run a full
+sync (`atrium-hub tasks sync`) so cached tasks pick up the new fields.
+
 ## Capture API (`/v1`)
 
 The edge app talks to `/v1` (ADR 0009). It is off until `hub.api_token_env`

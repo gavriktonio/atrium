@@ -7,7 +7,7 @@
 import { html } from "../vendor/preact-htm.js";
 import { isOpen, pl, word } from "./format.js";
 import { focusLabel, SORT } from "./model.js";
-import { Head, ICON, None, ScopeSeg, TaskRow } from "./parts.js";
+import { Head, ICON, None, rootsOf, ScopeSeg, TaskRow } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").ReviewView} ReviewView
@@ -50,7 +50,7 @@ export function Review({ ctx, data, scope, setScope }) {
       <p class="none" style="margin:8px 0 0">A task with two flags is in two lists. Overdue tasks are on Today.</p>
       <div class=${compact ? "compact" : ""}>
         ${BUCKETS.map(([b, label, why]) => {
-          const ts = of(b);
+          const ts = rootsOf(m, of(b));
           if (!ts.length) return null;
           const id = `rv:${b}`;
           const max = ctx.expanded.has(id) ? 1e9 : 6;
@@ -67,7 +67,7 @@ export function Review({ ctx, data, scope, setScope }) {
           <div class="h2">Recently done <small>${done.length} in the last ${data?.done_days ?? 14} days</small></div>
           <p>The last edit of each, most recent first.${data?.done_truncated ? " The hub lists at most 50 per project." : ""}</p>
           <div class="sheet">
-            ${done.slice(0, ctx.expanded.has("rv:done") ? 1e9 : 8).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} />`)}
+            ${rootsOf(m, done).slice(0, ctx.expanded.has("rv:done") ? 1e9 : 8).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} />`)}
             ${done.length > 8 && !ctx.expanded.has("rv:done") && html`<button class="more" onClick=${() => ctx.expand("rv:done")}>Show ${done.length - 8} more</button>`}
           </div>
         </div>`}

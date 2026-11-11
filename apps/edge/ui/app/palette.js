@@ -6,7 +6,8 @@
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { isOpen, shortDate, short, taskHit } from "./format.js";
 import { SORT } from "./model.js";
-import { ICON, PMark, StatusBox } from "./parts.js";
+import { ICON, PMark } from "./parts.js";
+import { StatusIcon } from "./sizes.js";
 
 /**
  * @typedef {import("./parts.js").Ctx} Ctx
@@ -50,7 +51,7 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
       acts.push(["Open its T3 thread", () => ctx.open(link)]);
     }
     if (st.writable) acts.push(["Delete the task", () => ctx.remove(st)]);
-    for (const [l, run] of acts) if (hit(l)) out.push({ ic: html`<${StatusBox} s=${st.status ?? "todo"} sm />`, l, hint: out.length ? "the same task" : short(st.title, 30), run });
+    for (const [l, run] of acts) if (hit(l)) out.push({ ic: html`<${StatusIcon} t=${st} sm />`, l, hint: out.length ? "the same task" : short(st.title, 30), run });
   }
   for (const [v, l] of /** @type {[import("./parts.js").Screen, string][]} */ ([["today", "Today"], ["inbox", "Inbox"], ["tasks", "Tasks"], ["calendar", "Calendar"], ["review", "Review"], ["settings", "Settings"]])) {
     if (hit(l)) out.push({ ic: ICON[/** @type {keyof typeof ICON} */ (v === "settings" ? "settings" : v)], l, hint: "Go to", run: () => ctx.go(v) });
@@ -82,7 +83,7 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
       .slice(0, 8);
     for (const t of tasks) {
       out.push({
-        ic: html`<${StatusBox} s=${t.status ?? "todo"} sm />`, l: t.title,
+        ic: html`<${StatusIcon} t=${t} sm />`, l: t.title,
         hint: (t.key ? `${t.key} · ` : "") + m.project(t.project).name + (m.inFocus(t.project, t.account) ? "" : " · outside the project filter"),
         run: () => {
           if (t.project && !m.inFocus(t.project, t.account)) ctx.setFocus("project", t.project);

@@ -1,12 +1,13 @@
 // @ts-check
 // Pieces every screen uses: icons, a project's mark, avatars, priority
-// bars, the status box, the pending marks, the task row and the list
-// section headings, and the context object (Ctx) the screens get from
-// main.js.
+// bars, the status box, the pending marks, the task row (with a parent
+// task's subtasks folded under it) and the list section headings, and the
+// context object (Ctx) the screens get from main.js.
 
 import { html } from "../vendor/preact-htm.js";
 import { dueLabel, initials, isOpen, PRIORITY, STATUS } from "./format.js";
 import { dueCls } from "./model.js";
+import { isParent, isReady, Minibar, progressOf, sizeName, StatusIcon } from "./sizes.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
@@ -33,6 +34,10 @@ import { dueCls } from "./model.js";
  *   menu: (req: MenuReq) => void,
  *   change: (t: TaskItem, change: UpdateTaskRequest, msg: string, inverse?: UpdateTaskRequest|null) => void,
  *   tick: (t: TaskItem, back?: boolean) => void,
+ *   unfolded: Set<string>,
+ *   fold: (ref: string, open?: boolean) => void,
+ *   create: (req: import("../types/views").CreateTaskRequest, o?: { fresh?: boolean, msg?: string }) => Promise<string|null>,
+ *   makeSubtasks: (t: TaskItem, items: { title: string, done: boolean }[], body: { markdown: string, version: string, was: string }) => void,
  *   finish: (t: TaskItem) => void,
  *   start: (t: TaskItem) => void,
  *   remove: (t: TaskItem) => void,
@@ -106,6 +111,10 @@ const PATHS = {
   pen: '<path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19z"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/>',
   mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>',
+  grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor"/><circle cx="15" cy="6" r="1.3" fill="currentColor"/><circle cx="9" cy="12" r="1.3" fill="currentColor"/><circle cx="15" cy="12" r="1.3" fill="currentColor"/><circle cx="9" cy="18" r="1.3" fill="currentColor"/><circle cx="15" cy="18" r="1.3" fill="currentColor"/>',
+  split: '<path d="M6 4v6a4 4 0 0 0 4 4h8M14 10l4 4-4 4M6 4v16"/>',
+  out: '<path d="M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4M14 4h6v6M20 4l-9 9"/>',
+  todos: '<path d="M4 6.5l1.6 1.6L8.5 5M4 13l1.6 1.6 2.9-3.1M12 7h8M12 13.5h8M4 19h16"/>',
 };
 
 /** @type {Record<keyof typeof PATHS, import("../vendor/preact-htm.js").VNode>} */
@@ -251,12 +260,73 @@ export const own = (fn) => (/** @type {Event} */ e) => {
   fn(e);
 };
 
+/** How deep subtasks nest in a list before the rest stays in the pane. */
+const MAX_DEPTH = 12;
+
 /**
- * One task. Click opens it; the box finishes it; the date, priority and
- * people open their menus; right-click (or a long press) opens its menu.
- * @param {{ t: TaskItem, ctx: Ctx, noProject?: boolean, section?: string, review?: boolean, hideMe?: boolean }} p
+ * A task another names, as a row can show it while its own copy is not in
+ * the views (a done subtask, or one in an archived project): from the link
+ * and its parent.
+ * @param {import("../types/views").TaskLink} l @param {TaskItem} parent @returns {TaskItem}
  */
-export function TaskRow({ t, ctx, noProject, section, review, hideMe }) {
+export const fromLink = (l, parent) => ({
+  ref: l.ref, key: l.key, title: l.title, status: l.status, size: l.size, due: l.due, progress: l.progress,
+  project: parent.project, account: parent.account, writable: parent.writable, updated_at: parent.updated_at,
+  parent: { ref: parent.ref, key: parent.key, title: parent.title, status: parent.status },
+});
+
+/**
+ * A task's subtasks as the views have them, in their order: each from the
+ * views or else from its link, then any the views have under it that the
+ * parent does not list yet (one being created).
+ * @param {Model} m @param {TaskItem} t @returns {TaskItem[]}
+ */
+export function subtasksOf(m, t) {
+  const listed = (t.subtasks ?? []).map((l) => m.task(l.ref) ?? fromLink(l, t));
+  const refs = new Set(listed.map((x) => x.ref));
+  return [...listed, ...m.every.filter((x) => x.parent?.ref === t.ref && !refs.has(x.ref))];
+}
+
+/** The tasks above `t`, the topmost first, as far as the views know them. @param {Model} m @param {TaskItem} t @returns {TaskItem[]} */
+export function chainOf(m, t) {
+  /** @type {TaskItem[]} */
+  const out = [];
+  let p = t.parent;
+  while (p && out.length < MAX_DEPTH && !out.some((x) => x.ref === p?.ref)) {
+    const full = m.task(p.ref);
+    out.unshift(full ?? /** @type {TaskItem} */ ({ ...p, account: t.account, writable: false, updated_at: t.updated_at, project: t.project }));
+    p = full?.parent;
+  }
+  return out;
+}
+
+/**
+ * The tasks of a list that start a line of their own: a subtask whose
+ * parent (or a task above it) is in the same list shows under it instead.
+ * @param {Model} m @param {TaskItem[]} list
+ */
+export function rootsOf(m, list) {
+  const refs = new Set(list.map((t) => t.ref));
+  return list.filter((t) => !chainOf(m, t).some((a) => refs.has(a.ref)));
+}
+
+/** The parent a subtask shows beside it when it stands alone. @param {{ m: Model, t: TaskItem }} p */
+function CrumbTag({ m, t }) {
+  const p = t.parent;
+  if (!p) return null;
+  const full = m.task(p.ref) ?? p;
+  return html`<span class="crumbtag" title=${`Part of ${full.title}`}><${StatusIcon} t=${full} sm />${full.title || "Untitled"}</span>`;
+}
+
+/**
+ * One task. Click opens it; the icon finishes it; the date, priority and
+ * people open their menus; right-click (or a long press) opens its menu.
+ * A parent task folds instead: a click on the row or its icon shows its
+ * open subtasks under it (→ and ← too), its title opens it, and its icon
+ * marks it done once every subtask is.
+ * @param {{ t: TaskItem, ctx: Ctx, noProject?: boolean, section?: string, review?: boolean, hideMe?: boolean, depth?: number }} p
+ */
+export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 }) {
   const { m } = ctx;
   const open = isOpen(t.status);
   const sel = ctx.sel?.kind === "task" && ctx.sel.ref === t.ref;
@@ -266,9 +336,14 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe }) {
   const P = m.project(t.project);
   const cur = ctx.cur(t);
   const option = optionShown(m, t);
-  const showProject = !noProject && m.focus.size !== 1;
+  const showProject = !noProject && m.focus.size !== 1 && !depth;
+  const parent = isParent(t);
+  const unfolded = parent && ctx.unfolded.has(t.ref);
+  const { done, total } = progressOf(t);
+  const ready = isReady(t);
   /** @param {string} kind */
   const menu = (kind) => own((e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), ref: t.ref }));
+  const select = () => !placeholder && ctx.select({ kind: "task", ref: t.ref });
   const pri =
     t.priority === "urgent"
       ? html`<button class="tagp urgent" onClick=${menu("t-pri")} disabled=${ro} title="Priority: urgent (P)">Urgent</button>`
@@ -283,25 +358,60 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe }) {
           ${!who.length && !(t.assignees ?? []).length && P.people.length > 0 && html`<button class="ib" onClick=${menu("t-who")} title="Assign (A)">${ICON.person}</button>`}
         </span>`
       : null;
-  return html`
-    <div class=${`row${sel ? " sel" : ""}${open ? "" : " done"}${ctx.drag === t.ref ? " dragging" : ""}`} style=${`--c:${pcolor(m, t.project)}`} tabindex="0"
-      data-row=${`task:${t.ref}`} role="button" ...${dragTask(ctx, t)}
-      onClick=${() => !placeholder && ctx.select({ kind: "task", ref: t.ref })}
+  const iconLabel = ro
+    ? `${sizeName(t.size)} · read-only`
+    : parent
+      ? !open
+        ? `${sizeName(t.size)} · ${STATUS[cur]}: ${stepLabel(t.status)} (click)`
+        : ready
+          ? `${sizeName(t.size)} · all subtasks done: click to mark it done`
+          : `${sizeName(t.size)} · ${done} of ${total} subtasks done: click to ${unfolded ? "fold them" : "show them"}`
+      : `${sizeName(t.size)} · ${stepLabel(t.status)} (click) · ${stepLabel(t.status, true)} (Shift-click)`;
+  // A parent cannot be ticked from a list while subtasks are open.
+  const iconClick = (/** @type {MouseEvent} */ e) => {
+    if (parent && open && !ready) ctx.fold(t.ref);
+    else if (parent && ready) ctx.finish(t);
+    else ctx.tick(t, e.shiftKey);
+  };
+  const next = open && t.next;
+  const row = html`
+    <div class=${`row${sel ? " sel" : ""}${open ? "" : " done"}${parent ? " feat" : ""}${depth ? " kid" : ""}${ctx.drag === t.ref ? " dragging" : ""}`}
+      style=${`--c:${pcolor(m, t.project)};--d:${depth}`} tabindex="0"
+      data-row=${`task:${t.ref}`} role="button" aria-expanded=${parent ? unfolded : undefined} ...${dragTask(ctx, t)}
+      onClick=${() => (parent ? ctx.fold(t.ref) : select())}
+      onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+        if (e.target !== e.currentTarget || !parent) return;
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          ctx.fold(t.ref, e.key === "ArrowRight");
+        } else if (e.key === "Enter") {
+          // Enter opens a parent task; a click on the row folds it.
+          e.preventDefault();
+          e.stopPropagation();
+          select();
+        }
+      }}
       onContextMenu=${(/** @type {MouseEvent} */ e) => {
         if (placeholder) return;
         e.preventDefault();
         ctx.menu({ kind: "ctx", at: { x: e.clientX, y: e.clientY }, ref: t.ref });
       }}
       ...${longPress(() => !placeholder && ctx.menu({ kind: "ctx", at: { x: innerWidth / 2, y: innerHeight - 40 }, ref: t.ref }))}>
-      <${StatusBox} s=${t.status ?? "todo"} onClick=${own((e) => ctx.tick(t, /** @type {MouseEvent} */ (e).shiftKey))} disabled=${ro || placeholder}
-        label=${ro ? "Read-only" : `${stepLabel(t.status)} (click) · ${stepLabel(t.status, true)} (Shift-click)`} />
+      <${StatusIcon} t=${t} onClick=${own((e) => iconClick(/** @type {MouseEvent} */ (e)))} disabled=${ro || placeholder} label=${iconLabel} />
       <div class="rmain">
-        <div class="rtitle">${t.title || "Untitled"}</div>
+        ${parent
+          ? html`<div class="rtitle"><span class="tt" onClick=${own(select)} title="Open the parent task">${t.title || "Untitled"}</span>
+              <button class=${`fold${unfolded ? " open" : ""}`} onClick=${own(() => ctx.fold(t.ref))} title=${`${unfolded ? "Fold" : "Show"} the subtasks (→ / ←)`}>
+                ${ICON.right}${done}/${total} subtasks</button></div>`
+          : html`<div class="rtitle">${t.title || "Untitled"}</div>`}
         <div class="rmeta">
           ${showProject && html`<span class="pj">${P.name}</span>`}
+          ${!depth && t.parent && html`<${CrumbTag} m=${m} t=${t} />`}
           ${t.due && html`<button class=${`due ${dueCls(t, m.today)}`} onClick=${menu("t-due")} disabled=${ro} title="Change the date (D)">${dueLabel(t.due, m.today)}</button>`}
           ${cur === "blocked" && section !== "blocked" && open && html`<span class="due over">Blocked</span>`}
           ${option && html`<span>${option}</span>`}
+          ${parent && total > 0 && html`<${Minibar} t=${t} />`}
+          ${next && html`<span class="next">Next: <b>${next.title || "Untitled"}</b></span>`}
           ${ro && html`<span class="rolock" title="Read-only in Atrium">${ICON.lock}</span>`}
         </div>
       </div>
@@ -313,7 +423,23 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe }) {
         ${ctx.tier === "narrow" && !placeholder && html`<button class="ib more-b" onClick=${menu("ctx")} aria-label="More actions">${ICON.dots}</button>`}
       </div>
     </div>`;
+  if (!unfolded || depth >= MAX_DEPTH) return row;
+  // Unfolded: the open subtasks, nested, and a line for the done ones.
+  const kids = subtasksOf(m, t);
+  const shown = kids.filter((k) => isOpen(k.status));
+  const closed = kids.length - shown.length;
+  return html`${row}
+    ${shown.map((k) => html`<${TaskRow} key=${k.ref} t=${k} ctx=${ctx} hideMe=${hideMe} noProject=${noProject} section=${section} depth=${depth + 1} />`)}
+    ${closed > 0 && html`<div class="row kid kidmore" style=${`--c:${pcolor(m, t.project)};--d:${depth + 1}`} role="button" tabindex="-1" onClick=${select}>
+      ${closed} done · open the parent task to see them</div>`}`;
 }
+
+/**
+ * The rows of a list: each task that starts a line, with its subtasks
+ * folded under it.
+ * @param {{ tasks: TaskItem[], ctx: Ctx, noProject?: boolean, section?: string, review?: boolean, hideMe?: boolean }} p
+ */
+export const TaskRows = ({ tasks, ctx, ...o }) => rootsOf(ctx.m, tasks).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} ...${o} />`);
 
 /**
  * The database's own name for an open task's status, when it says more
@@ -377,7 +503,9 @@ export function GroupHead({ label, n, ctx, id, closed, bad, add }) {
  * until expanded). The count is of what is still to do.
  * @param {{ id: string, label: string, tasks: TaskItem[], ctx: Ctx, lim?: number, closed?: boolean, bad?: boolean, section?: string, hideMe?: boolean, noProject?: boolean, review?: boolean, add?: unknown }} p
  */
-export function Section({ id, label, tasks, ctx, lim = 1e9, closed: closedByDefault, bad, section, hideMe, noProject, review, add }) {
+export function Section({ id, label, tasks: all, ctx, lim = 1e9, closed: closedByDefault, bad, section, hideMe, noProject, review, add }) {
+  // A subtask shows under its parent when both are here.
+  const tasks = rootsOf(ctx.m, all);
   if (!tasks.length) return null;
   const closed = ctx.collapsed.has(id) !== !!closedByDefault;
   const max = ctx.expanded.has(id) ? 1e9 : lim;

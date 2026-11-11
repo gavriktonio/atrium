@@ -19,6 +19,10 @@ so its writes are refused (409). Calendars: a Notion "Team calendar"
 (work) and a Google "Personal" calendar with one invitation that cannot be
 edited, with entries over about five weeks. "Archive the old statements
 (locked page)" is writable, but the hub refuses every change to it.
+Tasks have sizes and sub-items (ADR 0022): parent tasks with nested
+subtasks, one whose subtasks are all done, a Feature without subtasks, and
+the Orbit and hiring databases without either (no `size_field`,
+`subtask_field`).
 
     --queued     task writes answer "queued" and finish a few seconds later
                  (write.finished), to see the "Saving" mark
@@ -98,6 +102,8 @@ def hidden(q):
 # they shared one tasks database): their tasks can move to another project
 # in the same account. The others belong to their project.
 MOVABLE = {"atrium", "garden", "money"}
+# Databases whose mapping has Size and sub-items (ADR 0022).
+SIZED = {"atrium", "flat", "garden", "money", "northwind"}
 
 SIMPLE = [
     {"name": "Not started", "status": "todo", "group": "To-do", "color": "default"},
@@ -130,6 +136,9 @@ def db_ref(project_id):
 
 TASKS = {}
 BODIES = {}
+# Sub-items: a task's subtasks in order, and its parent (both by ref).
+KIDS = {}
+PARENT = {}
 CREATED = {}  # idempotency key -> ref, so a retried create makes no second task
 
 
@@ -155,12 +164,110 @@ def add_task(title, project, due, **kw):
         "updated_at": kw.get("updated", now()),
         "properties": kw.get("properties", {}),
     }
+    if kw.get("size"):
+        TASKS[ref]["size"] = kw["size"]
+    if kw.get("parent"):
+        attach(ref, kw["parent"])
     if "body" in kw:
         BODIES[ref] = kw["body"]
     if "thread" in kw:
         TASKS[ref]["thread"] = {"thread_id": "mcp:dev", "link": "https://app.t3.codes/threads/dev/mcp%3Adev",
                                 "model": kw["thread"], "started_at": ago(1), "started_by": "mac"}
     return ref
+
+
+def attach(ref, parent, at=None):
+    """Makes `ref` a subtask of `parent` (at the end, or at index `at`)."""
+    detach(ref)
+    kids = KIDS.setdefault(parent, [])
+    kids.insert(len(kids) if at is None else at, ref)
+    PARENT[ref] = parent
+
+
+def detach(ref):
+    p = PARENT.pop(ref, None)
+    if p:
+        KIDS[p] = [k for k in KIDS.get(p, []) if k != ref]
+
+
+def closed(t):
+    return t["status"] in ("done", "cancelled")
+
+
+def kids_of(ref, path=()):
+    return [TASKS[k] for k in KIDS.get(ref, []) if k in TASKS and k not in path]
+
+
+def tally(t, path=()):
+    """Done and all at the ends of the tree (the hub's TaskProgress)."""
+    path = path + (t["ref"],)
+    kids = kids_of(t["ref"], path)
+    if not kids:
+        return (int(closed(t)), 1)
+    d = n = 0
+    for k in kids:
+        a, b = tally(k, path)
+        d, n = d + a, n + b
+    return (n if closed(t) else d, n)
+
+
+def progress(t):
+    kids = kids_of(t["ref"], (t["ref"],))
+    if not kids:
+        return None
+    pairs = [tally(k, (t["ref"],)) for k in kids]
+    return {"done": sum(a for a, _ in pairs), "total": sum(b for _, b in pairs)}
+
+
+def next_of(t, path=()):
+    path = path + (t["ref"],)
+    open_ = [k for k in kids_of(t["ref"], path) if not closed(k)]
+    pick = next((k for k in open_ if k["status"] == "in_progress" and not kids_of(k["ref"])), None) or (open_[0] if open_ else None)
+    if pick and kids_of(pick["ref"]):
+        return next_of(pick, path) or pick
+    return pick
+
+
+def link(ref):
+    t = TASKS.get(ref)
+    if not t:
+        return {"ref": ref, "title": ""}
+    out = {"ref": ref, "key": t["key"], "title": t["title"], "status": t["status"]}
+    for k in ("size", "due"):
+        if t.get(k):
+            out[k] = t[k]
+    if progress(t):
+        out["progress"] = progress(t)
+    return out
+
+
+def shown(t):
+    """A task as the hub answers with it: with its parent, subtasks, progress and next one."""
+    out = dict(t)
+    ref = t["ref"]
+    if ref in PARENT:
+        out["parent"] = link(PARENT[ref])
+    if KIDS.get(ref):
+        out["subtasks"] = [link(k) for k in KIDS[ref]]
+        out["progress"] = progress(t)
+        n = None if closed(t) else next_of(t)
+        if n:
+            out["next"] = link(n["ref"])
+    return out
+
+
+def above(ref):
+    """The tasks above `ref`, nearest first."""
+    out = []
+    while ref in PARENT and PARENT[ref] not in out and len(out) < 32:
+        ref = PARENT[ref]
+        out.append(ref)
+    return out
+
+
+def by_ref_or_key(r):
+    r = (r or "").strip()
+    return TASKS.get(r) or next((t for t in TASKS.values() if t["key"].lower() == r.lower()), None)
 
 
 # Personal: no people field, so these are yours unassigned.
@@ -222,6 +329,37 @@ add_task("Summarise the literature notes", "orbit", None, status="done", assigne
 add_task("Prepare the interview loop for the Android role", "hiring", day(0), assignees=["alex", "priya"])
 add_task("Read-only: send the take-home to the candidate", "hiring", day(1), assignees=["priya"])
 add_task("Write the job post for the data role", "hiring", None, status="in_progress", assignees=["alex"], updated=ago(17))
+
+
+# Sizes on some plain tasks, and parent tasks with subtasks (ADR 0022).
+for title, size in [("Call the bank about the deposit", "quick"), ("Sketch the weekly review screen", "session"),
+                    ("Set up Tailscale on the phone", "quick"), ("Order seed potatoes", "quick"),
+                    ("Draft the Q1 roadmap for Northwind", "session"), ("Fix login redirect on Android", "session"),
+                    ("File the October receipts", "quick"), ("Compare home insurance quotes", "session")]:
+    next(t for t in TASKS.values() if t["title"] == title)["size"] = size
+offline = add_task("Offline mode for the phone", "atrium", None, status="in_progress", priority="high", size="feature",
+                   updated=ago(1), body="What the phone does without the hub.\n\n- [ ] Decide how long the cache lives\n"
+                   "- [ ] Ask whether photos should queue too\n\nNotes on the design go here.")
+add_task("Cache the last views", "atrium", None, status="done", size="session", parent=offline, updated=ago(5))
+add_task("Queue writes while offline", "atrium", None, status="in_progress", size="session", parent=offline, updated=ago(1))
+add_task("Show an offline banner", "atrium", day(3), size="quick", parent=offline)
+sync = add_task("Sync again on reconnect", "atrium", None, size="session", parent=offline)
+add_task("Notice the network coming back", "atrium", None, size="quick", parent=sync)
+add_task("Replay the queue in order", "atrium", day(0), size="quick", parent=sync, priority="high")
+add_task("Test with flight mode", "atrium", None, status="blocked", size="quick", parent=offline)
+add_task("Redesign the settings screen", "atrium", None, size="feature", priority="low", updated=ago(8))
+kitchen = add_task("Pack the kitchen", "flat", day(5), size="quick", assignees=["alex", "ana"])
+add_task("Wrap the glasses", "flat", None, status="done", size="quick", parent=kitchen, assignees=["ana"])
+add_task("Label the boxes", "flat", None, size="quick", parent=kitchen)
+add_task("Tape the drawers shut", "flat", day(4), size="quick", parent=kitchen)
+beds = add_task("Plan the garden beds", "garden", None, status="in_progress", size="session", updated=ago(2))
+add_task("Measure the plot", "garden", None, status="done", size="quick", parent=beds, updated=ago(3))
+add_task("Draw the layout", "garden", None, status="done", size="quick", parent=beds, updated=ago(1))
+release = add_task("Ship release 2.4", "northwind", day(6), status="in_progress", priority="high", size="feature",
+                   assignees=["alex", "mei"])
+add_task("Freeze the strings", "northwind", None, status="done", size="quick", parent=release, assignees=["mei"])
+attach(next(t["ref"] for t in TASKS.values() if t["title"] == "Write release notes for 2.4"), release)
+add_task("Smoke-test on Android", "northwind", day(5), size="session", parent=release, assignees=["priya"])
 
 
 def capture_origin(text, app, before="", after=""):
@@ -353,6 +491,7 @@ def projects(include_archived=True):
             {"ref": db_ref(p[0]), "name": f"{p[1]} · Tasks", "account": p[2], "project": p[0],
              "writable": p[4], "project_field": p[4] and p[0] in MOVABLE,
              "people": p[5] if p[4] else [], "key_prefix": PREFIX[p[0]],
+             "size_field": p[4] and p[0] in SIZED, "subtask_field": p[4] and p[0] in SIZED,
              "statuses": statuses(p[0])}
             for p in shown
         ],
@@ -374,6 +513,13 @@ def database(ref):
     ]
     if p[5]:
         props.append({"name": "Assignee", "type": "people", "field": "assignee", "writable": p[4]})
+    if p[0] in SIZED:
+        props += [
+            {"name": "Size", "type": "select", "field": "size", "writable": p[4],
+             "options": [{"name": n, "color": "default"} for n in ("Quick", "Session", "Feature")]},
+            {"name": "Parent item", "type": "relation", "field": "parent", "writable": p[4]},
+            {"name": "Sub-items", "type": "relation", "field": "subtasks", "writable": p[4]},
+        ]
     if p[0] in ("northwind", "orbit"):
         props += [
             {"name": "Estimate", "type": "number", "writable": p[4]},
@@ -390,7 +536,7 @@ def open_task(t):
 
 def listed(t):
     """Lists leave the other properties out, as the hub does."""
-    return {k: v for k, v in t.items() if k != "properties"}
+    return {k: v for k, v in shown(t).items() if k != "properties"}
 
 
 def list_tasks(q):
@@ -409,6 +555,15 @@ def list_tasks(q):
         out = [t for t in out if t["due"] and t["due"] <= get("due_on_or_before")]
     if get("text"):
         out = [t for t in out if get("text").lower() in t["title"].lower()]
+    if get("size"):
+        out = [t for t in out if t.get("size") == get("size")]
+    if get("top_level") == "true":
+        out = [t for t in out if t["ref"] not in PARENT]
+    if get("parent"):
+        p = by_ref_or_key(get("parent"))
+        order = KIDS.get(p["ref"], []) if p else []
+        out = sorted((t for t in out if t["ref"] in order), key=lambda t: order.index(t["ref"]))
+        return {"tasks": [listed(t) for t in out], "truncated": False}
     out.sort(key=lambda t: t["updated_at"], reverse=True)
     out.sort(key=lambda t: (t["due"] is None, t["due"] or ""))
     limit = min(int(get("limit") or 50), 200)
@@ -656,7 +811,7 @@ class Hub(BaseHTTPRequestHandler):
             tasks = [t for t in TASKS.values() if open_task(t) and ME in t["assignees"] and t["due"]
                      and t["due"] <= day(0) and t["project"] not in ARCHIVED]
             tasks.sort(key=lambda t: t["due"])
-            return self.send_json({"date": day(0), "timezone": "Europe/Berlin", "me": ME, "tasks": tasks})
+            return self.send_json({"date": day(0), "timezone": "Europe/Berlin", "me": ME, "tasks": [listed(t) for t in tasks]})
         if p == "/v1/tasks":
             return self.send_json(list_tasks(q))
         if p == "/v1/tasks/review":
@@ -668,8 +823,8 @@ class Hub(BaseHTTPRequestHandler):
             return self.send_json(body_of(ref)) if ref in TASKS else self.error(404, "no such task")
         m = re.fullmatch(r"/v1/tasks/(.+)", p)
         if m:
-            t = TASKS.get(unquote(m.group(1)))
-            return self.send_json(t) if t else self.error(404, "no such task")
+            t = by_ref_or_key(unquote(m.group(1)))
+            return self.send_json(shown(t)) if t else self.error(404, "no such task")
         m = re.fullmatch(r"/v1/databases/(.+)", p)
         if m:
             d = database(unquote(m.group(1)))
@@ -732,7 +887,13 @@ class Hub(BaseHTTPRequestHandler):
                 return self.error(409, f"account {t['account']!r} is read-only: the hub never writes to it")
             if "(locked page)" in t["title"]:
                 return self.error(409, "Notion refused the change: the page is locked")
+            relatives = above(t["ref"]) + KIDS.get(t["ref"], [])
+            for k in KIDS.pop(t["ref"], []):
+                PARENT.pop(k, None)
+            detach(t["ref"])
             del TASKS[t["ref"]]
+            for r in relatives:
+                task_changed(r)
             emit({"type": "task.changed", "account": t["account"], "database": t["ref"].rsplit(":", 1)[0], "task": t["ref"]})
             return self.send_json({"status": "sent", "outbox_id": len(TASKS) + 400})
         m = re.fullmatch(r"/v1/meetings/(.+)", urlparse(self.path).path)
@@ -801,6 +962,9 @@ class Hub(BaseHTTPRequestHandler):
             return self.error(409, "the page body changed in Notion since it was read")
         if change.get("body") is not None and not body_of(t["ref"])["editable"]:
             return self.error(409, "this page body cannot be replaced from Atrium")
+        bad = self.check_links(t, change)
+        if bad:
+            return self.error(*bad)
         to = change.get("project")
         if to is not None and to != t["project"]:
             if t["project"] not in MOVABLE:
@@ -815,7 +979,34 @@ class Hub(BaseHTTPRequestHandler):
                                                         "task": t["ref"]}))).start()
             return self.send_json({"status": "queued", "outbox_id": outbox})
         apply()
-        self.send_json({"status": "sent", "task": t, "outbox_id": len(TASKS) + 100})
+        self.send_json({"status": "sent", "task": shown(t), "outbox_id": len(TASKS) + 100})
+
+    def check_links(self, t, change):
+        """A size, parent or subtasks change the hub would refuse: (status, message), or None."""
+        wants = [k for k in ("size", "parent", "subtasks") if k in change]
+        if not wants:
+            return None
+        if t["project"] not in SIZED:
+            return (409, "tasks in this database have no size or subtasks: its mapping does not map them")
+        if change.get("size") not in (None, "quick", "session", "feature"):
+            return (400, f"unknown size {change['size']!r}")
+        db = t["ref"].rsplit(":", 1)[0]
+        named = ([change["parent"]] if change.get("parent") else []) + list(change.get("subtasks") or [])
+        for r in named:
+            o = by_ref_or_key(r)
+            if not o:
+                return (404, f"no task {r}")
+            if o["ref"].rsplit(":", 1)[0] != db:
+                return (400, f"{r} is in another database: a subtask stays in its parent's database")
+        if change.get("parent"):
+            p = by_ref_or_key(change["parent"])["ref"]
+            if p == t["ref"] or t["ref"] in above(p):
+                return (400, "a task cannot be its own subtask")
+        for r in change.get("subtasks") or []:
+            o = by_ref_or_key(r)["ref"]
+            if o == t["ref"] or o in above(t["ref"]):
+                return (400, f"{r} is this task or above it: a task cannot be its own subtask")
+        return None
 
     def apply_task(self, t, change):
         for k in ("title", "status", "priority", "due", "assignees", "project"):
@@ -835,8 +1026,36 @@ class Hub(BaseHTTPRequestHandler):
             BODIES[t["ref"]] = change["body"]
         if change.get("append_body"):
             BODIES[t["ref"]] = (BODIES.get(t["ref"], "").rstrip() + "\n\n" + change["append_body"]).strip()
+        ref = t["ref"]
+        # Who else changes with it: its old and new parents and the tasks above, its old and new subtasks.
+        relatives = set(above(ref)) | set(KIDS.get(ref, []))
+        if "size" in change:
+            if change["size"]:
+                t["size"] = change["size"]
+            else:
+                t.pop("size", None)
+        if "parent" in change:
+            if change["parent"]:
+                attach(ref, by_ref_or_key(change["parent"])["ref"])
+            else:
+                detach(ref)
+        if change.get("subtasks") is not None:
+            order = [by_ref_or_key(r)["ref"] for r in change["subtasks"]]
+            for k in KIDS.get(ref, []):
+                if k not in order:
+                    relatives.add(k)
+                    PARENT.pop(k, None)
+            KIDS[ref] = []
+            for k in dict.fromkeys(order):
+                relatives |= {k, *above(k)}
+                attach(k, ref)
+        relatives |= set(above(ref)) | set(KIDS.get(ref, []))
+        relatives.discard(ref)
         t["updated_at"] = now()
-        task_changed(t["ref"])
+        task_changed(ref)
+        for r in relatives:
+            if r in TASKS:
+                task_changed(r)
 
     def do_POST(self):
         if not self.authorized():
@@ -854,7 +1073,7 @@ class Hub(BaseHTTPRequestHandler):
             t["thread"] = {"thread_id": req["thread_id"], "link": req["link"], "model": req.get("model"),
                            "branch": req.get("branch"), "started_at": now(), "started_by": "dev"}
             task_changed(ref)
-            return self.send_json(t)
+            return self.send_json(shown(t))
         m = re.fullmatch(r"/v1/suggestions/([0-9a-f-]+)/(accept|dismiss)", p)
         if m:
             s = SUGGESTIONS.get(m.group(1))
@@ -877,7 +1096,13 @@ class Hub(BaseHTTPRequestHandler):
             return self.send_json({"status": "sent", "url": TASKS[ref]["url"], "error": None})
         if p == "/v1/tasks":
             req = self.body()
-            project = req.get("project") or next((x[0] for x in PROJECTS if db_ref(x[0]) == req.get("database")), None)
+            parent = by_ref_or_key(req.get("parent")) if req.get("parent") else None
+            if req.get("parent") and not parent:
+                return self.error(404, f"no task {req['parent']}")
+            if parent and parent["project"] not in SIZED:
+                return self.error(409, "tasks in this database cannot have subtasks")
+            # A subtask goes in its parent's database and project.
+            project = (parent and parent["project"]) or req.get("project") or next((x[0] for x in PROJECTS if db_ref(x[0]) == req.get("database")), None)
             if project not in PROJ:
                 return self.error(404, "no such project or database")
             if not PROJ[project][4]:
@@ -889,12 +1114,15 @@ class Hub(BaseHTTPRequestHandler):
                 return self.send_json({"status": "sent", "task": listed(TASKS[existing]), "outbox_id": 1})
             ref = add_task(req["title"].strip(), project, req.get("due"), status=req.get("status") or "todo",
                            priority=req.get("priority"), assignees=req.get("assignees") or [],
-                           option=req.get("status_option"))
+                           option=req.get("status_option"), size=req.get("size"),
+                           parent=parent and parent["ref"])
             if req.get("idempotency_key"):
                 CREATED[req["idempotency_key"]] = ref
             if req.get("body"):
                 BODIES[ref] = req["body"]
             task_changed(ref)
+            for r in above(ref):
+                task_changed(r)
             return self.send_json({"status": "sent", "task": listed(TASKS[ref]), "outbox_id": len(TASKS) + 400})
         if p == "/v1/meetings":
             req = self.body()

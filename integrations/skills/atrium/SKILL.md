@@ -43,6 +43,11 @@ atrium tasks update <key> --set Estimate=3 --set 'Tags=["UX"]' --unset Sprint   
 atrium tasks update <key> --append "- [ ] Follow up with Sam"                   # add to the page body
 atrium tasks update <key> --body-file body.md --body-version <version>         # replace the body (only if editable)
 atrium tasks update <key> --project <id>        # move it (only where its database has project_field)
+atrium tasks list --parent <key> [--include-done]   # a parent task's subtasks, in order (also --size quick, --top-level)
+atrium tasks create --title "..." --parent <key> [--size quick]   # a subtask: goes in its parent's database and project
+atrium tasks update <key> --size session | --clear-size          # quick (<30 min), session (1-3 h), feature (several sessions)
+atrium tasks update <key> --parent <key> | --no-parent           # make it a subtask, or take it out
+atrium tasks update <key> --subtasks K1,K2,K3                    # reorder: the whole list, in order
 atrium tasks delete <key> --expect-title "<part of its title>"   # to Notion's trash; prefer --status done or cancelled
 atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
 atrium search <words> [--project <id>]         # background from project pages
@@ -169,6 +174,13 @@ need updating or are out of date:
 - Other properties: read them with `tasks get`, check `atrium database
   <ref>` for which are `writable` and their options before you `--set`
   one, and only use option names listed there.
+- Sizes and subtasks: where a database has `size_field` and
+  `subtask_field` (`atrium projects`), a task has a `size` (its own effort,
+  not whether it has subtasks) and Notion sub-items. A parent task lists
+  its `subtasks` in order (done ones too), its `progress` (`done` of
+  `total` over the whole tree) and its `next` subtask. Size new tasks when
+  it is clear; split a big task into subtasks with `--parent`.
+  `--subtasks` replaces the whole list, so give every subtask that stays.
 - Hand-offs: a task the user handed off to an agent in T3 has a `thread`
   (its `link` opens the thread). If you are that agent, follow the first
   message: ask before you mark the task done.

@@ -50,7 +50,7 @@ the menu bar. Keys: ⌘K search and commands, N new task, F the project
 filter, J / K move, X done, S start or status, D date, T due today, P
 priority, A assign, M move to another project, ⌘⌫ delete, 1–5 the
 screens, ⌘Z undo, ⌘R refresh, Esc close (Settings → Capture and keys lists
-them). A click on a task's box starts it, the next one finishes it, and
+them). A click on a task's status icon starts it, the next one finishes it, and
 Shift-click steps back. A task dragged onto a project in the sidebar
 moves there; the projects it cannot go to are greyed out (ADR 0019). A
 click outside the pane closes it. Under 1100 px wide the sidebar

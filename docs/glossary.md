@@ -130,6 +130,12 @@ The single write path to external systems: writes are enqueued with an
 idempotency key, retried by a worker with a lease and completed with an
 audit row (`atrium_store::outbox`). See [Hub](components/hub.md#write-path).
 
+## Parent task
+
+A task with [subtasks](#subtask), whatever its [size](#size). It shows
+how many of its subtasks are done and which one is next; the hub counts
+them over the whole subtask tree ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)).
+
 ## Principal
 
 Who is calling the hub: the name of the token used. Every external write
@@ -156,6 +162,13 @@ unchanged; a task's [key](#key) works too. See [Connecting clients](clients.md#m
 The hub's project registry and people directory, built from Notion and
 kept in SQLite so the capture form works from the last known lists.
 
+## Size
+
+A task's own effort: Quick (under 30 minutes), Session (one 1–3 hour
+block) or Feature (several sessions). The `Size` select in Notion, the
+shape of the task's status icon in the app. It says nothing about
+subtasks ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)).
+
 ## Status option
 
 A task database's own name for a status (`In review`, `Waiting for
@@ -169,6 +182,12 @@ What a token may do: `tasks:read[:<account>]`, `tasks:write[:<account>]`,
 `suggestions:write`, `suggestions:review`, `capture`, `search`, `events`,
 `meetings:read[:<account>]`, `meetings:write[:<account>]`, `*`. Write does
 not imply read ([ADR 0010](adr/0010-api-access-and-mcp.md), [ADR 0016](adr/0016-calendars-and-google-projection.md)).
+
+## Subtask
+
+A task under a [parent task](#parent-task): one of Notion's sub-items
+(`Parent item` / `Sub-items`), so always in its parent's database, kept
+in the order Notion lists them. A subtask can have subtasks of its own.
 
 ## Suggestion
 
