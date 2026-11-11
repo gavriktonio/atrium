@@ -144,7 +144,7 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [ ] Later: Android share target and widget, push notifications (needs an ADR)
 
 ## M7: Migrate from Hermes
-- [ ] Notion Tasks webhook relay → Atrium (adds a narrow public ingress)
+- [x] Notion Tasks webhook relay: not moved. Hermes's relay only forwarded tasks delegated to Crisp, a property that is gone, and it was already off; Atrium's 30–60 s poll covers the rest, so no public ingress
 - [ ] Toggl → Notion time-tracking sync → Atrium job, with `time_entries.*` operations for reads and writes
 - [ ] Turn off the Hermes versions once Atrium's are verified
 

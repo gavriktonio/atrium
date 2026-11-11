@@ -17,5 +17,6 @@ Answered questions became the ADRs in [adr/](adr/README.md). Still open:
    looks like the target.
 4. **VPS cleanup**: what can be removed to free RAM and disk (e.g. the
    three dashboards)?
-5. **Notion relay migration**: its webhook needs public ingress. Keep
-   Hermes's existing Caddy route, or give Atrium its own path?
+5. ~~Notion relay migration~~: not needed. The relay only forwarded tasks
+   delegated to Crisp, that property is gone, and the relay was already off.
+   The hub keeps polling and has no public ingress (TAS-220).
