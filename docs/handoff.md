@@ -29,8 +29,8 @@ sequenceDiagram
   E->>H: tasks.handoff (thread, link, model, branch)
   E->>H: tasks.update status in_progress (outbox)
   A->>U: plan and questions in the thread
-  A->>U: when merged: "Mark TAS-200 as done?" [Yes] [Not yet]
-  A->>H: on Yes: atrium tasks update TAS-200 --status done
+  A->>U: when merged: "Mark TAS-42 as done?" [Yes] [Not yet]
+  A->>H: on Yes: atrium tasks update TAS-42 --status done
 ```
 
 ## What the agent is told
@@ -46,9 +46,9 @@ and Notion link, its notes inside `<task_body>`, then how to work:
 - Ask questions in the thread, never in the task's notes; once they are
   settled, append the decisions to the notes.
 - When the work is done and merged (Research: when the findings are in
-  the notes), ask "Mark TAS-200 as done?" with its question tool and the
+  the notes), ask "Mark TAS-42 as done?" with its question tool and the
   options Yes and Not yet, so T3 shows buttons. On Yes, run
-  `atrium tasks update TAS-200 --status done`. Don't change the status
+  `atrium tasks update TAS-42 --status done`. Don't change the status
   otherwise.
 
 Your note comes last. The app sets the task in progress once, when the
@@ -57,7 +57,7 @@ thread starts, and doesn't change it after that.
 ## Settings
 Settings → Capture and keys → **Hand off to T3**: each project's folder
 and base branch. A project with a folder works in that repository, in a
-new worktree on `task/<key>-<slug>` (`task/tas-200-alcohol-and-water`);
+new worktree on `task/<key>-<slug>` (`task/tas-42-fix-the-gutter`);
 when that branch exists already, the next free `-2`, `-3`. Other projects run in
 the chats project (`chat.t3.project`), without a worktree. The agents and
 the `t3` command are Start chat's, in the same pane. In `edge.yaml`:
@@ -65,7 +65,7 @@ the `t3` command are Start chat's, in the same pane. In `edge.yaml`:
 ```yaml
 handoff:
   targets:
-    - { project: meal-graph, path: ~/Projects/MonkMode, base: main }
+    - { project: garden,     path: ~/Projects/garden, base: main }
     - { project: atrium,     path: ~/Projects/atrium,   base: main }
 ```
 
@@ -81,7 +81,7 @@ The hub keeps the thread of each hand-off (`tasks.handoff`), and every
 task it returns carries the latest one as `thread`. The task pane shows
 **Open in T3** for it on every device, the phone included, and ⌘K has
 *Open its T3 thread*. Both open the thread's `https://app.t3.codes/…`
-link. From a shell: `atrium tasks get TAS-200 | jq .thread`.
+link. From a shell: `atrium tasks get TAS-42 | jq .thread`.
 
 ## Troubleshooting
 - **"… does not exist"**: the project's folder is wrong; fix it in

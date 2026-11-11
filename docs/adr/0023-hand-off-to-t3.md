@@ -9,7 +9,7 @@ AI Status, AI Run ID and Result Thread.
 Agent work on tasks runs through Hermes today. It reads tasks with
 *AI Status = Ready*, pushes a commit and writes *AI Run ID* and
 *Result Thread* back to Notion. That pipeline stalled: in July it wrote
-"Questions for Anton" into 20 task bodies and only one got answers.
+"questions for the user" into 20 task bodies and only one got answers.
 The 2026-11-11 task review moved hand-off into Atrium.
 
 T3 Code runs on the Mac. Its CLI starts a thread in any project, with any
@@ -40,11 +40,11 @@ buttons in the thread.
   ```yaml
   handoff:
     targets:
-      - { project: meal-graph, path: ~/Projects/MonkMode, base: main }
+      - { project: garden,     path: ~/Projects/garden, base: main }
       - { project: atrium,     path: ~/Projects/atrium,   base: main }
   ```
 - **Code work gets its own worktree**, on branch `task/<key>-<slug>`
-  (`task/tas-200-alcohol-and-water`; the slug is the title's ASCII words,
+  (`task/tas-42-fix-the-gutter`; the slug is the title's ASCII words,
   at most 40 characters). Handing the same task off again adds `-2`,
   `-3`. The agent opens a pull request and doesn't merge it.
 - **The first message** is built from `tasks.get` and `tasks.body`: the

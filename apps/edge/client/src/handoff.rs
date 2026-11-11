@@ -289,7 +289,7 @@ mod tests {
             status_option: None,
             priority: Some(Priority::High),
             due: None,
-            project: Some("meal-graph".into()),
+            project: Some("garden".into()),
             assignees: vec![],
             account: "personal".into(),
             writable: true,
@@ -303,8 +303,8 @@ mod tests {
     #[test]
     fn slugs_are_short_lower_case_words() {
         assert_eq!(
-            slug("Calculate alcohol & water content from other nutrients!"),
-            "calculate-alcohol-water-content-from"
+            slug("Fix the gutter & paint the fence before winter!"),
+            "fix-the-gutter-paint-the-fence-before"
         );
         assert_eq!(slug("Été 2026"), "t-2026");
         assert_eq!(slug("—"), "");
@@ -313,9 +313,9 @@ mod tests {
 
     #[test]
     fn branches_are_named_after_the_key_and_count_up() {
-        let t = task(Some("TAS-200"), "Alcohol and water");
+        let t = task(Some("TAS-42"), "Fix the gutter");
         let first = branch(&t, &[]);
-        assert_eq!(first, "task/tas-200-alcohol-and-water");
+        assert_eq!(first, "task/tas-42-fix-the-gutter");
         let second = format!("{first}-2");
         assert_eq!(branch(&t, &[&first]), second);
         assert_eq!(branch(&t, &[&first, &second]), format!("{first}-3"));
@@ -343,23 +343,23 @@ mod tests {
 
     #[test]
     fn the_first_message_says_how_to_work_and_how_to_finish() {
-        let t = task(Some("TAS-200"), "Alcohol and water");
+        let t = task(Some("TAS-42"), "Fix the gutter");
         let body: TaskBody = serde_json::from_value(serde_json::json!({
-            "ref": "r", "markdown": "Use NEVO.\n", "editable": true, "version": "v"
+            "ref": "r", "markdown": "Use the ladder.\n", "editable": true, "version": "v"
         }))
         .unwrap();
         let at = Workspace {
-            branch: Some(("task/tas-200-alcohol-and-water", "main")),
+            branch: Some(("task/tas-42-fix-the-gutter", "main")),
         };
-        let m = first_message(&t, "Meal Graph", Some(&body), Mode::Plan, &at, " Be brief ");
+        let m = first_message(&t, "Garden", Some(&body), Mode::Plan, &at, " Be brief ");
         assert!(m.starts_with(
-            "You are working on TAS-200 \"Alcohol and water\" (Meal Graph, priority high). Notion: https://app.notion.com/p/abc"
+            "You are working on TAS-42 \"Fix the gutter\" (Garden, priority high). Notion: https://app.notion.com/p/abc"
         ), "{m}");
-        assert!(m.contains("<task_body>\nUse NEVO.\n</task_body>"));
+        assert!(m.contains("<task_body>\nUse the ladder.\n</task_body>"));
         assert!(m.contains("plan first"));
-        assert!(m.contains("branch `task/tas-200-alcohol-and-water`, from `main`"));
-        assert!(m.contains("pull request is merged, ask me \"Mark TAS-200 as done?\""));
-        assert!(m.contains("`atrium tasks update TAS-200 --status done`"));
+        assert!(m.contains("branch `task/tas-42-fix-the-gutter`, from `main`"));
+        assert!(m.contains("pull request is merged, ask me \"Mark TAS-42 as done?\""));
+        assert!(m.contains("`atrium tasks update TAS-42 --status done`"));
         assert!(m.ends_with("## Note from me\nBe brief\n"));
 
         let chats = Workspace { branch: None };
