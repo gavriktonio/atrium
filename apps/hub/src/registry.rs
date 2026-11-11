@@ -489,6 +489,7 @@ async fn scan_assignees(
         filter: Some(json!({ "and": filter })),
         sorts: vec![json!({ "timestamp": "last_edited_time", "direction": "ascending" })],
         page_size: Some(100),
+        ..Query::default()
     };
     let pages = client
         .query_data_source_all(&container.container_id, &query)

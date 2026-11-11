@@ -444,6 +444,7 @@ dependencies = [
  "atrium-kb",
  "atrium-notion",
  "atrium-store",
+ "atrium-toggl",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
@@ -518,6 +519,22 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "atrium-toggl"
+version = "0.1.0"
+dependencies = [
+ "atrium-core",
+ "base64 0.22.1",
+ "chrono",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
 ]
 
 [[package]]
