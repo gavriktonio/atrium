@@ -65,6 +65,8 @@ YYYY-MM-DD. Calendar entries (meetings) come from `list_meetings`; create one wi
 ones they did not. Some accounts are read-only in the hub's config: writes to them are \
 refused, and `list_projects` shows which task databases are writable. Each task has a short \
 `key` (e.g. VOP-42) and a long `ref`; pass either to `get_task` and `update_task` unchanged. \
+When you write to the user about a task, name it by its title, linked to its `url` (its Notion \
+page), not by its key. \
 Projects the user archived are left out of lists, searches and calendars unless you pass \
 `include_archived` or name the project.";
 
@@ -742,6 +744,7 @@ impl Server {
                 let a: UpdateProjectArgs = args(req)?;
                 let r = UpdateProjectRequest {
                     archived: Some(a.archived),
+                    ..UpdateProjectRequest::default()
                 };
                 json_result(
                     self.blocking(p, move |api, p| {

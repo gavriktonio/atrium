@@ -145,6 +145,16 @@ records one with the thread's id, an `https://` link, the model and the
 branch, and announces `task.changed`. Every task the hub returns carries
 its latest hand-off as `thread`. Notion is not changed.
 
+Machines (desktops with the Atrium app and T3) report themselves every
+minute (`handoff.machines.report`: models, repositories, last use), and
+`handoff.machines` lists them. Any device asks one to hand a task off with
+`tasks.handoff.request`; the machine claims the job, starts the thread and
+finishes it with the thread or the error (`handoff.jobs.*`), and each step
+is announced as `handoff.changed`. Unclaimed jobs fail after ten minutes,
+unfinished claimed ones after five. A project's repository for
+hand-offs (`projects.update` `repo`, `base`) is kept here too
+([ADR 0025](../adr/0025-hand-off-to-other-machines.md)).
+
 ### Task keys
 Each cached task also gets a key, `<prefix>-<n>` (`VOP-42`), which every
 operation that takes a ref also accepts ([ADR 0015](../adr/0015-task-keys.md)).
@@ -236,7 +246,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `notion/0001_idempotency` | Notion idempotency store |
 | `meetings/0001_cache`, `meetings/0002_projection` | meeting cache and the Google projection ([calendars](calendar.md)) |
 | `projects/0001_archived` | archived projects |
-| `handoffs/0001_init` | tasks handed off to T3 threads |
+| `handoffs/0001_init`, `handoffs/0002_machines` | tasks handed off to T3 threads; machines, project repositories and hand-off jobs |
 | `time/0001_init` | the Toggl entries mirror and the sync cursor ([time tracking](time-tracking.md)) |
 
 ## CLI

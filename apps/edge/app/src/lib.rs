@@ -16,9 +16,10 @@ mod debug;
 mod desktop;
 #[cfg(desktop)]
 mod flow;
-#[cfg(desktop)]
 mod handoff;
 mod link;
+#[cfg(desktop)]
+mod machine;
 #[cfg(desktop)]
 mod probe;
 mod token;
@@ -192,6 +193,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         prefs,
     });
     tauri::async_runtime::spawn(dash.run_live());
+    #[cfg(desktop)]
+    machine::setup(app.handle(), &data_dir);
 
     #[cfg(desktop)]
     {
@@ -272,6 +275,9 @@ pub fn run() {
         dashboard::dash_pair,
         dashboard::dash_open_url,
         handoff::dash_handoff,
+        handoff::dash_handoff_machines,
+        handoff::dash_handoff_job,
+        handoff::dash_set_project_repo,
     ]);
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -300,6 +306,10 @@ pub fn run() {
         dashboard::dash_info,
         dashboard::dash_pair,
         dashboard::dash_open_url,
+        handoff::dash_handoff,
+        handoff::dash_handoff_machines,
+        handoff::dash_handoff_job,
+        handoff::dash_set_project_repo,
     ]);
 
     builder

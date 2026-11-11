@@ -62,8 +62,9 @@ JSON on a terminal and one line of JSON otherwise (or with `--compact`).
 ### Tables for agents that read
 `atrium today`, `atrium tasks list` and `atrium tasks review` also take `--format table`: one
 tab-separated line per task (`id`, `status`, `priority`, `due`,
-`assignees`, `updated`, `title`, plus `project` when the tasks span
-several), then `#` notes, for example when more tasks matched than
+`assignees`, `updated`, `title`, `url`, plus `project` when the tasks
+span several), then `#` notes, among them that agents should name a task
+to the user by its title linked to its `url`, not by its key, for example when more tasks matched than
 `--limit` or when `--due-before` left out undated tasks. The JSON is for
 `jq` pipelines; the table is for agents that read the list. It is about a
 fifth of the tokens: the 170 tasks of one work project are 32.7k tokens as
@@ -118,6 +119,10 @@ the meantime is refused instead of overwritten.
 | `atrium tasks delete <key or ref> [--expect-title --idempotency-key]` | `tasks.delete`: to Notion's trash |
 | `atrium projects [--include-archived]` | `projects.list` (with each database's `statuses`; archived projects only when asked) |
 | `atrium projects archive\|restore <id>` | `projects.update`: hide a project on every device and from agents, or show it again |
+| `atrium projects repo <id> <repo> [--base]` | `projects.update`: the repository its hand-offs run in (`""` clears it) |
+| `atrium handoff machines` | `handoff.machines`: machines with the Atrium app and T3, online or not, their models and repositories |
+| `atrium handoff start <key> [--machine --model --mode plan\|do\|research --note --repo \| --no-project --wait]` | `tasks.handoff.request`: hand the task off on a machine (default: the one used last) |
+| `atrium handoff job <id>` | `handoff.jobs.get` |
 | `atrium database <ref>` | `databases.get`: every property, its type, field, writability and options |
 | `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
 | `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |

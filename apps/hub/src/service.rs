@@ -18,10 +18,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HandoffRequest,
-    HubEvent, PersonLoad, PersonOption, ProjectInfo, ProjectsQuery, ProjectsResponse, ReviewCounts,
-    ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TaskThread, TaskWarning, TodayResponse, UpdateProjectRequest,
+    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HubEvent,
+    PersonLoad, PersonOption, ProjectInfo, ProjectRepo, ProjectsQuery, ProjectsResponse,
+    ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem, TaskList,
+    TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse, UpdateProjectRequest,
     UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
     task_ref,
 };
@@ -44,7 +44,10 @@ use crate::suggestions::GuessMeta;
 use crate::tasks::{Cache, KeyPrefix, SyncStatus, TaskFilter, valid_prefix};
 use crate::tokens::{Forbidden, Principal, Scope};
 
+pub mod handoff;
 pub mod meetings;
+
+pub use handoff::handoff_task;
 
 /// Tasks returned by [`list_tasks`] without a `limit`, and at most.
 pub const DEFAULT_LIMIT: usize = 50;
@@ -60,8 +63,8 @@ pub const MAX_HITS: usize = 20;
 
 pub const MAX_TITLE: usize = 2_000;
 const MAX_BODY: usize = 50_000;
-const MAX_LINK: usize = 2_000;
-const MAX_KEY: usize = 200;
+pub(crate) const MAX_LINK: usize = 2_000;
+pub(crate) const MAX_KEY: usize = 200;
 const MAX_QUERY: usize = 500;
 
 /// Why an operation was refused. REST maps these to 400, 403, 404, 409,
@@ -688,55 +691,6 @@ pub fn get_task(api: &Api, p: &Principal, r: &str) -> Result<TaskItem> {
     }
 }
 
-/// Records that a task was handed off to an agent thread, which becomes
-/// its `thread` on every device (ADR 0023). Needs `tasks:write` for the
-/// task's account; Notion is not changed.
-pub fn handoff_task(api: &Api, p: &Principal, r: &str, req: HandoffRequest) -> Result<TaskItem> {
-    may_write_somewhere(p)?;
-    let source = resolve(&api.tasks, &reachable(api, p), r)?;
-    p.require(&Scope::TasksWrite(Some(source.container.account.clone())))?;
-    let trim = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-    let thread_id = req.thread_id.trim().to_owned();
-    let link = req.link.trim().to_owned();
-    if thread_id.is_empty() || thread_id.chars().count() > MAX_KEY {
-        return bad(format!("thread_id is empty or over {MAX_KEY} characters"));
-    }
-    if !link.starts_with("https://") || link.chars().count() > MAX_LINK {
-        return bad(format!(
-            "link must be an https:// address of at most {MAX_LINK} characters"
-        ));
-    }
-    let (model, branch) = (trim(req.model), trim(req.branch));
-    if too_long(&model, MAX_KEY) || too_long(&branch, MAX_KEY) {
-        return bad(format!("model and branch are at most {MAX_KEY} characters"));
-    }
-    let Some(task) = api.tasks.get(&source)? else {
-        return Err(Error::NotFound(format!("no task {r}")));
-    };
-    let thread = TaskThread {
-        thread_id,
-        link,
-        model,
-        branch,
-        started_at: Utc::now(),
-        started_by: p.name.clone(),
-    };
-    api.handoffs.add(&source, &thread)?;
-    tracing::info!(task = %task_ref(&source), thread = %thread.thread_id, by = %p.name, "task handed off");
-    api.events.emit(HubEvent::TaskChanged {
-        account: source.container.account.clone(),
-        database: database_ref(&source.container),
-        task: Some(task_ref(&source)),
-    });
-    // Answered like a write: the write scope is enough to see the task.
-    let key = api.tasks.keys_of([&source])?.into_values().next();
-    Ok(TaskItem {
-        key,
-        thread: Some(thread),
-        ..item(api, &task)
-    })
-}
-
 /// A task's page body, read from its source now.
 pub async fn get_task_body(api: &Api, p: &Principal, r: &str) -> Result<TaskBody> {
     let (tasks, accounts, r_) = (api.tasks.clone(), readable(api, p)?, r.to_owned());
@@ -846,6 +800,7 @@ pub fn list_projects(api: &Api, p: &Principal, q: ProjectsQuery) -> Result<Proje
     let can_read = |a: &str| accounts.iter().any(|x| x == a);
     let reg = api.registry();
     let archived = archived(api)?;
+    let repos = api.handoffs.repos()?;
     let shown = |project: Option<&str>| {
         q.include_archived || project.is_none_or(|id| !archived.contains(id))
     };
@@ -909,6 +864,7 @@ pub fn list_projects(api: &Api, p: &Principal, q: ProjectsQuery) -> Result<Proje
                 databases: refs,
                 people: pr.people.clone(),
                 archived: archived.contains(&pr.id),
+                repo: repos.get(&pr.id).cloned(),
             })
         })
         .collect();
@@ -970,14 +926,39 @@ pub fn update_project(
     for a in accounts {
         p.require(&Scope::TasksWrite(Some(a.to_owned())))?;
     }
-    let Some(archived) = req.archived else {
-        return bad("nothing to change: give `archived`");
-    };
-    if archived == info.archived {
-        return Ok(info);
+    if req.archived.is_none() && req.repo.is_none() && req.base.is_none() {
+        return bad("nothing to change: give `archived` or `repo`");
     }
-    if api.archive.set(id, archived, &p.name)? {
+    let mut changed = false;
+    if let Some(archived) = req.archived
+        && archived != info.archived
+        && api.archive.set(id, archived, &p.name)?
+    {
         tracing::info!(project = id, archived, by = %p.name, "project archive changed");
+        changed = true;
+    }
+    if req.repo.is_some() || req.base.is_some() {
+        let repo = req
+            .repo
+            .or_else(|| info.repo.as_ref().map(|r| r.repo.clone()))
+            .map(|r| r.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let base = req
+            .base
+            .or_else(|| info.repo.as_ref().map(|r| r.base.clone()))
+            .map(|b| b.trim().to_owned())
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "main".into());
+        if repo.chars().count() > MAX_LINK || base.chars().count() > MAX_KEY {
+            return bad("repo or base is too long");
+        }
+        let set = (!repo.is_empty()).then_some(ProjectRepo { repo, base });
+        if api.handoffs.set_repo(id, set.as_ref(), &p.name)? {
+            tracing::info!(project = id, repo = ?set, by = %p.name, "project repository changed");
+            changed = true;
+        }
+    }
+    if changed {
         api.events.emit(HubEvent::ProjectChanged {
             project: id.to_owned(),
             account: reg.project_account(id),

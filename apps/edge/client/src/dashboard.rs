@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use atrium_core::api::{
-    CreateMeetingRequest, CreateTaskRequest, DatabaseInfo, HubEvent, TaskBody, TaskItem,
-    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus, database_ref,
-    parse_task_ref,
+    CreateMeetingRequest, CreateTaskRequest, DatabaseInfo, HandoffJobState, HubEvent, TaskBody,
+    TaskItem, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus,
+    database_ref, parse_task_ref,
 };
 use atrium_core::capture::{CaptureMethod, CapturePayload};
 use atrium_core::model::TaskDraft;
@@ -69,6 +69,8 @@ pub trait Sink: Send + Sync {
     fn views_changed(&self, keys: &[ViewKey]);
     fn write_settled(&self, settled: &Settled);
     fn connection_changed(&self, connection: &Connection);
+    /// A hand-off asked of a machine changed state (ADR 0025).
+    fn handoff_changed(&self, _job: i64, _machine: &str, _state: HandoffJobState, _task: &str) {}
 }
 
 /// A write is done, or failed for good.
@@ -321,6 +323,7 @@ impl Dashboard {
             project,
             change: UpdateProjectRequest {
                 archived: Some(archived),
+                ..UpdateProjectRequest::default()
             },
         })
     }
@@ -334,6 +337,7 @@ impl Dashboard {
             project,
             change: UpdateProjectRequest {
                 archived: Some(true),
+                ..UpdateProjectRequest::default()
             },
         };
         self.queue.push(&QueuedWrite::new(id, write))?;
@@ -638,6 +642,13 @@ impl Dashboard {
             }
             HubEvent::MeetingsChanged { .. } => self.meetings_changed().await,
             HubEvent::ProjectChanged { .. } | HubEvent::Resync => self.refresh_all().await,
+            HubEvent::HandoffChanged {
+                job,
+                machine,
+                state,
+                task,
+                ..
+            } => self.sink.handoff_changed(job, &machine, state, &task),
         }
     }
 

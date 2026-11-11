@@ -381,42 +381,64 @@ function CapturePane({ ctx, info, error, save }) {
 }
 
 /**
- * Hand off to T3: which repository each project's tasks run in (ADR 0023).
+ * Hand off to T3: which repository each project's tasks run in, kept on the
+ * hub, and the machines that have it (ADR 0025).
  * @param {{ ctx: Ctx, s: EdgeSettings, save: SaveSettings }} p
  */
-function HandoffTargets({ ctx, s, save }) {
+function HandoffTargets({ ctx, s }) {
   const { m } = ctx;
-  const [edit, setEdit] = useState(/** @type {HandoffTarget[]|null} */ (null));
-  const rows = edit ?? s.handoff.targets;
-  /** @param {number} i @param {keyof HandoffTarget} k @param {string} v */
+  const [info, setInfo] = useState(/** @type {import("../types/views").HandoffMachines|null} */ (null));
+  const [edit, setEdit] = useState(/** @type {{ project: string, repo: string, base: string }[]|null} */ (null));
+  const [busy, setBusy] = useState(false);
+  const load = () => api.handoffMachines(null).then(setInfo, (e) => ctx.toast(message(e), true));
+  useEffect(() => { load(); }, []);
+  const saved = Object.entries(info?.repos ?? {}).map(([project, r]) => ({ project, repo: r.repo, base: r.base }));
+  const rows = edit ?? saved;
+  const known = [...new Set((info?.machines ?? []).flatMap((x) => x.places.map((p) => p.repo)))].sort();
+  /** @param {number} i @param {"project"|"repo"|"base"} k @param {string} v */
   const set = (i, k, v) => setEdit(rows.map((x, n) => (n === i ? { ...x, [k]: v } : x)));
   const used = new Set(rows.map((x) => x.project));
   const free = m.live.filter((P) => !used.has(P.id));
-  const done = () => {
-    const next = rows
-      .map((x) => ({ project: x.project, path: x.path.trim(), base: x.base.trim() || "main" }))
-      .filter((x) => x.project && x.path);
-    save((d) => (d.handoff = { targets: next }), "Hand-off folders saved");
-    setEdit(null);
+  /** @param {string} repo */
+  const where = (repo) => (info?.machines ?? []).filter((x) => x.places.some((p) => p.repo === repo)).map((x) => x.label).join(", ") || "no machine yet";
+  const done = async () => {
+    setBusy(true);
+    try {
+      const next = rows.map((x) => ({ ...x, repo: x.repo.trim().toLowerCase(), base: x.base.trim() || "main" })).filter((x) => x.project && x.repo);
+      for (const x of next) {
+        const old = saved.find((o) => o.project === x.project);
+        if (!old || old.repo !== x.repo || old.base !== x.base) await api.setProjectRepo(x.project, x.repo, x.base);
+      }
+      for (const o of saved) if (!next.some((x) => x.project === o.project)) await api.setProjectRepo(o.project, "", null);
+      ctx.toast("Repositories saved");
+      setEdit(null);
+      await load();
+    } catch (e) {
+      ctx.toast(message(e), true);
+    }
+    setBusy(false);
   };
   return html`<h2 class="sh" style="margin-top:30px">Hand off to T3</h2>
-    <p class="sp">Hand off (<kbd>H</kbd> on a task) starts an agent on the task in T3, with the models above. A project with a folder here runs in that repository, in a new worktree on a branch named after the task. Other projects run in the T3 project above, without a worktree.</p>
+    <p class="sp">Hand off (<kbd>H</kbd> on a task) starts an agent on the task in T3, on this machine or another one with the Atrium app. A project with a repository here runs in it on whichever machine has it as a T3 project, in a new worktree on a branch named after the task. Other tasks run in T3's No project (<code>${s.handoff.no_project}</code>), without a worktree.</p>
     <div class="srow" style="display:block">
-      <b>Project folders</b><span class="faint small">The folder must be a T3 project (<code>t3 project add &lt;folder&gt;</code>). New worktrees start from the base branch.</span>
+      <b>Project repositories</b><span class="faint small">Kept on the hub, for every device. Each machine offers the repositories under <code>${s.handoff.roots.join(", ")}</code> that are T3 projects (<code>t3 project add &lt;folder&gt;</code>).</span>
       ${rows.length > 0 && html`<div class="models targets">
-        <span class="caps mh">Project</span><span class="caps mh">Folder</span><span class="caps mh">Base</span><span class="mh"></span>
+        <span class="caps mh">Project</span><span class="caps mh">Repository</span><span class="caps mh">Base</span><span class="mh"></span>
         ${rows.map((x, i) => html`
           <select key=${`p${i}`} class="sinput" aria-label="Project" value=${x.project} onChange=${(/** @type {any} */ e) => set(i, "project", e.currentTarget.value)}>
             ${!m.live.some((P) => P.id === x.project) && html`<option value=${x.project}>${x.project || "Choose…"}</option>`}
             ${m.live.filter((P) => P.id === x.project || !used.has(P.id)).map((P) => html`<option key=${P.id} value=${P.id}>${P.name}</option>`)}
           </select>
-          <input key=${`f${i}`} class="sinput" value=${x.path} aria-label="Folder" placeholder="~/Projects/repo" onInput=${(/** @type {any} */ e) => set(i, "path", e.currentTarget.value)} />
+          <span key=${`f${i}`}><input class="sinput" list="ho-repos" value=${x.repo} aria-label="Repository" placeholder="github.com/me/repo" onInput=${(/** @type {any} */ e) => set(i, "repo", e.currentTarget.value)} />
+            <span class="faint small">${x.repo ? `On ${where(x.repo.trim().toLowerCase())}` : ""}</span></span>
           <input key=${`b${i}`} class="sinput" value=${x.base} aria-label="Base branch" placeholder="main" onInput=${(/** @type {any} */ e) => set(i, "base", e.currentTarget.value)} />
           <button key=${`r${i}`} class="mini" onClick=${() => setEdit(rows.filter((_, n) => n !== i))} aria-label=${`Remove ${m.project(x.project).name}`}>Remove</button>`)}
       </div>`}
+      <datalist id="ho-repos">${known.map((r) => html`<option key=${r} value=${r} />`)}</datalist>
       <div class="actions" style="margin-top:8px">
-        <button class="btn quiet" disabled=${!free.length} onClick=${() => setEdit([...rows, { project: free[0]?.id ?? "", path: "", base: "main" }])}>Add a project</button>
-        ${edit && html`<button class="btn primary" onClick=${done}>Save the folders</button><button class="btn quiet" onClick=${() => setEdit(null)}>Cancel</button>`}
+        <button class="btn quiet" disabled=${!free.length || busy} onClick=${() => setEdit([...rows, { project: free[0]?.id ?? "", repo: "", base: "main" }])}>Add a project</button>
+        ${edit && html`<button class="btn primary" disabled=${busy} onClick=${done}>Save the repositories</button><button class="btn quiet" disabled=${busy} onClick=${() => setEdit(null)}>Cancel</button>`}
       </div>
+      ${info && html`<div class="faint small" style="margin-top:8px">Machines: ${info.machines.map((x) => `${x.label}${x.online ? "" : " (offline)"}`).join(", ") || "none yet"}</div>`}
     </div>`;
 }

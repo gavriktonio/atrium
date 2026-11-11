@@ -40,5 +40,8 @@ tauri-plugin-autostart = "2.7.0"
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }

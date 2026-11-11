@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atrium_core::api::{
-    CreateMeetingRequest, CreateTaskRequest, FormOptions, UpdateMeetingRequest, UpdateTaskRequest,
+    CreateMeetingRequest, CreateTaskRequest, FormOptions, HandoffJobState, UpdateMeetingRequest,
+    UpdateTaskRequest,
 };
 use atrium_core::model::TaskDraft;
 use atrium_edge_client::{
@@ -61,6 +62,20 @@ impl Sink for EventSink {
 
     fn connection_changed(&self, connection: &Connection) {
         let _ = self.0.emit("connection:changed", connection);
+    }
+
+    fn handoff_changed(&self, job: i64, machine: &str, state: HandoffJobState, task: &str) {
+        #[cfg(desktop)]
+        if state == HandoffJobState::Pending
+            && let Some(r) = self.0.try_state::<Arc<crate::machine::Runner>>()
+            && r.id == machine
+        {
+            r.wake();
+        }
+        let _ = self.0.emit(
+            "handoff:changed",
+            serde_json::json!({ "job": job, "machine": machine, "state": state, "task": task }),
+        );
     }
 }
 

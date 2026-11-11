@@ -56,13 +56,13 @@ atrium meetings delete <ref>
 `--format table` prints one tab-separated line per task:
 
 ```
-id      status       priority  due  assignees   updated     title
-VOP-12  in_progress  high      -    ivan-sakal  2026-11-09  Real time multiplayer
+id      status       priority  due  assignees   updated     title                  url
+VOP-12  in_progress  high      -    ivan-sakal  2026-11-09  Real time multiplayer  https://app.notion.com/p/...
 ```
 
 - `id` is the task's key: pass it to `tasks get` and `tasks update` as
   is, and only use keys you have seen in output. The table has the
-  fields you need (it leaves out the URL, account and exact edit time),
+  fields you need (it leaves out the account and exact edit time),
   so don't fetch tasks one by one.
 - `-` means empty. `assignees` are person ids, comma-separated; `updated`
   is the last edit. Lines starting with `#` are notes from the CLI: read
@@ -113,7 +113,7 @@ need updating or are out of date:
 4. Then report the review's warnings, even for tasks the notes don't
    mention, and add what it can't see: likely duplicates and priorities
    that contradict the notes.
-5. Report by task, with its key and the reason. Don't change anything until
+5. Report by task, with its linked title and the reason. Don't change anything until
    the user says which changes to make.
 
 ## What to do when
@@ -146,6 +146,10 @@ need updating or are out of date:
 - When you change a task you picked from a list, pass `--expect-title`
   with a few words of its title. If the key was copied from the wrong row
   the hub refuses (exit 2) and changes nothing; check the list again.
+- Talking to the user, name a task by its title, linked to its Notion
+  page (`url`): [Real time multiplayer](https://app.notion.com/p/...),
+  not "VOP-12". Keys are for the `atrium` commands; the user doesn't
+  read them.
 - Pass keys and refs back unchanged, meeting and calendar refs too. Use
   person and project ids from `atrium projects`, not display names.
 - Calendar entries: give times as RFC 3339 with the user's offset (from the
@@ -170,8 +174,11 @@ need updating or are out of date:
   <ref>` for which are `writable` and their options before you `--set`
   one, and only use option names listed there.
 - Hand-offs: a task the user handed off to an agent in T3 has a `thread`
-  (its `link` opens the thread). If you are that agent, follow the first
-  message: ask before you mark the task done.
+  (its `link` opens the thread, `machine` says where it runs). If you are
+  that agent, follow the first message: ask before you mark the task
+  done. When the user asks you to hand a task off: `atrium handoff
+  machines`, then `atrium handoff start <key> --machine <label> [--model
+  --mode plan|do|research --note "..." --wait]`.
 - Bodies: to add notes, use `--append`; it never loses anything. Replace a
   body only when `tasks body` says `"editable": true`. Then edit its
   `markdown`, and pass its `version` as `--body-version`. If the hub

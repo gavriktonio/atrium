@@ -322,6 +322,40 @@ def emit(event):
             q.put(event)
 
 
+# Hand-off machines (ADR 0025): two stand-ins; a job asked of one starts
+# two seconds later.
+REPOS = {"atrium": {"repo": "github.com/example/atrium", "base": "main"}}
+MACHINES = [
+    {"id": "mac-1", "label": "Dev Mac", "os": "macos", "online": True,
+     "models": [{"label": "Opus"}, {"label": "Sol"}],
+     "places": [{"repo": "github.com/example/atrium", "path": "/Users/dev/Projects/atrium"}]},
+    {"id": "pc-1", "label": "Dev PC", "os": "windows", "online": True,
+     "models": [{"label": "Opus"}, {"label": "Sonnet"}],
+     "places": [{"repo": "github.com/example/atrium", "path": "D:\\Projects\\atrium"}]},
+]
+JOBS = {}
+
+
+def machines():
+    out = []
+    for m in MACHINES:
+        out.append({**m, "seen_at": now(), "active_at": now()})
+    return {"machines": out}
+
+
+def run_job(job_id):
+    time.sleep(2)
+    j = JOBS[job_id]
+    t = TASKS[j["task"]]
+    j["state"] = "started"
+    j["thread"] = {"thread_id": f"mcp:{job_id}", "link": f"https://app.t3.codes/threads/dev/mcp%3A{job_id}",
+                   "model": j["model"], "machine": j["machine_label"], "started_at": now(), "started_by": "dev"}
+    t["thread"] = j["thread"]
+    emit({"type": "handoff.changed", "job": job_id, "machine": j["machine"], "state": "started",
+          "task": j["task"], "account": t["account"]})
+    task_changed(j["task"])
+
+
 def task_changed(ref):
     t = TASKS[ref]
     emit({"type": "task.changed", "account": t["account"], "database": ref.rsplit(":", 1)[0], "task": ref})
@@ -346,7 +380,7 @@ def projects(include_archived=True):
     return {
         "projects": [
             {"id": p[0], "name": p[1], "account": p[2], "databases": [db_ref(p[0])], "people": p[5],
-             "archived": p[0] in ARCHIVED}
+             "archived": p[0] in ARCHIVED, **({"repo": REPOS[p[0]]} if p[0] in REPOS else {})}
             for p in shown
         ],
         "databases": [
@@ -676,6 +710,12 @@ class Hub(BaseHTTPRequestHandler):
             return self.send_json(d) if d else self.error(404, "no such database")
         if p == "/v1/projects":
             return self.send_json(projects(q.get("include_archived", [""])[0] == "true"))
+        if p == "/v1/handoff/machines":
+            return self.send_json(machines())
+        m = re.fullmatch(r"/v1/handoff/jobs/(\d+)", p)
+        if m:
+            j = JOBS.get(int(m.group(1)))
+            return self.send_json(j) if j else self.error(404, "no such job")
         if p == "/v1/form-options":
             return self.send_json(form_options())
         if p == "/v1/suggestions":
@@ -842,6 +882,20 @@ class Hub(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         p = urlparse(self.path).path
+        m = re.fullmatch(r"/v1/tasks/(.+)/handoff/request", p)
+        if m:
+            ref = unquote(m.group(1))
+            t = TASKS.get(ref)
+            req = self.body()
+            mach = next((x for x in MACHINES if x["id"] == req.get("machine")), None)
+            if not t or not mach:
+                return self.error(404, "no such task or machine")
+            job_id = len(JOBS) + 1
+            JOBS[job_id] = {"id": job_id, "task": ref, "machine": mach["id"], "machine_label": mach["label"],
+                            "model": req["model"], "mode": req.get("mode", "plan"), "repo": req.get("repo"),
+                            "t3_tools": True, "state": "pending", "requested_at": now(), "requested_by": "dev"}
+            threading.Thread(target=run_job, args=(job_id,), daemon=True).start()
+            return self.send_json(JOBS[job_id])
         m = re.fullmatch(r"/v1/tasks/(.+)/handoff", p)
         if m:
             ref = unquote(m.group(1))

@@ -291,6 +291,10 @@ pub struct TaskThread {
     /// The branch the agent works on, when it has a worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The machine it runs on (its label, `DESKTOP-2TMRBUG`), when known
+    /// (ADR 0025).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub started_at: DateTime<Utc>,
     /// The token that recorded it.
     pub started_by: String,
@@ -307,6 +311,182 @@ pub struct HandoffRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The machine's label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+}
+
+/// What a hand-off asks the agent to do (ADR 0023).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffMode {
+    /// Post a plan and questions, then wait.
+    #[default]
+    Plan,
+    /// Work through to a pull request.
+    Do,
+    /// Find things out; write them into the task body; no code.
+    Research,
+}
+
+/// A machine that runs hand-offs: an Atrium app on a desktop with T3
+/// (ADR 0025). It reports itself every minute.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HandoffMachine {
+    /// Made up by the app once and kept in its settings.
+    pub id: String,
+    /// The machine's name (`DESKTOP-2TMRBUG`).
+    pub label: String,
+    /// `macos`, `windows`, `linux`.
+    pub os: String,
+    /// The agents it can start (its `chat.models`).
+    #[serde(default)]
+    pub models: Vec<HandoffModel>,
+    /// The repositories it has as T3 projects.
+    #[serde(default)]
+    pub places: Vec<HandoffPlace>,
+    /// When it last reported; it is online when that was in the last
+    /// three minutes.
+    pub seen_at: DateTime<Utc>,
+    /// When someone last used it (keyboard or mouse), as of its last
+    /// report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<DateTime<Utc>>,
+    pub online: bool,
+}
+
+/// One agent a machine offers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HandoffModel {
+    /// Its label in the app (`Opus`).
+    pub label: String,
+    /// It can run without T3's tools (`piLite`).
+    #[serde(default)]
+    pub lite: bool,
+}
+
+/// A repository on a machine, as T3 knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HandoffPlace {
+    /// The repository's key, lower case without scheme or `.git`
+    /// (`github.com/gavriktonio/atrium`); a folder with several remotes
+    /// is listed once per remote.
+    pub repo: String,
+    /// The folder on that machine.
+    pub path: String,
+}
+
+/// `PUT /v1/handoff/machines/{id}`: a machine reports itself.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MachineReport {
+    pub label: String,
+    pub os: String,
+    #[serde(default)]
+    pub models: Vec<HandoffModel>,
+    #[serde(default)]
+    pub places: Vec<HandoffPlace>,
+    /// When someone last used the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MachinesResponse {
+    /// Online machines first, then by when they were last used.
+    pub machines: Vec<HandoffMachine>,
+}
+
+/// `POST /v1/tasks/{ref}/handoff/request`: asks a machine to hand the
+/// task off (ADR 0025).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HandoffJobRequest {
+    /// A machine's id from `handoff.machines`.
+    pub machine: String,
+    /// A model label that machine offers.
+    pub model: String,
+    #[serde(default)]
+    pub mode: HandoffMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Run in this repository (one of the machine's places); none runs in
+    /// T3's No project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Keep T3's tools for a model that can run without them.
+    #[serde(default = "yes")]
+    pub t3_tools: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffJobState {
+    /// Waiting for the machine.
+    Pending,
+    /// The machine is starting the thread.
+    Claimed,
+    Started,
+    Failed,
+}
+
+/// A hand-off asked of a machine, and how it went.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HandoffJob {
+    pub id: i64,
+    #[serde(rename = "task")]
+    pub task_ref: String,
+    pub machine: String,
+    pub machine_label: String,
+    pub model: String,
+    pub mode: HandoffMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub t3_tools: bool,
+    pub state: HandoffJobState,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Set once it has started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<TaskThread>,
+    /// Started, but something after it went wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    pub requested_at: DateTime<Utc>,
+    pub requested_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HandoffJobs {
+    pub jobs: Vec<HandoffJob>,
+}
+
+/// `POST /v1/handoff/jobs/{id}/finish`: the machine says how it went:
+/// the thread it started, or why it could not.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FinishHandoffJob {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<HandoffRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 impl TaskItem {
@@ -590,6 +770,21 @@ pub struct ProjectInfo {
     /// unless asked for (`include_archived`). Notion is not changed.
     #[serde(default)]
     pub archived: bool,
+    /// The repository its tasks are handed off into (ADR 0025).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<ProjectRepo>,
+}
+
+/// The repository a project's hand-offs run in, on whichever machine has
+/// it, in a new worktree from `base`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ProjectRepo {
+    /// A repository key, as machines report it
+    /// (`github.com/gavriktonio/atrium`).
+    pub repo: String,
+    /// The branch, tag or commit new worktrees start from.
+    pub base: String,
 }
 
 /// Query for `GET /v1/projects`.
@@ -610,6 +805,12 @@ pub struct UpdateProjectRequest {
     /// project and its tasks, calendar entries and pages are hidden from
     /// every device and agent unless asked for.
     pub archived: Option<bool>,
+    /// Set the repository hand-offs run in (`""` clears it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Its base branch (`main` when not given).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1064,6 +1265,15 @@ pub enum HubEvent {
         /// The project's account, when it has one.
         account: Option<AccountId>,
     },
+    /// A hand-off asked of a machine changed state (ADR 0025).
+    #[serde(rename = "handoff.changed")]
+    HandoffChanged {
+        job: i64,
+        machine: String,
+        state: HandoffJobState,
+        task: String,
+        account: AccountId,
+    },
     /// Events were missed (a slow reader): reload what you show.
     #[serde(rename = "resync")]
     Resync,
@@ -1078,6 +1288,7 @@ impl HubEvent {
             Self::WriteFinished { .. } => "write.finished",
             Self::MeetingsChanged { .. } => "meetings.changed",
             Self::ProjectChanged { .. } => "project.changed",
+            Self::HandoffChanged { .. } => "handoff.changed",
             Self::Resync => "resync",
         }
     }
@@ -1089,7 +1300,8 @@ impl HubEvent {
             | Self::ProjectChanged { account, .. } => account.as_deref(),
             Self::TaskChanged { account, .. }
             | Self::WriteFinished { account, .. }
-            | Self::MeetingsChanged { account, .. } => Some(account),
+            | Self::MeetingsChanged { account, .. }
+            | Self::HandoffChanged { account, .. } => Some(account),
             Self::Resync => None,
         }
     }

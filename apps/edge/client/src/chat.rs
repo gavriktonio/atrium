@@ -65,15 +65,21 @@ impl Default for ChatSettings {
         Self {
             hotkey: "Ctrl+Alt+C".into(),
             default_model: "Opus".into(),
-            models: vec![
-                model("Opus", "claudeAgent", "claude-opus-5-5"),
-                model("Sol", "codex", "gpt-6.1-sol"),
-                model("Sonnet", "claudeAgent", "claude-sonnet-5-5"),
-                ChatModel {
-                    lite_provider: Some("piLite".into()),
-                    ..model("Qwen", "pi", "ollama/qwen3.8:27b-dflash2-nvfp4")
-                },
-            ],
+            models: {
+                let mut models = vec![
+                    model("Opus", "claudeAgent", "claude-opus-5-5"),
+                    model("Sol", "codex", "gpt-6.1-sol"),
+                    model("Sonnet", "claudeAgent", "claude-sonnet-5-5"),
+                ];
+                // The local Qwen runs on the Mac (docs/chat.md).
+                if cfg!(target_os = "macos") {
+                    models.push(ChatModel {
+                        lite_provider: Some("piLite".into()),
+                        ..model("Qwen", "pi", "ollama/qwen3.8:27b-dflash2-nvfp4")
+                    });
+                }
+                models
+            },
             t3: T3Settings::default(),
         }
     }
@@ -82,7 +88,11 @@ impl Default for ChatSettings {
 impl Default for T3Settings {
     fn default() -> Self {
         Self {
-            command: "~/.t3/bin/t3".into(),
+            command: if cfg!(windows) {
+                "~/.t3/bin/t3.cmd".into()
+            } else {
+                "~/.t3/bin/t3".into()
+            },
             project: "~/Atrium/chats".into(),
         }
     }
@@ -317,14 +327,18 @@ mod tests {
         let s = ChatSettings::default();
         s.validate().unwrap();
         assert_eq!(s.default_label(), "Opus");
-        assert_eq!(s.model("Qwen").unwrap().provider, "pi");
+        // The local Qwen is the Mac's.
+        assert_eq!(
+            s.model("Qwen").map(|m| m.provider.as_str()),
+            cfg!(target_os = "macos").then_some("pi")
+        );
         let other = ChatSettings {
             default_model: "Nope".into(),
             ..s.clone()
         };
         assert_eq!(other.default_label(), "Opus");
         let mut blank = s.clone();
-        blank.models[3].lite_provider = Some(" ".into());
+        blank.models[0].lite_provider = Some(" ".into());
         assert!(blank.validate().is_err());
         let mut twice = s.clone();
         twice.models.push(twice.models[0].clone());
@@ -352,8 +366,13 @@ mod tests {
             args.join(" "),
             "thread start /p - --title Hi --provider codex --model gpt-6.1-sol --json"
         );
-        let provider =
-            |t3_tools| t3_start_args("/p", s.model("Qwen").unwrap(), t3_tools, "Hi")[7].clone();
+        let qwen = ChatModel {
+            label: "Qwen".into(),
+            provider: "pi".into(),
+            model: "qwen".into(),
+            lite_provider: Some("piLite".into()),
+        };
+        let provider = |t3_tools| t3_start_args("/p", &qwen, t3_tools, "Hi")[7].clone();
         assert_eq!(provider(false), "piLite");
         assert_eq!(provider(true), "pi");
     }

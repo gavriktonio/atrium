@@ -1,159 +1,152 @@
-//! Hand a task off to an agent in T3 (ADR 0023), from the dashboard's Hand
-//! off popup. The app reads the task and its body from the hub, starts a
-//! T3 thread (in a new worktree when the task's project has a target),
-//! records the thread on the hub so every device can open it, and sets the
-//! task to in progress. The agent asks before marking it done.
+//! Hand a task off to an agent in T3 (ADR 0023, 0025), from the dashboard's
+//! Hand off popup, on any device. The popup picks a machine (an Atrium app
+//! with T3, listed on the hub) and where on it the agent works. On that
+//! machine itself the app starts the thread at once; for another one it
+//! asks the hub, and that machine's app starts it ([`crate::machine`]).
+//! Either way the thread is recorded on the hub, so every device can open
+//! it, and the task is set in progress. The agent asks before marking it
+//! done.
 
-use std::process::Command;
+use std::collections::BTreeMap;
 
-use atrium_core::api::{HandoffRequest, UpdateTaskRequest};
-use atrium_core::model::TaskStatus;
-use atrium_edge_client::Settings;
-use atrium_edge_client::chat::expand_home;
-use atrium_edge_client::handoff::{self, HandoffStarted, StartHandoff, Workspace};
+use atrium_core::api::{
+    HandoffJob, HandoffJobRequest, HandoffMachine, ProjectRepo, UpdateProjectRequest,
+};
+use atrium_edge_client::handoff::{HandoffStarted, StartHandoff};
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::chat::{start_t3, thread_link};
 use crate::dashboard::State;
 
-/// Starts the hand-off. Errors before the thread starts are shown in the
-/// popup, which stays open; once it has started, later failures come back
-/// as a warning.
+/// What the popup offers: the machines, and which one this is.
+#[derive(Debug, Serialize)]
+pub struct Machines {
+    /// This machine's id, on a desktop.
+    pub this: Option<String>,
+    /// Online ones first, then by when they were last used; this machine
+    /// as it is now.
+    pub machines: Vec<HandoffMachine>,
+    /// The repository of the task's project, from the hub.
+    pub repo: Option<ProjectRepo>,
+    /// Every project's repository, by project id.
+    pub repos: BTreeMap<String, ProjectRepo>,
+    /// Why the hub's list is missing (offline, an older hub).
+    pub error: Option<String>,
+}
+
+/// The machines a task can be handed off to, and its project's repository.
+#[tauri::command]
+pub async fn dash_handoff_machines(app: AppHandle, project: Option<String>) -> Machines {
+    let s = app.state::<State>();
+    let (listed, repos) = match s.hub.get() {
+        Some(c) => {
+            let (m, p) = tokio::join!(c.handoff_machines(), c.projects());
+            let repos: BTreeMap<String, ProjectRepo> = p
+                .map(|p| {
+                    p.projects
+                        .into_iter()
+                        .filter_map(|x| x.repo.map(|r| (x.id, r)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (m.map(|r| r.machines), repos)
+        }
+        None => (Ok(Vec::new()), BTreeMap::new()),
+    };
+    let repo = project.and_then(|p| repos.get(&p).cloned());
+    let (mut machines, error) = match listed {
+        Ok(m) => (m, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+    #[cfg(desktop)]
+    let this = {
+        let runner = crate::machine::runner(&app);
+        let me = runner.current(&app).await;
+        machines.retain(|m| m.id != me.id);
+        machines.insert(0, me);
+        Some(runner.id.clone())
+    };
+    #[cfg(mobile)]
+    let this = None;
+    Machines {
+        this,
+        machines,
+        repo,
+        repos,
+        error,
+    }
+}
+
+/// Sets the repository a project's hand-offs run in, on the hub (`""`
+/// clears it).
+#[tauri::command]
+pub async fn dash_set_project_repo(
+    app: AppHandle,
+    project: String,
+    repo: String,
+    base: Option<String>,
+) -> Result<(), String> {
+    let s = app.state::<State>();
+    let client = s.hub.get().ok_or("Not paired with a hub.")?;
+    let req = UpdateProjectRequest {
+        repo: Some(repo),
+        base,
+        ..UpdateProjectRequest::default()
+    };
+    client
+        .update_project(&project, &req)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Starts the hand-off here, or asks the hub for another machine. Errors
+/// before the thread starts are shown in the popup, which stays open.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn dash_handoff(app: AppHandle, request: StartHandoff) -> Result<HandoffStarted, String> {
+    #[cfg(desktop)]
+    {
+        let runner = crate::machine::runner(&app);
+        if request.machine.as_ref().is_none_or(|m| *m == runner.id) {
+            return crate::machine::start_here(&app, &request).await;
+        }
+    }
+    let machine = request
+        .machine
+        .clone()
+        .ok_or("Choose a machine to start it on.")?;
     let s = app.state::<State>();
-    let settings = Settings::load_or_create(&s.settings)?;
-    let model = settings
-        .chat
-        .model(&request.model)
-        .ok_or_else(|| format!("unknown model {:?}", request.model))?
-        .clone();
     let client = s
         .hub
         .get()
         .ok_or("Not paired with a hub: pair this device first.")?;
-    let (task, body) = tokio::join!(
-        client.get_task(&request.task_ref),
-        client.task_body(&request.task_ref)
-    );
-    let task = task.map_err(|e| format!("cannot read the task: {e}"))?;
-    let body = body.map_err(|e| format!("cannot read the task's notes: {e}"))?;
-
-    let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let command = expand_home(&settings.chat.t3.command, &home);
-    let target = settings.handoff.target(task.project.as_deref());
-    let folder = expand_home(target.map_or(&settings.chat.t3.project, |t| &t.path), &home);
-    if !std::path::Path::new(&folder).is_dir() {
-        return Err(format!(
-            "{folder} does not exist: change it in Settings → Capture and keys → Hand off to T3"
-        ));
-    }
-    // Names already in use: the repository's task branches (also from a
-    // hand-off the hub never recorded) and the last recorded one.
-    let mut taken = match target {
-        Some(_) => {
-            let f = folder.clone();
-            tauri::async_runtime::spawn_blocking(move || task_branches(&f))
-                .await
-                .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    taken.extend(task.thread.as_ref().and_then(|t| t.branch.clone()));
-    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-    let branch = target.map(|_| handoff::branch(&task, &taken));
-    let base = target.map(|t| t.base.as_str());
-    let worktree = base.zip(branch.as_deref());
-    let project = request
-        .project_name
-        .clone()
-        .or_else(|| task.project.clone())
-        .unwrap_or_else(|| "no project".into());
-    let message = handoff::first_message(
-        &task,
-        &project,
-        Some(&body),
-        request.mode,
-        &Workspace {
-            branch: worktree.map(|(b, br)| (br, b)),
-        },
-        &request.note,
-    );
-    let title = handoff::title(&task);
-    let args = handoff::t3_start_args(&folder, &model, request.t3_tools, &title, worktree);
-    let cmd = command.clone();
-    let thread = tauri::async_runtime::spawn_blocking(move || start_t3(&cmd, &args, &message))
+    let job = client
+        .request_handoff(
+            &request.task_ref,
+            &HandoffJobRequest {
+                machine,
+                model: request.model.clone(),
+                mode: request.mode,
+                note: request.note.clone(),
+                repo: request.repo.clone(),
+                t3_tools: request.t3_tools,
+            },
+        )
         .await
-        .map_err(|e| e.to_string())??;
-    tracing::info!(
-        thread,
-        task = request.task_ref,
-        model = model.label,
-        "task handed off to T3"
-    );
-
-    let mut warnings = Vec::new();
-    let (cmd, id) = (command.clone(), thread.clone());
-    let link = match tauri::async_runtime::spawn_blocking(move || thread_link(&cmd, &id)).await {
-        Ok(Ok(link)) => Some(link),
-        Ok(Err(e)) => {
-            warnings.push(e);
-            None
-        }
-        Err(e) => {
-            warnings.push(e.to_string());
-            None
-        }
-    };
-    if let Some(link) = &link {
-        let record = HandoffRequest {
-            thread_id: thread.clone(),
-            link: link.clone(),
-            model: Some(model.label.clone()),
-            branch: branch.clone(),
-        };
-        match client.handoff_task(&request.task_ref, &record).await {
-            Ok(item) => s.dash.show_task(&item),
-            Err(e) => warnings.push(format!("the hub did not record the thread: {e}")),
-        }
-    }
-    if task.writable && task.status != Some(TaskStatus::InProgress) {
-        let change = UpdateTaskRequest {
-            status: Some(TaskStatus::InProgress),
-            ..UpdateTaskRequest::default()
-        };
-        let id = s.dash.update_task(request.task_ref.clone(), change);
-        let dash = s.dash.clone();
-        tauri::async_runtime::spawn(async move { dash.send(id).await });
-    }
-    // Brings T3 forward on the project the thread is in.
-    if let Err(e) = Command::new(&command).args(["app", &folder]).spawn() {
-        tracing::warn!(error = %e, "cannot open T3");
-    }
+        .map_err(|e| e.to_string())?;
     Ok(HandoffStarted {
-        link,
-        branch,
-        warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
+        link: None,
+        job: Some(job.id),
+        machine: Some(job.machine_label),
+        branch: None,
+        warning: None,
     })
 }
 
-/// The repository's local `task/…` branches; none when it can't be read
-/// (then `t3` reports a clash).
-fn task_branches(folder: &str) -> Vec<String> {
-    let out = Command::new("git")
-        .args([
-            "-C",
-            folder,
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "refs/heads/task/",
-        ])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
-    }
+/// One job, for the toast once the other machine has answered.
+#[tauri::command]
+pub async fn dash_handoff_job(app: AppHandle, id: i64) -> Result<HandoffJob, String> {
+    let s = app.state::<State>();
+    let client = s.hub.get().ok_or("Not paired with a hub.")?;
+    client.handoff_job(id).await.map_err(|e| e.to_string())
 }

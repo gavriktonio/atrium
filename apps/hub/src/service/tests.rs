@@ -2246,3 +2246,116 @@ async fn task_bodies_are_read_and_appended_to() {
     assert_eq!(status, StatusCode::OK, "{res}");
     assert_eq!(res["status"], "sent", "{res}");
 }
+
+#[tokio::test]
+async fn a_hand_off_asked_of_another_machine_is_claimed_once_and_recorded() {
+    let s = setup().await;
+    number_tasks(&s);
+    let pc = s.token("pc", &["tasks:read:personal", "tasks:write:personal"]);
+    let phone = s.token("phone", &["tasks:read:personal", "tasks:write:personal"]);
+    let reader = s.token("pixel", &["tasks:read:personal"]);
+    let report = json!({
+        "label": "DESKTOP-1", "os": "windows",
+        "models": [{ "label": "Opus" }],
+        "places": [{ "repo": "github.com/me/garden", "path": "D:\\Projects\\garden" }],
+        "active_at": Utc::now(),
+    });
+    let (status, m) = s
+        .call("POST", "/v1/handoff/machines/pc-1", &pc, Some(report))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["online"], true);
+    let (_, ms) = s.call("GET", "/v1/handoff/machines", &reader, None).await;
+    assert_eq!(ms["machines"][0]["label"], "DESKTOP-1");
+
+    // A project names its repository.
+    let (status, p) = s
+        .call(
+            "PATCH",
+            "/v1/projects/home",
+            &phone,
+            Some(json!({ "repo": "GitHub.com/me/garden" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(p["repo"]["repo"], "github.com/me/garden");
+    assert_eq!(p["repo"]["base"], "main");
+    let (_, list) = s.call("GET", "/v1/projects", &reader, None).await;
+    let home = list["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "home")
+        .unwrap()
+        .clone();
+    assert_eq!(home["repo"]["repo"], "github.com/me/garden");
+
+    // Refused: an unknown model or repository, or a reader.
+    for (body, who, want) in [
+        (
+            json!({ "machine": "pc-1", "model": "Sol" }),
+            &phone,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "machine": "pc-1", "model": "Opus", "repo": "github.com/me/other" }),
+            &phone,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "machine": "nope", "model": "Opus" }),
+            &phone,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            json!({ "machine": "pc-1", "model": "Opus" }),
+            &reader,
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (status, b) = s
+            .call("POST", "/v1/tasks/TAS-1/handoff/request", who, Some(body))
+            .await;
+        assert_eq!(status, want, "{b}");
+    }
+
+    let req = json!({ "machine": "pc-1", "model": "Opus", "mode": "do", "repo": "github.com/me/garden", "note": "Be brief" });
+    let (status, job) = s
+        .call("POST", "/v1/tasks/TAS-1/handoff/request", &phone, Some(req))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(job["state"], "pending");
+    assert_eq!(job["machine_label"], "DESKTOP-1");
+    let id = job["id"].as_i64().unwrap();
+
+    let (_, pending) = s
+        .call("GET", "/v1/handoff/machines/pc-1/jobs", &pc, None)
+        .await;
+    assert_eq!(pending["jobs"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["jobs"][0]["mode"], "do");
+    let claim = format!("/v1/handoff/jobs/{id}/claim");
+    let (status, _) = s.call("POST", &claim, &pc, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = s.call("POST", &claim, &pc, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let link = "https://app.t3.codes/threads/env/mcp%3Apc";
+    let finish = json!({ "thread": { "thread_id": "mcp:pc", "link": link, "model": "Opus", "machine": "DESKTOP-1" } });
+    let (status, done) = s
+        .call(
+            "POST",
+            &format!("/v1/handoff/jobs/{id}/finish"),
+            &pc,
+            Some(finish),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["state"], "started");
+    let (_, job) = s
+        .call("GET", &format!("/v1/handoff/jobs/{id}"), &reader, None)
+        .await;
+    assert_eq!(job["thread"]["link"], link);
+    let (_, task) = s.call("GET", "/v1/tasks/TAS-1", &reader, None).await;
+    assert_eq!(task["thread"]["machine"], "DESKTOP-1");
+    assert_eq!(task["thread"]["started_by"], "pc");
+}

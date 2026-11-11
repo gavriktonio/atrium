@@ -11,11 +11,12 @@ use std::time::Duration;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HandoffRequest, HubEvent, LlmInput,
-    LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo,
-    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
-    UpdateTaskRequest, WriteResult,
+    DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
+    HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
+    LlmInputRequest, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
+    MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
+    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -255,6 +256,55 @@ impl HubClient {
     pub async fn handoff_task(&self, task_ref: &str, req: &HandoffRequest) -> Result<TaskItem> {
         let path = format!("/v1/tasks/{}/handoff", segment(task_ref));
         self.call::<(), _, _>(Method::POST, &path, None, Some(req))
+            .await
+    }
+
+    /// `tasks.handoff.request`: asks a machine to hand the task off.
+    pub async fn request_handoff(
+        &self,
+        task_ref: &str,
+        req: &HandoffJobRequest,
+    ) -> Result<HandoffJob> {
+        let path = format!("/v1/tasks/{}/handoff/request", segment(task_ref));
+        self.post(&path, req).await
+    }
+
+    /// `handoff.machines`: the machines that can start hand-offs.
+    pub async fn handoff_machines(&self) -> Result<MachinesResponse> {
+        self.get("/v1/handoff/machines").await
+    }
+
+    /// `handoff.machines.report`: this machine reports itself.
+    pub async fn report_machine(&self, id: &str, r: &MachineReport) -> Result<HandoffMachine> {
+        self.post(&format!("/v1/handoff/machines/{}", segment(id)), r)
+            .await
+    }
+
+    /// `handoff.jobs.pending`: the jobs waiting for a machine.
+    pub async fn pending_handoffs(&self, machine: &str) -> Result<HandoffJobs> {
+        self.get(&format!("/v1/handoff/machines/{}/jobs", segment(machine)))
+            .await
+    }
+
+    /// `handoff.jobs.get`.
+    pub async fn handoff_job(&self, id: i64) -> Result<HandoffJob> {
+        self.get(&format!("/v1/handoff/jobs/{id}")).await
+    }
+
+    /// `handoff.jobs.claim`.
+    pub async fn claim_handoff(&self, id: i64) -> Result<HandoffJob> {
+        self.call::<(), (), _>(
+            Method::POST,
+            &format!("/v1/handoff/jobs/{id}/claim"),
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// `handoff.jobs.finish`.
+    pub async fn finish_handoff(&self, id: i64, req: &FinishHandoffJob) -> Result<HandoffJob> {
+        self.post(&format!("/v1/handoff/jobs/{id}/finish"), req)
             .await
     }
 

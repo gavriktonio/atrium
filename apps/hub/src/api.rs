@@ -28,11 +28,12 @@ use atrium_ai::jobs::{GuessInput, guess_task_properties};
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HandoffRequest, HubEvent, LlmInput,
-    LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo,
-    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
-    UpdateTaskRequest, WriteResult, WriteStatus,
+    DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
+    HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
+    LlmInputRequest, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
+    MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
+    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::{Task, TaskDraft};
@@ -135,6 +136,13 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "tasks.create" => on(m, create_task),
         "tasks.update" => on(m, update_task),
         "tasks.handoff" => on(m, handoff_task),
+        "tasks.handoff.request" => on(m, request_handoff),
+        "handoff.machines" => on(m, list_machines),
+        "handoff.machines.report" => on(m, report_machine),
+        "handoff.jobs.pending" => on(m, pending_jobs),
+        "handoff.jobs.get" => on(m, get_job),
+        "handoff.jobs.claim" => on(m, claim_job),
+        "handoff.jobs.finish" => on(m, finish_job),
         "projects.list" => on(m, list_projects),
         "projects.update" => on(m, update_project),
         "databases.get" => on(m, get_database),
@@ -874,6 +882,81 @@ async fn handoff_task(
     let req = req?.0;
     Ok(Json(
         db::blocking(move || service::handoff_task(&api, &caller, &task, req)).await?,
+    ))
+}
+
+async fn request_handoff(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(task): Path<String>,
+    req: Result<Json<HandoffJobRequest>, JsonRejection>,
+) -> ApiResult<HandoffJob> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::handoff::request_handoff(&api, &caller, &task, req)).await?,
+    ))
+}
+
+async fn list_machines(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+) -> ApiResult<MachinesResponse> {
+    Ok(Json(
+        db::blocking(move || service::handoff::list_machines(&api, &caller)).await?,
+    ))
+}
+
+async fn report_machine(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<String>,
+    req: Result<Json<MachineReport>, JsonRejection>,
+) -> ApiResult<HandoffMachine> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::handoff::report_machine(&api, &caller, &id, req)).await?,
+    ))
+}
+
+async fn pending_jobs(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<String>,
+) -> ApiResult<HandoffJobs> {
+    Ok(Json(
+        db::blocking(move || service::handoff::pending_jobs(&api, &caller, &id)).await?,
+    ))
+}
+
+async fn get_job(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<i64>,
+) -> ApiResult<HandoffJob> {
+    Ok(Json(
+        db::blocking(move || service::handoff::get_job(&api, &caller, id)).await?,
+    ))
+}
+
+async fn claim_job(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<i64>,
+) -> ApiResult<HandoffJob> {
+    Ok(Json(
+        db::blocking(move || service::handoff::claim_job(&api, &caller, id)).await?,
+    ))
+}
+
+async fn finish_job(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<i64>,
+    req: Result<Json<FinishHandoffJob>, JsonRejection>,
+) -> ApiResult<HandoffJob> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::handoff::finish_job(&api, &caller, id, req)).await?,
     ))
 }
 

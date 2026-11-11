@@ -1,19 +1,43 @@
-//! Hand a task off to an agent in T3 (ADR 0023): `handoff:` in `edge.yaml`
-//! (which T3 project each Atrium project's work runs in), the branch a
-//! code task gets, and the agent's first message. The models and the `t3`
-//! command are the Start chat popup's (`chat:`).
+//! Hand a task off to an agent in T3 (ADR 0023, 0025): `handoff:` in
+//! `edge.yaml` (where this machine's repositories are), the repository key
+//! a folder's remotes give, the branch a code task gets, and the agent's
+//! first message. The models and the `t3` command are the Start chat
+//! popup's (`chat:`).
 
-use atrium_core::api::{TaskBody, TaskItem};
+use atrium_core::api::{HandoffPlace, TaskBody, TaskItem};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatModel;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub use atrium_core::api::HandoffMode as Mode;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HandoffSettings {
-    /// Where each project's tasks run. A project without one runs in the
-    /// chats project (`chat.t3.project`), without a worktree.
+    /// Folders for projects on this machine, ahead of the repository
+    /// the project names on the hub.
     pub targets: Vec<HandoffTarget>,
+    /// The folder of T3's own "No project" project; a leading `~/` is the
+    /// home folder.
+    pub no_project: String,
+    /// Folders whose git repositories (one and two levels down) this
+    /// machine offers for hand-offs, when they are T3 projects.
+    pub roots: Vec<String>,
+}
+
+impl Default for HandoffSettings {
+    fn default() -> Self {
+        let roots: &[&str] = if cfg!(windows) {
+            &["~/Projects", "~/source/repos", "C:/Projects", "D:/Projects"]
+        } else {
+            &["~/Projects"]
+        };
+        Self {
+            targets: Vec::new(),
+            no_project: "~/.t3/scratch".into(),
+            roots: roots.iter().map(|r| (*r).to_owned()).collect(),
+        }
+    }
 }
 
 /// One project's T3 project: a repository, worked on in new worktrees.
@@ -35,6 +59,9 @@ fn default_base() -> String {
 
 impl HandoffSettings {
     pub fn validate(&self) -> Result<(), String> {
+        if self.no_project.trim().is_empty() {
+            return Err("handoff.no_project is empty".into());
+        }
         for (i, t) in self.targets.iter().enumerate() {
             if t.project.trim().is_empty() || t.path.trim().is_empty() || t.base.trim().is_empty() {
                 return Err(format!(
@@ -54,29 +81,51 @@ impl HandoffSettings {
     }
 }
 
-/// What the agent is asked to do.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    /// Post a plan and questions, then wait.
-    #[default]
-    Plan,
-    /// Work through to a pull request.
-    Do,
-    /// Find things out; write them into the task body; no code.
-    Research,
-}
-
-impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Plan, Mode::Do, Mode::Research];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Plan => "Plan first",
-            Mode::Do => "Do it",
-            Mode::Research => "Research",
+/// A git remote as a repository key, the way T3 names repositories:
+/// host and path, lower case, without scheme, user, port or `.git`
+/// (`github.com/gavriktonio/atrium`). Azure DevOps SSH remotes get their
+/// HTTPS form (`dev.azure.com/org/project/_git/repo`).
+pub fn repo_key(remote: &str) -> Option<String> {
+    let r = remote.trim();
+    let (host, path) = if let Some(rest) = r.split_once("://").map(|(_, rest)| rest) {
+        let (host, path) = rest.split_once('/')?;
+        (host, path)
+    } else {
+        // scp-like: git@github.com:owner/name.git
+        let (host, path) = r.split_once(':')?;
+        if host.contains('/') || host.contains('\\') || host.len() == 1 {
+            return None; // a local path (`C:\…`, `../x`)
+        }
+        (host, path)
+    };
+    let host = host
+        .rsplit('@')
+        .next()?
+        .split(':')
+        .next()?
+        .to_ascii_lowercase();
+    let path = path
+        .trim_matches('/')
+        .trim_end_matches(".git")
+        .to_ascii_lowercase();
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    if host == "ssh.dev.azure.com" || host == "vs-ssh.visualstudio.com" {
+        let parts: Vec<&str> = path.split('/').collect();
+        if let [_v3, org, project, repo] = parts[..] {
+            return Some(format!("dev.azure.com/{org}/{project}/_git/{repo}"));
         }
     }
+    Some(format!("{host}/{path}"))
+}
+
+/// The places among `places` for `repo`, shortest path first.
+pub fn place_for<'a>(places: &'a [HandoffPlace], repo: &str) -> Option<&'a HandoffPlace> {
+    places
+        .iter()
+        .filter(|p| p.repo == repo)
+        .min_by_key(|p| p.path.len())
 }
 
 /// What the Hand off popup sends.
@@ -95,6 +144,13 @@ pub struct StartHandoff {
     /// The project's name as the app shows it, for the first message.
     #[serde(default)]
     pub project_name: Option<String>,
+    /// Another machine's id (`handoff.machines`); none or this machine's
+    /// starts here.
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// The repository to run in; none runs in No project.
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 /// What the popup shows when a hand-off has started.
@@ -102,6 +158,10 @@ pub struct StartHandoff {
 pub struct HandoffStarted {
     /// Opens the thread.
     pub link: Option<String>,
+    /// Asked of another machine: its job on the hub, and the machine's
+    /// label; the thread follows as a `handoff:changed` event.
+    pub job: Option<i64>,
+    pub machine: Option<String>,
     /// The worktree's branch, when the task has a target.
     pub branch: Option<String>,
     /// Started, but something after it failed (recording it on the hub).
@@ -179,7 +239,7 @@ pub fn title(task: &TaskItem) -> String {
 
 /// Where the agent works, as the first message describes it.
 pub struct Workspace<'a> {
-    /// The worktree's branch and its base; none in the chats project.
+    /// The worktree's branch and its base; none in "No project".
     pub branch: Option<(&'a str, &'a str)>,
 }
 
@@ -236,13 +296,21 @@ pub fn first_message(
     out.push_str(&format!(
         "- Read or change the task with the `atrium` CLI, by its key: `atrium tasks get {key}`.\n"
     ));
+    out.push_str(&format!(
+        "- When you write to me about a task, this one or another, name it by its title, linked to its Notion page ({}), not by its key.\n",
+        match &task.url {
+            Some(url) => format!("this one is [{}]({url})", task.title.trim()),
+            None => "the `url` from `atrium tasks get`".to_owned(),
+        }
+    ));
     let finished = match mode {
         Mode::Research => "your findings are in the task body",
         _ if at.branch.is_some() => "the work is done and its pull request is merged",
         _ => "the work is done",
     };
+    let name = task.title.trim();
     out.push_str(&format!(
-        "\n## When it's finished\nWhen {finished}, ask me \"Mark {key} as done?\" with your question tool, with the options Yes and Not yet, so I get buttons. If you have no question tool, ask in plain text and wait. On Yes, run `atrium tasks update {key} --status done`. Don't change the task's status otherwise.\n"
+        "\n## When it's finished\nWhen {finished}, ask me \"Mark “{name}” as done?\" with your question tool, with the options Yes and Not yet, so I get buttons. If you have no question tool, ask in plain text and wait. On Yes, run `atrium tasks update {key} --status done`. Don't change the task's status otherwise.\n"
     ));
     let note = note.trim();
     if !note.is_empty() {
@@ -331,6 +399,8 @@ mod tests {
             serde_yaml_ng::from_str("targets:\n  - { project: atrium, path: ~/Projects/atrium }\n")
                 .unwrap();
         assert_eq!(s.target(Some("atrium")).unwrap().base, "main");
+        assert_eq!(s.no_project, "~/.t3/scratch");
+        assert!(s.roots.contains(&"~/Projects".to_owned()));
         assert!(s.target(Some("life")).is_none());
         assert!(s.target(None).is_none());
         s.validate().unwrap();
@@ -358,16 +428,58 @@ mod tests {
         assert!(m.contains("<task_body>\nUse the ladder.\n</task_body>"));
         assert!(m.contains("plan first"));
         assert!(m.contains("branch `task/tas-42-fix-the-gutter`, from `main`"));
-        assert!(m.contains("pull request is merged, ask me \"Mark TAS-42 as done?\""));
+        assert!(m.contains("pull request is merged, ask me \"Mark “Fix the gutter” as done?\""));
+        assert!(m.contains(
+            "this one is [Fix the gutter](https://app.notion.com/p/abc)), not by its key"
+        ));
         assert!(m.contains("`atrium tasks update TAS-42 --status done`"));
         assert!(m.ends_with("## Note from me\nBe brief\n"));
 
-        let chats = Workspace { branch: None };
-        let m = first_message(&t, "Life", None, Mode::Research, &chats, "");
+        let scratch = Workspace { branch: None };
+        let m = first_message(&t, "Life", None, Mode::Research, &scratch, "");
         assert!(m.contains("The task has no notes."));
         assert!(m.contains("When your findings are in the task body"));
         assert!(!m.contains("worktree"));
         assert!(!m.contains("Note from me"));
+    }
+
+    #[test]
+    fn remotes_become_repository_keys() {
+        for (remote, key) in [
+            (
+                "https://github.com/gavriktonio/Atrium.git",
+                "github.com/gavriktonio/atrium",
+            ),
+            (
+                "git@github.com:gavriktonio/atrium.git",
+                "github.com/gavriktonio/atrium",
+            ),
+            ("ssh://git@github.com:22/me/x/", "github.com/me/x"),
+            (
+                "https://TransRealities@dev.azure.com/TransRealities/VOPUS/_git/VOPUS",
+                "dev.azure.com/transrealities/vopus/_git/vopus",
+            ),
+            (
+                "git@ssh.dev.azure.com:v3/TransRealities/VOPUS/VOPUS",
+                "dev.azure.com/transrealities/vopus/_git/vopus",
+            ),
+        ] {
+            assert_eq!(repo_key(remote).as_deref(), Some(key), "{remote}");
+        }
+        assert_eq!(repo_key("C:\\Projects\\x"), None);
+        assert_eq!(repo_key("../x"), None);
+        let places = vec![
+            HandoffPlace {
+                repo: "a".into(),
+                path: "/long/path/a".into(),
+            },
+            HandoffPlace {
+                repo: "a".into(),
+                path: "/a".into(),
+            },
+        ];
+        assert_eq!(place_for(&places, "a").unwrap().path, "/a");
+        assert!(place_for(&places, "b").is_none());
     }
 
     #[test]

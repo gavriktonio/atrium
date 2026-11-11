@@ -187,7 +187,7 @@ export type EdgeSettings = {
     models: ChatModel[];
     t3: { command: string; project: string };
   };
-  handoff: { targets: HandoffTarget[] };
+  handoff: { targets: HandoffTarget[]; no_project: string; roots: string[] };
 };
 
 /** Where one project's tasks run when handed off (`handoff.targets`). */
@@ -203,10 +203,39 @@ export type StartHandoff = {
   note: string;
   t3_tools: boolean;
   project_name?: string | null;
+  /** Another machine's id; none starts here. */
+  machine?: string | null;
+  /** A repository key; none runs in No project. */
+  repo?: string | null;
 };
 
-/** dash_handoff's answer. */
-export type HandoffStarted = { link?: string | null; branch?: string | null; warning?: string | null };
+/** dash_handoff's answer: started here, or asked of another machine (`job`). */
+export type HandoffStarted = {
+  link?: string | null;
+  branch?: string | null;
+  warning?: string | null;
+  job?: number | null;
+  machine?: string | null;
+};
+
+export type HandoffMachine = S["HandoffMachine"];
+export type HandoffJob = S["HandoffJob"];
+export type HandoffJobState = S["HandoffJobState"];
+export type ProjectRepo = S["ProjectRepo"];
+
+/** dash_handoff_machines' answer (apps/edge/app/src/handoff.rs). */
+export type HandoffMachines = {
+  /** This machine's id, on a desktop. */
+  this?: string | null;
+  machines: HandoffMachine[];
+  repo?: ProjectRepo | null;
+  /** Every project's repository, by project id. */
+  repos: Record<string, ProjectRepo>;
+  error?: string | null;
+};
+
+/** The `handoff:changed` event. */
+export type HandoffChanged = { job: number; machine: string; state: HandoffJobState; task: string };
 
 /** dash_settings: the settings, where they are kept, and the permissions. */
 export type SettingsInfo = {

@@ -17,11 +17,12 @@ use std::sync::OnceLock;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HandoffRequest, HubEvent, LlmInput,
-    LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo,
-    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
-    UpdateTaskRequest, WriteResult,
+    DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
+    HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
+    LlmInputRequest, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
+    MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
+    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -252,6 +253,78 @@ pub const OPS: &[Op] = &[
             "Record that a task was handed off to an agent thread (a T3 thread started from the Atrium app); it becomes the task's `thread` on every device (Notion is not changed)",
         ),
         s::<HandoffRequest>,
+    ),
+    body(
+        op(
+            "tasks.handoff.request",
+            Post,
+            "/v1/tasks/{ref}/handoff/request",
+            "tasks:write:<account>",
+            Local,
+            Json(s::<HandoffJob>),
+            "Ask a machine (an Atrium app with T3, from `handoff.machines`) to hand the task off: it starts the T3 thread and records it; follow the job with `handoff.jobs.get` or the `handoff.changed` event",
+        ),
+        s::<HandoffJobRequest>,
+    ),
+    op(
+        "handoff.machines",
+        Get,
+        "/v1/handoff/machines",
+        "tasks:read",
+        Read,
+        Json(s::<MachinesResponse>),
+        "The machines that can start hand-offs: their models, the repositories they have, whether they are online and when they were last used",
+    ),
+    body(
+        op(
+            "handoff.machines.report",
+            Post,
+            "/v1/handoff/machines/{machine}",
+            "tasks:write",
+            Local,
+            Json(s::<HandoffMachine>),
+            "A machine reports itself (the Atrium app does this every minute): its models, repositories and when it was last used",
+        ),
+        s::<MachineReport>,
+    ),
+    op(
+        "handoff.jobs.pending",
+        Get,
+        "/v1/handoff/machines/{machine}/jobs",
+        "tasks:write",
+        Read,
+        Json(s::<HandoffJobs>),
+        "A machine's hand-off jobs waiting to start",
+    ),
+    op(
+        "handoff.jobs.get",
+        Get,
+        "/v1/handoff/jobs/{job}",
+        "tasks:read:<account>",
+        Read,
+        Json(s::<HandoffJob>),
+        "One hand-off job: pending, claimed, started (with its thread) or failed (with the error)",
+    ),
+    op(
+        "handoff.jobs.claim",
+        Post,
+        "/v1/handoff/jobs/{job}/claim",
+        "tasks:write:<account>",
+        Local,
+        Json(s::<HandoffJob>),
+        "The machine takes a pending job before it starts the thread; a second claim is refused (409)",
+    ),
+    body(
+        op(
+            "handoff.jobs.finish",
+            Post,
+            "/v1/handoff/jobs/{job}/finish",
+            "tasks:write:<account>",
+            Local,
+            Json(s::<HandoffJob>),
+            "The machine says how a job went: the thread it started (recorded as the task's thread) or why it could not",
+        ),
+        s::<FinishHandoffJob>,
     ),
     query(
         op(
@@ -510,6 +583,16 @@ fn path_param(name: &str) -> Value {
             "description": "A project id from projects.list.",
             "schema": { "type": "string" }
         }),
+        "machine" => json!({
+            "name": "machine", "in": "path", "required": true,
+            "description": "A machine id from handoff.machines.",
+            "schema": { "type": "string" }
+        }),
+        "job" => json!({
+            "name": "job", "in": "path", "required": true,
+            "description": "A hand-off job id.",
+            "schema": { "type": "integer", "format": "int64" }
+        }),
         other => panic!("path parameter {{{other}}} is not described in ops::path_param"),
     }
 }
@@ -671,7 +754,10 @@ mod tests {
                 o.method != Get
                     && !matches!(
                         o.id,
-                        "suggestions.dismiss" | "meetings.delete" | "tasks.delete"
+                        "suggestions.dismiss"
+                            | "meetings.delete"
+                            | "tasks.delete"
+                            | "handoff.jobs.claim"
                     ),
                 "{}: writes take a body, reads do not",
                 o.id

@@ -346,7 +346,58 @@ async fn run(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
             Value::Null
         }
         "dash_pair" => return Err("pairing is not available in the browser".into()),
-        "dash_handoff" => return Err("hand-off needs the app on the desktop".into()),
+        // Like a phone: no machine here, so hand-offs go through the hub.
+        "dash_handoff_machines" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let project: Option<String> = arg(a, "project").unwrap_or_default();
+            let machines = c.handoff_machines().await.map_err(|e| e.to_string())?;
+            let projects = c.projects().await.map_err(|e| e.to_string())?;
+            let repos: serde_json::Map<String, Value> = projects
+                .projects
+                .iter()
+                .filter_map(|p| p.repo.as_ref().map(|r| (p.id.clone(), json!(r))))
+                .collect();
+            let repo = project.and_then(|p| repos.get(&p).cloned());
+            json!({ "this": null, "machines": machines.machines, "repo": repo, "repos": repos })
+        }
+        "dash_handoff" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let r: atrium_edge_client::handoff::StartHandoff = arg(a, "request")?;
+            let job = c
+                .request_handoff(
+                    &r.task_ref,
+                    &atrium_core::api::HandoffJobRequest {
+                        machine: r.machine.ok_or("choose a machine")?,
+                        model: r.model,
+                        mode: r.mode,
+                        note: r.note,
+                        repo: r.repo,
+                        t3_tools: r.t3_tools,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            json!({ "job": job.id, "machine": job.machine_label })
+        }
+        "dash_handoff_job" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let id: i64 = arg(a, "id")?;
+            json!(c.handoff_job(id).await.map_err(|e| e.to_string())?)
+        }
+        "dash_set_project_repo" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let req = atrium_core::api::UpdateProjectRequest {
+                repo: Some(arg(a, "repo")?),
+                base: arg(a, "base").unwrap_or_default(),
+                ..Default::default()
+            };
+            let project: String = arg(a, "project")?;
+            json!(
+                c.update_project(&project, &req)
+                    .await
+                    .map_err(|e| e.to_string())?
+            )
+        }
         other => return Err(format!("no command {other}")),
     })
 }
