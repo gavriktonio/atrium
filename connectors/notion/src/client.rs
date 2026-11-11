@@ -289,6 +289,10 @@ pub struct Query {
     pub filter: Option<Value>,
     pub sorts: Vec<Value>,
     pub page_size: Option<u32>,
+    /// Property ids to return (`filter_properties`); empty returns all.
+    /// Rollups and relations can make rows large, so a reader of many rows
+    /// should name what it needs.
+    pub filter_properties: Vec<String>,
 }
 
 impl Query {
@@ -520,11 +524,16 @@ impl NotionClient {
         cursor: Option<&str>,
     ) -> NResult<ListResponse<Page>> {
         let body = query.body(cursor);
+        let params: Vec<(&str, String)> = query
+            .filter_properties
+            .iter()
+            .map(|p| ("filter_properties", p.clone()))
+            .collect();
         let raw: ListResponse<Value> = self
             .send(
                 Method::POST,
                 &format!("/v1/data_sources/{id}/query"),
-                &[],
+                &params,
                 Some(&body),
                 Repeat::Safe,
             )
@@ -1080,6 +1089,31 @@ mod tests {
         l.acquire().await;
         assert!(before.elapsed() >= Duration::from_secs(5));
     }
+    #[tokio::test]
+    async fn query_names_the_properties_it_wants() {
+        use wiremock::matchers::query_param;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/data_sources/ds1/query"))
+            .and(query_param("filter_properties", "title"))
+            .and(query_param("filter_properties", "a%3Cb"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "list", "results": [], "next_cursor": null, "has_more": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let q = Query {
+            filter_properties: vec!["title".into(), "a%3Cb".into()],
+            ..Query::default()
+        };
+        let got = client(&server)
+            .query_data_source("ds1", &q, None)
+            .await
+            .unwrap();
+        assert!(got.results.is_empty());
+    }
+
     #[tokio::test]
     async fn block_children_up_to_stops_paging_at_the_cap() {
         use wiremock::matchers::query_param;

@@ -949,6 +949,7 @@ impl NotionConnector {
             }),
             sorts: vec![json!({ "timestamp": "last_edited_time", "direction": "ascending" })],
             page_size: Some(100),
+            ..Query::default()
         };
         let client = self.client(&container.account)?;
         let canonical = self.container(&container.account, &container.container_id);

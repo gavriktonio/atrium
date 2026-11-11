@@ -25,6 +25,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use atrium_core::config::{Config, TimeTracking as TimeConfig};
 use atrium_notion::NotionError;
+use atrium_notion::api::Page;
 use atrium_notion::client::{NotionClient, Query};
 use atrium_store::audit::AuditRecord;
 use atrium_store::outbox::{Entry, NewEntry, Outbox, Retry};
@@ -120,12 +121,19 @@ pub struct Report {
     pub writes: Vec<Write>,
 }
 
+/// A database's data source, and the ids of the properties a run reads.
+#[derive(Debug, Clone)]
+struct Source {
+    id: String,
+    props: Vec<String>,
+}
+
 /// The data sources of the three databases.
 #[derive(Debug, Clone)]
 struct Sources {
-    entries: String,
-    projects: String,
-    summaries: String,
+    entries: Source,
+    projects: Source,
+    summaries: Source,
 }
 
 pub struct TimeTracking {
@@ -136,6 +144,8 @@ pub struct TimeTracking {
     outbox: Outbox,
     tz: Tz,
     sources: OnceCell<Sources>,
+    /// Read once per process: Toggl's free plan allows few calls an hour.
+    workspace: OnceCell<atrium_toggl::Workspace>,
     running: Mutex<()>,
 }
 
@@ -164,6 +174,7 @@ impl TimeTracking {
             db,
             tz,
             sources: OnceCell::new(),
+            workspace: OnceCell::new(),
             running: Mutex::new(()),
         }
     }
@@ -180,25 +191,33 @@ impl TimeTracking {
         self.sources
             .get_or_try_init(|| async {
                 let client = self.notion()?;
-                let resolve = async |id: &str| -> anyhow::Result<String> {
-                    match client.retrieve_database(id).await {
-                        Ok(db) => db
-                            .data_sources
-                            .first()
-                            .map(|d| d.id.clone())
-                            .with_context(|| format!("notion database {id} has no data source")),
-                        // Maybe it is a data source id already.
-                        Err(_) => Ok(client
-                            .retrieve_data_source(id)
-                            .await
-                            .with_context(|| format!("notion database {id}"))?
-                            .id),
-                    }
+                let resolve = async |id: &str, wanted: &[&str]| -> anyhow::Result<Source> {
+                    let ds =
+                        match client.retrieve_database(id).await {
+                            Ok(db) => db.data_sources.first().map(|d| d.id.clone()).with_context(
+                                || format!("notion database {id} has no data source"),
+                            )?,
+                            // Maybe it is a data source id already.
+                            Err(_) => id.to_owned(),
+                        };
+                    let schema = client
+                        .retrieve_data_source(&ds)
+                        .await
+                        .with_context(|| format!("notion database {id}"))?;
+                    let props = wanted
+                        .iter()
+                        .filter_map(|name| schema.properties.values().find(|p| p.name == *name))
+                        .map(|p| p.id.clone())
+                        .collect();
+                    Ok(Source {
+                        id: schema.id,
+                        props,
+                    })
                 };
                 Ok(Sources {
-                    entries: resolve(&self.config.entries).await?,
-                    projects: resolve(&self.config.projects).await?,
-                    summaries: resolve(&self.config.summaries).await?,
+                    entries: resolve(&self.config.entries, plan::ENTRY_PROPS).await?,
+                    projects: resolve(&self.config.projects, plan::PROJECT_PROPS).await?,
+                    summaries: resolve(&self.config.summaries, plan::SUMMARY_PROPS).await?,
                 })
             })
             .await
@@ -266,7 +285,11 @@ impl TimeTracking {
 
         // Toggl first: a failure here leaves Notion alone.
         let ws = self.config.workspace;
-        let workspace = self.toggl.workspace(ws).await?;
+        let workspace = self
+            .workspace
+            .get_or_try_init(|| self.toggl.workspace(ws))
+            .await?
+            .clone();
         let projects = self.toggl.projects(ws).await?;
         let clients = self.toggl.clients(ws).await?;
         let changed = self.toggl.entries_since(cursor).await?;
@@ -285,17 +308,12 @@ impl TimeTracking {
 
         let sources = self.sources().await?.clone();
         let client = self.notion()?;
-        let all = Query::default();
         let rows = plan::NotionRows {
-            entries: client.query_data_source_all(&sources.entries, &all).await?,
-            projects: client
-                .query_data_source_all(&sources.projects, &all)
-                .await?,
-            summaries: client
-                .query_data_source_all(&sources.summaries, &all)
-                .await?,
-            entries_source: sources.entries.clone(),
-            summaries_source: sources.summaries.clone(),
+            entries: read_all(client, &sources.entries).await?,
+            projects: read_all(client, &sources.projects).await?,
+            summaries: read_all(client, &sources.summaries).await?,
+            entries_source: sources.entries.id.clone(),
+            summaries_source: sources.summaries.id.clone(),
         };
         let plan = plan::plan(&entries, &names, &rows, self.tz, now);
         report.counts = plan.counts.clone();
@@ -432,9 +450,16 @@ impl TimeTracking {
                 data_source,
                 lookup,
             } => {
+                let s = self.sources().await?;
+                let props = [&s.entries, &s.projects, &s.summaries]
+                    .into_iter()
+                    .find(|s| s.id == *data_source)
+                    .map(|s| s.props.clone())
+                    .unwrap_or_default();
                 let query = Query {
                     filter: Some(lookup.clone()),
                     page_size: Some(1),
+                    filter_properties: props,
                     ..Query::default()
                 };
                 let found = client.query_data_source(data_source, &query, None).await?;
@@ -487,6 +512,35 @@ impl TimeTracking {
             tokio::time::sleep(INTERVAL).await;
         }
     }
+}
+
+/// Every row of a data source, a batch at a time, with only the properties
+/// the plan reads and without their raw JSON: the hub runs under a tight
+/// memory limit.
+async fn read_all(client: &NotionClient, source: &Source) -> anyhow::Result<Vec<Page>> {
+    let query = Query {
+        page_size: Some(100),
+        filter_properties: source.props.clone(),
+        ..Query::default()
+    };
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let batch = client
+            .query_data_source(&source.id, &query, cursor.as_deref())
+            .await?;
+        out.extend(batch.results.into_iter().map(|mut p| {
+            p.raw_properties = Default::default();
+            p.property_ids = Default::default();
+            p
+        }));
+        match (batch.has_more, batch.next_cursor) {
+            (true, Some(c)) => cursor = Some(c),
+            _ => break,
+        }
+    }
+    out.shrink_to_fit();
+    Ok(out)
 }
 
 fn stamp(t: DateTime<Utc>) -> String {

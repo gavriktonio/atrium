@@ -30,7 +30,11 @@ flowchart LR
 1. Read the workspace, its projects and clients, the entries changed since
    the cursor (deletions included), and the entries that started in the
    window. When the same entry is in both, its latest change wins.
-2. Read the three databases whole.
+2. Read the three databases whole, 100 rows at a time and only the
+   properties the plan compares (`filter_properties`). Summary rows carry
+   rollups that list every entry of their project. Reading them in full
+   took a gigabyte of memory, and the hub's limit is 200 MB; read this way,
+   a run peaks under 40 MB.
 3. Plan the writes ([`plan.rs`](../../apps/hub/src/time_tracking/plan.rs)):
    - **Entries**, keyed by `Toggl Entry ID`. A new entry creates a row, a
      changed one updates its row, a deleted one archives it, and a running
