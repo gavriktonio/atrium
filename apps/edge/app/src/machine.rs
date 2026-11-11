@@ -124,6 +124,7 @@ fn label() -> String {
 }
 
 /// How long since the last keyboard or mouse input, when the OS says.
+#[cfg_attr(windows, allow(unsafe_code))] // two Win32 calls; each block says why it is sound
 fn idle() -> Option<Duration> {
     #[cfg(target_os = "macos")]
     {

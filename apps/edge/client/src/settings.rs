@@ -190,13 +190,13 @@ mod tests {
 
     #[test]
     fn chat_settings_merge_with_defaults() {
-        let s = Settings::from_yaml("chat:\n  default_model: Qwen\n  t3: { project: ~/chats }\n")
+        let s = Settings::from_yaml("chat:\n  default_model: Sonnet\n  t3: { project: ~/chats }\n")
             .unwrap();
-        assert_eq!(s.chat.default_label(), "Qwen");
+        assert_eq!(s.chat.default_label(), "Sonnet");
         assert_eq!(s.chat.t3.project, "~/chats");
-        assert_eq!(s.chat.t3.command, "~/.t3/bin/t3");
+        assert_eq!(s.chat.t3.command, ChatSettings::default().t3.command);
         assert_eq!(s.chat.hotkey, "Ctrl+Alt+C");
-        assert_eq!(s.chat.models.len(), 4);
+        assert_eq!(s.chat.models, ChatSettings::default().models);
     }
 
     #[test]
