@@ -138,6 +138,10 @@ link. From a shell: `atrium tasks get TAS-42 | jq .thread`.
 - **A machine is missing a repository**: it offers only folders under
   `handoff.roots` that are T3 projects, and looks again every ten
   minutes (or when the app starts).
+- **"T3 could not prepare the thread on …"**: T3 started the thread but
+  couldn't make its worktree (open the thread for the reason). When the
+  base branch isn't checked out in that clone, the app starts from
+  `origin/<base>` instead.
 - **"… could not start it: …"**: the other machine's `t3` error, or "the
   machine did not pick it up" after ten minutes (its app isn't running
   or can't reach the hub).
