@@ -50,7 +50,7 @@ the menu bar. Keys: ⌘K search and commands, N new task, F the project
 filter, J / K move, X done, S start or status, D date, T due today, P
 priority, A assign, M move to another project, ⌘⌫ delete, 1–5 the
 screens, ⌘Z undo, ⌘R refresh, Esc close (Settings → Capture and keys lists
-them). A click on a task's box starts it, the next one finishes it, and
+them). A click on a task's status icon starts it, the next one finishes it, and
 Shift-click steps back. A task dragged onto a project in the sidebar
 moves there; the projects it cannot go to are greyed out (ADR 0019). A
 click outside the pane closes it. Under 1100 px wide the sidebar
@@ -94,6 +94,12 @@ work with Tauri CLI 2.12.4 and NDK 27.1 (`--target x86_64`); CI uses NDK 27.2.
 The Android Studio project in `gen/android` is committed. After changing the
 app identifier or upgrading Tauri, regenerate it (`rm -rf gen/android &&
 cargo tauri android init`) and commit the result.
+The launcher icon is an adaptive icon made from `icons/icon.svg`: the
+foreground, background and monochrome layers are in `icons/android/`.
+After changing the logo, regenerate it with
+`cargo tauri icon icons/android/manifest.json -o /tmp/atrium-icons` and
+copy `/tmp/atrium-icons/android/*` into `gen/android/app/src/main/res/`
+(writing to `icons/` would replace the desktop icons too).
 CI (`android.yml`) builds a signed release APK for phones on every change
 on `main` and keeps it as the run's `atrium-android` artifact for 30 days.
 It signs with the release key from the repository secrets
