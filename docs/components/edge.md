@@ -100,6 +100,9 @@ Calendar merges the month views it shows.
   Shift-click steps back. A task finished here moves at once to Done
   today, to the folded Done group of a list grouped by status, or to the
   board's Done column; other lists drop it.
+- Search (⌘K) and the task lists' filter match a task's title or its key
+  (`TAS-12`); an exact key comes first in ⌘K, which also shows the key
+  beside the project.
 - New task writes `tasks.create` (`dash_create_task`), with the page body
   written under the title in the block editor; the task shows as a
   placeholder (`new:<key>`) until the hub answers, pinned under "Just

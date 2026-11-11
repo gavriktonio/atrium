@@ -116,6 +116,15 @@ export const lw = (n) => word(n).toLowerCase();
 export const pl = (n, one, many) => (n === 1 ? one : many ?? `${one}s`);
 /** @param {string} s @param {number} [n] */
 export const short = (s, n = 36) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/**
+ * How well a task matches a lowercase search: 2 its key exactly (`tas-12`),
+ * 1 its title or part of its key, 0 not at all.
+ * @param {{ title: string, key?: string | null }} t @param {string} needle
+ */
+export const taskHit = (t, needle) => {
+  const key = (t.key ?? "").toLowerCase();
+  return key && key === needle ? 2 : t.title.toLowerCase().includes(needle) || (key && key.includes(needle)) ? 1 : 0;
+};
 
 // ---- Calendar entries ----
 

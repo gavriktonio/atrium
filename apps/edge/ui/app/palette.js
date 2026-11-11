@@ -1,10 +1,10 @@
 // @ts-check
-// ⌘K: search tasks (everyone's, also outside the project filter), calendar
-// entries and projects, jump to a screen, or run a command. With a task
-// open, its own actions come first.
+// ⌘K: search tasks by title or key (TAS-12; everyone's, also outside the
+// project filter), calendar entries and projects, jump to a screen, or run
+// a command. With a task open, its own actions come first.
 
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { isOpen, shortDate, short } from "./format.js";
+import { isOpen, shortDate, short, taskHit } from "./format.js";
 import { SORT } from "./model.js";
 import { ICON, PMark, StatusBox } from "./parts.js";
 
@@ -67,13 +67,13 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
   for (const [l, run] of cmds) if (hit(l)) out.push({ ic: ICON.right, l, hint: "Action", run });
   if (needle) {
     const tasks = m.every
-      .filter((t) => t.title.toLowerCase().includes(needle))
-      .sort((a, b) => Number(!isOpen(a.status)) - Number(!isOpen(b.status)) || SORT.pri(a, b))
+      .filter((t) => taskHit(t, needle))
+      .sort((a, b) => taskHit(b, needle) - taskHit(a, needle) || Number(!isOpen(a.status)) - Number(!isOpen(b.status)) || SORT.pri(a, b))
       .slice(0, 8);
     for (const t of tasks) {
       out.push({
         ic: html`<${StatusBox} s=${t.status ?? "todo"} sm />`, l: t.title,
-        hint: m.project(t.project).name + (m.inFocus(t.project, t.account) ? "" : " · outside the project filter"),
+        hint: (t.key ? `${t.key} · ` : "") + m.project(t.project).name + (m.inFocus(t.project, t.account) ? "" : " · outside the project filter"),
         run: () => {
           if (t.project && !m.inFocus(t.project, t.account)) ctx.setFocus("project", t.project);
           ctx.select({ kind: "task", ref: t.ref });
@@ -94,7 +94,7 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
   };
   return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
     <div class="pal" role="dialog" aria-label="Search">
-      <div class="pq">${ICON.search}<input ref=${ref} id="pal-q" value=${q} autocomplete="off" placeholder="Search tasks, calendar entries and projects, or type a command"
+      <div class="pq">${ICON.search}<input ref=${ref} id="pal-q" value=${q} autocomplete="off" placeholder="Search tasks (by title or ID), calendar entries and projects, or type a command"
         onInput=${(/** @type {any} */ e) => { setQ(e.currentTarget.value); setI(0); }}
         onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
           if (e.key === "ArrowDown") { e.preventDefault(); setI((cur + 1) % Math.max(1, out.length)); }

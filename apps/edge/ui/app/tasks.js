@@ -1,11 +1,11 @@
 // @ts-check
 // Tasks across every project, and the same list on a project's page: whose
 // tasks (Mine / Others / Everyone), one Filter menu with what is active
-// beside it, a title search, one Display menu (group, sort, rows), and a
-// list or a board.
+// beside it, a title or key search, one Display menu (group, sort, rows),
+// and a list or a board.
 
 import { html } from "../vendor/preact-htm.js";
-import { daysFrom, dueLabel, isOpen, isoDate, lw, PRIORITY, STATUS, short } from "./format.js";
+import { daysFrom, dueLabel, isOpen, isoDate, lw, PRIORITY, STATUS, short, taskHit } from "./format.js";
 import { DUE, dueBucket, dueCls, SORT } from "./model.js";
 import { Avatars, dragTask, dropOn, GroupHead, Head, ICON, None, optionShown, pcolor, PMark, PriBars, ScopeSeg, TaskRow } from "./parts.js";
 
@@ -50,7 +50,7 @@ export function filtered(ctx, L, base, withDone = false) {
     if (L.d14 && !isOpen(t.status) && !editedWithin(t, 14)) return false;
     if (L.p.size && !L.p.has(t.priority ?? "none")) return false;
     if (L.due.size && !L.due.has(dueBucket(t, m.today))) return false;
-    return !q || t.title.toLowerCase().includes(q);
+    return !q || taskHit(t, q) > 0;
   });
 }
 
@@ -92,7 +92,7 @@ export function Toolbar({ ctx, list: key, base, people = true }) {
     ${shown !== null && html`<span class="shown">${shown} shown</span>`}
     <span class="grow"></span>
     ${!narrow &&
-    html`<label class="q">${ICON.search}<input id=${`q-${key}`} placeholder="Filter by title" value=${L.q}
+    html`<label class="q">${ICON.search}<input id=${`q-${key}`} placeholder="Filter by title or ID" value=${L.q}
       onInput=${(/** @type {any} */ e) => ctx.setList(key, { q: e.currentTarget.value })}
       onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Escape" && (e.stopPropagation(), /** @type {HTMLElement} */ (e.currentTarget).blur())} /></label>`}
     <button class="fchip" aria-label="Display" title="Display"
