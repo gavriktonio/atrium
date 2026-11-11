@@ -220,6 +220,29 @@ impl Store {
         keys
     }
 
+    /// Makes a written project change part of the cached views, so they do
+    /// not show the old state until their next fetch.
+    pub fn keep_project_change(&self, write: &Write) {
+        if !matches!(write, Write::UpdateProject { .. }) {
+            return;
+        }
+        let touched: Vec<(ViewKey, Cached)> = {
+            let mut inner = self.lock();
+            inner
+                .views
+                .iter_mut()
+                .filter(|(k, _)| matches!(k, ViewKey::Projects))
+                .map(|(key, cached)| {
+                    apply(&mut cached.data, write);
+                    (key.clone(), cached.clone())
+                })
+                .collect()
+        };
+        for (key, cached) in &touched {
+            self.save(key, cached);
+        }
+    }
+
     /// Replaces a task wherever it is cached; the views it was in.
     pub fn replace_task(&self, item: &TaskItem) -> Vec<ViewKey> {
         let mut touched = Vec::new();
@@ -570,6 +593,13 @@ fn apply(data: &mut ViewData, write: &Write) {
         Write::DeleteMeeting { meeting_ref, .. } => {
             if let Some((list, _, _)) = data.meetings_mut() {
                 list.retain(|m| &m.meeting_ref != meeting_ref);
+            }
+        }
+        Write::UpdateProject { project, change } => {
+            if let (ViewData::Projects(v), Some(archived)) = (data, change.archived) {
+                for p in v.directory.projects.iter_mut().filter(|p| &p.id == project) {
+                    p.archived = archived;
+                }
             }
         }
     }

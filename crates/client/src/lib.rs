@@ -12,9 +12,10 @@ use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectsResponse,
-    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
-    TodayResponse, UpdateMeetingRequest, UpdateTaskRequest, WriteResult,
+    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery,
+    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
+    WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -228,16 +229,35 @@ impl HubClient {
             .await
     }
 
-    /// `projects.list`
+    /// `projects.list`, without archived projects.
     pub async fn projects(&self) -> Result<ProjectsResponse> {
         self.get("/v1/projects").await
     }
 
-    /// `knowledge.search`
+    /// `projects.list` with its query (`include_archived`).
+    pub async fn list_projects(&self, q: &ProjectsQuery) -> Result<ProjectsResponse> {
+        self.call::<_, (), _>(Method::GET, "/v1/projects", Some(q), None)
+            .await
+    }
+
+    /// `projects.update`: archive or restore a project.
+    pub async fn update_project(
+        &self,
+        project: &str,
+        req: &UpdateProjectRequest,
+    ) -> Result<ProjectInfo> {
+        let path = format!("/v1/projects/{}", segment(project));
+        self.call::<(), _, _>(Method::PATCH, &path, None, Some(req))
+            .await
+    }
+
+    /// `knowledge.search`; pages of archived projects only with
+    /// `include_archived` or their `project`.
     pub async fn search(
         &self,
         q: &str,
         project: Option<&str>,
+        include_archived: bool,
         limit: Option<usize>,
     ) -> Result<SearchResponse> {
         #[derive(Serialize)]
@@ -245,10 +265,17 @@ impl HubClient {
             q: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             project: Option<&'a str>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            include_archived: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             limit: Option<usize>,
         }
-        let query = Query { q, project, limit };
+        let query = Query {
+            q,
+            project,
+            include_archived,
+            limit,
+        };
         self.call::<_, (), _>(Method::GET, "/v1/search", Some(&query), None)
             .await
     }

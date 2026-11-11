@@ -119,6 +119,19 @@ last edit, with no history, so "stale" means "not edited" and "recently
 done" means "edited recently while done". It leaves duplicates and
 matching tasks to notes to the agent.
 
+### Archived projects
+A project the user archived is hidden, never changed in Notion
+([ADR 0020](../adr/0020-archived-projects-on-the-hub.md)). `projects.rs`
+keeps the ids; `projects.update` (`PATCH /v1/projects/{project}`,
+`tasks:write` for every account of the project) archives and restores,
+and announces `project.changed`. `service::hidden_projects` is the one
+rule: `projects.list`, `tasks.list`, `meetings.list` and
+`knowledge.search` leave archived projects (their databases, tasks,
+entries and pages) out unless `include_archived=true` or `project=`
+names one. `tasks.today`, `form_options.get` and the capture model's
+project list always leave them out. Reads by ref or id (`tasks.get`,
+`tasks.review`, `databases.get`) find them.
+
 ### Task keys
 Each cached task also gets a key, `<prefix>-<n>` (`VOP-42`), which every
 operation that takes a ref also accepts ([ADR 0015](../adr/0015-task-keys.md)).
@@ -209,6 +222,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `knowledge/0001_pages`, `kb/0001_init` | knowledge base |
 | `notion/0001_idempotency` | Notion idempotency store |
 | `meetings/0001_cache`, `meetings/0002_projection` | meeting cache and the Google projection ([calendars](calendar.md)) |
+| `projects/0001_archived` | archived projects |
 
 ## CLI
 

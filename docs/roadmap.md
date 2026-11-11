@@ -137,7 +137,8 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Meetings on Today and a Calendar view (`meetings.list`, ADR 0016)
 - [x] Redesign ([ADR 0018](adr/0018-dashboard-redesign.md)): the Atrium look, Briefing, Tasks for everyone (list and board), Calendar week, month and agenda, Review, project pages, project filter, ⌘K, New task with a typed line, Undo on every action, Settings
 - [x] Delete tasks on every surface (`tasks.delete`), move them between projects by dragging (`project_field`), the app's settings and the Accessibility permission in Settings, a status box that steps ([ADR 0019](adr/0019-delete-move-and-app-settings.md))
-- [ ] Project settings (aliases, icons, groups, archiving) stored on the hub, so every device shares them; checklist counts on list rows; each database's statuses as board columns; what "Still relevant" stores; snooze; a "Not sent · Retry" state from the outbox
+- [x] Archived projects kept on the hub and hidden from every read unless asked for ([ADR 0020](adr/0020-archived-projects-on-the-hub.md))
+- [ ] Project settings (aliases, icons, groups) stored on the hub, so every device shares them; checklist counts on list rows; each database's statuses as board columns; what "Still relevant" stores; snooze; a "Not sent · Retry" state from the outbox
 - [ ] Windows build of the app
 - [ ] Later: Android share target and widget, push notifications (needs an ADR)
 

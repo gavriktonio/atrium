@@ -318,6 +318,10 @@ async fn run(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
             json!({ "os": "browser", "version": env!("CARGO_PKG_VERSION"), "hotkey": null })
         }
         "dash_prefs" => json!(app.prefs.load()),
+        "dash_archive_project" => {
+            let id = d.archive_project(arg(a, "project")?, arg(a, "archived")?);
+            send(app, id, None)
+        }
         "dash_save_prefs" => {
             let saved = app
                 .prefs

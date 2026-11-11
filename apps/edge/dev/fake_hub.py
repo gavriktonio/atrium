@@ -85,6 +85,15 @@ PROJECTS = [
     ("hiring", "Team hiring", "work", "d4", False, ["alex", "priya"]),
 ]
 PROJ = {p[0]: p for p in PROJECTS}
+# Archived projects (projects.update): hidden from every read unless asked
+# for with include_archived or named.
+ARCHIVED = set()
+
+
+def hidden(q):
+    """The projects a read leaves out."""
+    get = lambda k: q.get(k, [None])[0]
+    return set() if get("include_archived") == "true" or get("project") else ARCHIVED
 # Databases with a project property (personal ones without people, as if
 # they shared one tasks database): their tasks can move to another project
 # in the same account. The others belong to their project.
@@ -313,27 +322,30 @@ def form_options():
     return {
         "projects": [
             {"id": p[0], "name": p[1], "targets": [container(p[2], p[3])], "people": p[5]}
-            for p in PROJECTS if p[4]
+            for p in PROJECTS if p[4] and p[0] not in ARCHIVED
         ],
-        "targets": [{"target": container(p[2], p[3]), "name": "Tasks", "project": p[1]} for p in PROJECTS if p[4]],
+        "targets": [{"target": container(p[2], p[3]), "name": "Tasks", "project": p[1]}
+                    for p in PROJECTS if p[4] and p[0] not in ARCHIVED],
         "people": PEOPLE,
         "me": ME,
         "refreshed_at": now(),
     }
 
 
-def projects():
+def projects(include_archived=True):
+    shown = [p for p in PROJECTS if include_archived or p[0] not in ARCHIVED]
     return {
         "projects": [
-            {"id": p[0], "name": p[1], "account": p[2], "databases": [db_ref(p[0])], "people": p[5]}
-            for p in PROJECTS
+            {"id": p[0], "name": p[1], "account": p[2], "databases": [db_ref(p[0])], "people": p[5],
+             "archived": p[0] in ARCHIVED}
+            for p in shown
         ],
         "databases": [
             {"ref": db_ref(p[0]), "name": f"{p[1]} · Tasks", "account": p[2], "project": p[0],
              "writable": p[4], "project_field": p[4] and p[0] in MOVABLE,
              "people": p[5] if p[4] else [], "key_prefix": PREFIX[p[0]],
              "statuses": statuses(p[0])}
-            for p in PROJECTS
+            for p in shown
         ],
         "people": PEOPLE,
         "me": ME,
@@ -375,6 +387,7 @@ def listed(t):
 def list_tasks(q):
     get = lambda k: q.get(k, [None])[0]
     out = [t for t in TASKS.values() if get("include_done") == "true" or open_task(t)]
+    out = [t for t in out if t["project"] not in hidden(q)]
     for k in ("project", "account"):
         if get(k):
             out = [t for t in out if t[k] == get(k)]
@@ -544,7 +557,8 @@ def list_meetings(q):
     get = lambda k: q.get(k, [None])[0]
     frm = get("from") or day(0)
     to = get("to") or (date.fromisoformat(frm) + timedelta(days=7)).isoformat()
-    out = [m for m in MEETINGS.values() if m["start_date"] <= to and m["end_date"] >= frm]
+    out = [m for m in MEETINGS.values() if m["start_date"] <= to and m["end_date"] >= frm
+           and m.get("project") not in hidden(q)]
     for k in ("account", "project", "kind", "calendar"):
         if get(k):
             out = [m for m in out if m[k] == get(k)]
@@ -630,7 +644,8 @@ class Hub(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         if p == "/v1/today":
-            tasks = [t for t in TASKS.values() if open_task(t) and ME in t["assignees"] and t["due"] and t["due"] <= day(0)]
+            tasks = [t for t in TASKS.values() if open_task(t) and ME in t["assignees"] and t["due"]
+                     and t["due"] <= day(0) and t["project"] not in ARCHIVED]
             tasks.sort(key=lambda t: t["due"])
             return self.send_json({"date": day(0), "timezone": "Europe/Berlin", "me": ME, "tasks": tasks})
         if p == "/v1/tasks":
@@ -651,7 +666,7 @@ class Hub(BaseHTTPRequestHandler):
             d = database(unquote(m.group(1)))
             return self.send_json(d) if d else self.error(404, "no such database")
         if p == "/v1/projects":
-            return self.send_json(projects())
+            return self.send_json(projects(q.get("include_archived", [""])[0] == "true"))
         if p == "/v1/form-options":
             return self.send_json(form_options())
         if p == "/v1/suggestions":
@@ -667,6 +682,7 @@ class Hub(BaseHTTPRequestHandler):
             hits = [
                 {"title": t, "url": None, "project": proj, "account": PROJ[proj][2], "heading": h, "snippet": s, "text": s}
                 for proj, items in KB.items() if proj == q.get("project", [proj])[0]
+                and proj not in hidden(q)
                 for (t, h, s) in items
             ]
             return self.send_json({"hits": hits[: int(q.get("limit", ["5"])[0])]})
@@ -720,6 +736,17 @@ class Hub(BaseHTTPRequestHandler):
         meetings_changed(mt["ref"])
         self.send_json({"status": "sent", "outbox_id": len(MEETINGS) + 300})
 
+    def update_project(self, pid):
+        if pid not in PROJ:
+            return self.error(404, f"no project {pid!r}; projects.list has the ids")
+        archived = self.body().get("archived")
+        if archived is None:
+            return self.error(400, "nothing to change: give `archived`")
+        if archived != (pid in ARCHIVED):
+            (ARCHIVED.add if archived else ARCHIVED.discard)(pid)
+            emit({"type": "project.changed", "project": pid, "account": PROJ[pid][2]})
+        return self.send_json(next(p for p in projects()["projects"] if p["id"] == pid))
+
     def update_meeting(self, ref):
         mt = MEETINGS.get(ref)
         if not mt:
@@ -747,6 +774,9 @@ class Hub(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/v1/meetings/(.+)", urlparse(self.path).path)
         if m:
             return self.update_meeting(unquote(m.group(1)))
+        m = re.fullmatch(r"/v1/projects/(.+)", urlparse(self.path).path)
+        if m:
+            return self.update_project(unquote(m.group(1)))
         m = re.fullmatch(r"/v1/tasks/(.+)", urlparse(self.path).path)
         t = TASKS.get(unquote(m.group(1))) if m else None
         if not t:

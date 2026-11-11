@@ -204,7 +204,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Projects, their task databases (with refs, writability and status options) and people
+         * Projects, their task databases (with refs, writability and status options) and people; archived projects only with include_archived
          * @description Scope: `tasks:read`. Effect: read.
          */
         get: operations["projects.list"];
@@ -214,6 +214,26 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Archive or restore a project the user asked to: an archived project, its tasks, calendar entries and pages are hidden from every list unless asked for (Notion is not changed)
+         * @description Scope: `tasks:write:<account>`. Effect: local.
+         */
+        patch: operations["projects.update"];
         trace?: never;
     };
     "/v1/search": {
@@ -815,6 +835,12 @@ export interface components {
             /** @constant */
             type: "meetings.changed";
         } | {
+            /** @description The project's account, when it has one. */
+            account?: string | null;
+            project: string;
+            /** @constant */
+            type: "project.changed";
+        } | {
             /** @constant */
             type: "resync";
         };
@@ -927,6 +953,12 @@ export interface components {
         Priority: "urgent" | "high" | "medium" | "low";
         ProjectInfo: {
             account?: string | null;
+            /**
+             * @description Archived on the hub: left out of lists, searches and calendars
+             *     unless asked for (`include_archived`). Notion is not changed.
+             * @default false
+             */
+            archived: boolean;
             /** @description Refs of the project's task databases, the default first. */
             databases: string[];
             id: string;
@@ -1350,6 +1382,16 @@ export interface components {
             /** @default null */
             title: string | null;
         };
+        /** @description A change to how the hub treats a project. Nothing here changes Notion. */
+        UpdateProjectRequest: {
+            /**
+             * @description Archive (`true`) or restore (`false`) the project. An archived
+             *     project and its tasks, calendar entries and pages are hidden from
+             *     every device and agent unless asked for.
+             * @default null
+             */
+            archived: boolean | null;
+        };
         /** @description Changes to a task. Absent fields stay as they are. */
         UpdateTaskRequest: {
             /**
@@ -1637,6 +1679,11 @@ export interface operations {
                 calendar?: string;
                 /** @description Default today. */
                 from?: string;
+                /**
+                 * @description Entries of archived projects are left out unless set, or unless
+                 *     `project` names one.
+                 */
+                include_archived?: boolean;
                 kind?: components["schemas"]["EventKind"] | null;
                 /** @description Default 100, at most 500. */
                 limit?: number;
@@ -1838,7 +1885,10 @@ export interface operations {
     };
     "projects.list": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Archived projects, and their task databases, are left out unless set. */
+                include_archived?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1865,9 +1915,50 @@ export interface operations {
             };
         };
     };
+    "projects.update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A project id from projects.list. */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInfo"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     "knowledge.search": {
         parameters: {
             query: {
+                /**
+                 * @description Pages of archived projects are left out unless set, or unless
+                 *     `project` names one.
+                 */
+                include_archived?: boolean;
                 /** @description How many sections to return (default 5, at most 20). */
                 limit?: number;
                 /** @description Only this project (an id from projects.list). */
@@ -2105,6 +2196,11 @@ export interface operations {
                 assignee?: string;
                 due_on_or_after?: string;
                 due_on_or_before?: string;
+                /**
+                 * @description Tasks of archived projects are left out unless set, or unless
+                 *     `project` names one.
+                 */
+                include_archived?: boolean;
                 /** @description Done and cancelled tasks are left out unless set. */
                 include_done?: boolean;
                 /** @description Default 50, at most 200. */

@@ -58,7 +58,8 @@ becomes an icon rail, under 700 px the phone layout. **Settings →
 Connection** shows the hub, the last sync and changes waiting to be sent,
 and pairs the device with a link from `atrium-hub token create … --qr`
 (scopes in [docs/components/edge.md](../../docs/components/edge.md#pairing-a-device)).
-Project aliases, icons, colours, groups and archiving are kept in
+Archiving a project is kept on the hub, so every device hides it
+(ADR 0020). Project aliases, icons, colours and groups are kept in
 `prefs.json` in the app's data folder for now (ADR 0018).
 
 ## Setup

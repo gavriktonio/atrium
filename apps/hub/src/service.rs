@@ -14,18 +14,20 @@
 //! through [`db::blocking`]. The async ones do that for their own database
 //! work.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use atrium_core::api::{
     CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HubEvent,
-    PersonLoad, PersonOption, ProjectInfo, ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit,
-    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
-    TaskWarning, TodayResponse, UpdateTaskRequest, WriteResult, WriteStatus, database_ref,
-    parse_database_ref, parse_task_ref, task_ref,
+    PersonLoad, PersonOption, ProjectInfo, ProjectsQuery, ProjectsResponse, ReviewCounts,
+    ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TaskWarning, TodayResponse, UpdateProjectRequest,
+    UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
+    task_ref,
 };
 use atrium_core::connector::{BodyEdit, TaskSink};
 use atrium_core::model::{
-    ContainerRef, PersonId, Priority, SourceRef, Task, TaskDraft, TaskStatus,
+    ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
 };
 use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
 use atrium_store::outbox::Enqueued;
@@ -194,6 +196,20 @@ fn me(api: &Api, reg: &Registry) -> Option<PersonId> {
     api.me.as_deref().and_then(|m| reg.resolve_me(m))
 }
 
+/// The ids of archived projects.
+fn archived(api: &Api) -> Result<BTreeSet<ProjectId>> {
+    Ok(api.archive.ids()?)
+}
+
+/// The projects a read leaves out: the archived ones, unless the caller
+/// asked for them (`include`) or named a project (`named`).
+pub fn hidden_projects(api: &Api, include: bool, named: Option<&str>) -> Result<Vec<ProjectId>> {
+    if include || named.is_some_and(|p| !p.trim().is_empty()) {
+        return Ok(Vec::new());
+    }
+    Ok(archived(api)?.into_iter().collect())
+}
+
 /// Whether the caller may read every configured account (`*`, or an
 /// account-wide `tasks:read`).
 fn reads_every_account(api: &Api, p: &Principal) -> bool {
@@ -238,6 +254,14 @@ pub fn visible(api: &Api, p: &Principal, event: &HubEvent) -> bool {
         HubEvent::MeetingsChanged { account, .. } => {
             p.allows(&Scope::MeetingsRead(Some(account.clone())))
         }
+        // Archiving hides tasks and calendar entries alike.
+        HubEvent::ProjectChanged {
+            account: Some(account),
+            ..
+        } => {
+            p.allows(&Scope::TasksRead(Some(account.clone())))
+                || p.allows(&Scope::MeetingsRead(Some(account.clone())))
+        }
         // A finished write is seen by whoever may read its account's tasks
         // or calendar entries (both kinds of write report through it).
         HubEvent::WriteFinished { account, .. } => {
@@ -258,7 +282,8 @@ pub fn today(api: &Api, p: &Principal) -> Result<TodayResponse> {
     let tasks = if accounts.is_empty() {
         Vec::new()
     } else {
-        api.tasks.today(me.as_deref(), date, &accounts)?
+        let hidden = hidden_projects(api, false, None)?;
+        api.tasks.today(me.as_deref(), date, &accounts, &hidden)?
     };
     Ok(TodayResponse {
         date,
@@ -301,9 +326,11 @@ pub fn list_tasks(api: &Api, p: &Principal, q: TaskListQuery) -> Result<TaskList
         Some(a) => Some(a.to_owned()),
     };
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let project = q.project.filter(|p| !p.trim().is_empty());
     let filter = TaskFilter {
         accounts,
-        project: q.project.filter(|p| !p.trim().is_empty()),
+        exclude_projects: hidden_projects(api, q.include_archived, project.as_deref())?,
+        project,
         assignee,
         due_on_or_before: q.due_on_or_before,
         due_on_or_after: q.due_on_or_after,
@@ -693,7 +720,11 @@ pub fn get_database(api: &Api, p: &Principal, r: &str) -> Result<DatabaseInfo> {
             "{r:?} is not a database ref (connector:account:database, from list_projects)"
         ));
     };
-    let mut db = list_projects(api, p)?
+    // Named, so found even when its project is archived.
+    let all = ProjectsQuery {
+        include_archived: true,
+    };
+    let mut db = list_projects(api, p, all)?
         .databases
         .into_iter()
         .find(|d| parse_database_ref(&d.db_ref).as_ref() == Some(&container))
@@ -751,11 +782,16 @@ fn check_fields(
 }
 
 /// Projects, their task databases (writable or not) and assignable people,
-/// for the accounts the caller may read.
-pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
+/// for the accounts the caller may read. Archived projects and their
+/// databases are left out unless `include_archived`.
+pub fn list_projects(api: &Api, p: &Principal, q: ProjectsQuery) -> Result<ProjectsResponse> {
     let accounts = readable(api, p)?;
     let can_read = |a: &str| accounts.iter().any(|x| x == a);
     let reg = api.registry();
+    let archived = archived(api)?;
+    let shown = |project: Option<&str>| {
+        q.include_archived || project.is_none_or(|id| !archived.contains(id))
+    };
     let prefixes = api.tasks.prefixes()?;
     let fields = api.tasks.fields()?;
     let info = |t: &Target, writable: bool| DatabaseInfo {
@@ -786,7 +822,7 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
         .iter()
         .map(|t| info(t, api.hub.is_writable(&t.container.account)))
         .chain(reg.read_only.iter().map(|t| info(t, false)))
-        .filter(|d| can_read(&d.account))
+        .filter(|d| can_read(&d.account) && shown(d.project.as_deref()))
         .collect();
     let projects = reg
         .projects
@@ -805,16 +841,17 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
                 .filter(|r| databases.iter().any(|d| &d.db_ref == r))
                 .collect();
             let account = pr.page.as_ref().map(|s| s.container.account.clone());
-            let shown = match &account {
+            let readable = match &account {
                 Some(a) => can_read(a),
                 None => !refs.is_empty(),
             };
-            shown.then(|| ProjectInfo {
+            (readable && shown(Some(&pr.id))).then(|| ProjectInfo {
                 id: pr.id.clone(),
                 name: pr.name.clone(),
                 account,
                 databases: refs,
                 people: pr.people.clone(),
+                archived: archived.contains(&pr.id),
             })
         })
         .collect();
@@ -836,6 +873,60 @@ pub fn list_projects(api: &Api, p: &Principal) -> Result<ProjectsResponse> {
         people,
         me: me(api, &reg),
     })
+}
+
+/// Archives or restores a project for every device and agent; Notion is
+/// not changed. Needs `tasks:write` for every account the project lives in
+/// (its page's and its databases'), and read access to see it at all.
+pub fn update_project(
+    api: &Api,
+    p: &Principal,
+    id: &str,
+    req: UpdateProjectRequest,
+) -> Result<ProjectInfo> {
+    may_write_somewhere(p)?;
+    let id = id.trim();
+    let all = ProjectsQuery {
+        include_archived: true,
+    };
+    let find = |list: ProjectsResponse| list.projects.into_iter().find(|x| x.id == id);
+    let Some(info) = find(list_projects(api, p, all.clone())?) else {
+        return Err(Error::NotFound(format!(
+            "no project {id:?}; projects.list has the ids"
+        )));
+    };
+    let reg = api.registry();
+    let gone = || Error::NotFound(format!("no project {id:?}"));
+    let project = reg.project(id).ok_or_else(gone)?;
+    let accounts: BTreeSet<&str> = project
+        .page
+        .iter()
+        .map(|s| s.container.account.as_str())
+        .chain(project.task_containers.iter().map(|c| c.account.as_str()))
+        .chain(
+            reg.read_only
+                .iter()
+                .filter(|t| t.project_id.as_deref() == Some(id))
+                .map(|t| t.container.account.as_str()),
+        )
+        .collect();
+    for a in accounts {
+        p.require(&Scope::TasksWrite(Some(a.to_owned())))?;
+    }
+    let Some(archived) = req.archived else {
+        return bad("nothing to change: give `archived`");
+    };
+    if archived == info.archived {
+        return Ok(info);
+    }
+    if api.archive.set(id, archived, &p.name)? {
+        tracing::info!(project = id, archived, by = %p.name, "project archive changed");
+        api.events.emit(HubEvent::ProjectChanged {
+            project: id.to_owned(),
+            account: reg.project_account(id),
+        });
+    }
+    find(list_projects(api, p, all)?).ok_or_else(gone)
 }
 
 fn too_long(s: &Option<String>, max: usize) -> bool {
@@ -1355,12 +1446,14 @@ pub fn create_suggestion(
 }
 
 /// Searches the knowledge base, limited to documents of accounts the caller
-/// may read.
+/// may read. Pages of archived projects are left out unless
+/// `include_archived` or `project` names one.
 pub async fn search(
     api: &Api,
     p: &Principal,
     query: &str,
     project: Option<String>,
+    include_archived: bool,
     limit: Option<usize>,
 ) -> Result<SearchResponse> {
     p.require(&Scope::Search)?;
@@ -1376,8 +1469,19 @@ pub async fn search(
             "the knowledge base is not available".into(),
         ));
     };
+    let project = project.filter(|p| !p.trim().is_empty());
+    let exclude_projects = if include_archived || project.is_some() {
+        Vec::new()
+    } else {
+        let archive = api.archive.clone();
+        db::blocking(move || archive.ids())
+            .await?
+            .into_iter()
+            .collect()
+    };
     let filter = SearchFilter {
-        project: project.filter(|p| !p.trim().is_empty()),
+        project,
+        exclude_projects,
         accounts: Some(p.readable_accounts(api.hub.accounts().iter().map(|a| a.id.as_str()))),
         sources: Vec::new(),
     };

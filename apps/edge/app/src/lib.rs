@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atrium_edge_client::{
-    Dashboard, FilePrefs, HubClient, Settings, SharedClient, Store, WriteQueue,
+    Dashboard, FilePrefs, HubClient, PrefsStore, Settings, SharedClient, Store, WriteQueue,
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -168,13 +168,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         std::env::consts::OS,
         Arc::new(dashboard::EventSink(app.handle().clone())),
     ));
+    let prefs: Arc<dyn PrefsStore> = Arc::new(FilePrefs::new(data_dir.join("prefs.json")));
+    // Projects archived on this device before the hub kept archiving: each
+    // is queued on disk for the hub before it is cleared here.
+    match atrium_edge_client::prefs::take_archived(prefs.as_ref(), |id| {
+        dash.queue_archive(id.clone()).map(|_| ())
+    }) {
+        Ok(0) => {}
+        Ok(_) => {
+            let dash = dash.clone();
+            tauri::async_runtime::spawn(async move { dash.flush().await });
+        }
+        Err(e) => tracing::warn!(error = %e, "cannot move archived projects to the hub"),
+    }
     app.manage(dashboard::State {
         dash: dash.clone(),
         hub: hub.clone(),
         settings: settings_path,
         data_dir: data_dir.clone(),
         options: options_path.clone(),
-        prefs: Arc::new(FilePrefs::new(data_dir.join("prefs.json"))),
+        prefs,
     });
     tauri::async_runtime::spawn(dash.run_live());
 
@@ -240,6 +253,7 @@ pub fn run() {
         dashboard::dash_cancel,
         dashboard::dash_prefs,
         dashboard::dash_save_prefs,
+        dashboard::dash_archive_project,
         dashboard::dash_settings,
         dashboard::dash_save_settings,
         dashboard::dash_accessibility,
@@ -267,6 +281,7 @@ pub fn run() {
         dashboard::dash_cancel,
         dashboard::dash_prefs,
         dashboard::dash_save_prefs,
+        dashboard::dash_archive_project,
         dashboard::dash_settings,
         dashboard::dash_save_settings,
         dashboard::dash_accessibility,

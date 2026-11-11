@@ -279,6 +279,14 @@ pub fn dash_save_prefs(app: AppHandle, prefs: Prefs) -> Result<Prefs, String> {
     Ok(saved)
 }
 
+/// Archives or restores a project on the hub, for every device. The
+/// Projects view shows it at once; `write:settled` follows.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_archive_project(app: AppHandle, project: String, archived: bool) -> Uuid {
+    let id = state(&app).dash.archive_project(project, archived);
+    send(&app, id)
+}
+
 /// Projects, databases and people for editing a suggestion: the cached
 /// copy (shared with the capture form), refreshed from the hub when it can.
 #[tauri::command(rename_all = "snake_case")]

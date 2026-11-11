@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use atrium_core::api::{
     CreateMeetingRequest, CreateTaskRequest, DatabaseInfo, HubEvent, TaskBody, TaskItem,
-    UpdateMeetingRequest, UpdateTaskRequest, WriteStatus, database_ref, parse_task_ref,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus, database_ref,
+    parse_task_ref,
 };
 use atrium_core::capture::{CaptureMethod, CapturePayload};
 use atrium_core::model::TaskDraft;
@@ -313,6 +314,33 @@ impl Dashboard {
         })
     }
 
+    /// Archives or restores a project on the hub, for every device. The
+    /// Projects view shows it at once; the other views follow the hub.
+    pub fn archive_project(&self, project: String, archived: bool) -> Uuid {
+        self.begin(Write::UpdateProject {
+            project,
+            change: UpdateProjectRequest {
+                archived: Some(archived),
+            },
+        })
+    }
+
+    /// Archives a project on the hub through the write queue: on disk
+    /// before this answers, so it survives a quit; [`Dashboard::flush`]
+    /// sends it. For handing over archives kept on the device.
+    pub fn queue_archive(&self, project: String) -> std::io::Result<Uuid> {
+        let id = Uuid::new_v4();
+        let write = Write::UpdateProject {
+            project,
+            change: UpdateProjectRequest {
+                archived: Some(true),
+            },
+        };
+        self.queue.push(&QueuedWrite::new(id, write))?;
+        self.update_connection(|_| {});
+        Ok(id)
+    }
+
     pub fn accept(&self, suggestion: Uuid, draft: TaskDraft) -> Uuid {
         self.begin(Write::Accept { suggestion, draft })
     }
@@ -449,6 +477,7 @@ impl Dashboard {
                 if let Write::DeleteTask { task_ref, .. } = write {
                     self.store.remove_task(task_ref);
                 }
+                self.store.keep_project_change(write);
                 self.store.remove_pending(id);
                 let creates = matches!(
                     write,
@@ -499,6 +528,10 @@ impl Dashboard {
         }
         if write.is_meeting() {
             self.meetings_changed().await;
+        }
+        // What is hidden changed everywhere.
+        if matches!(write, Write::UpdateProject { .. }) {
+            self.refresh_all().await;
         }
     }
 
@@ -604,7 +637,7 @@ impl Dashboard {
                 }
             }
             HubEvent::MeetingsChanged { .. } => self.meetings_changed().await,
-            HubEvent::Resync => self.refresh_all().await,
+            HubEvent::ProjectChanged { .. } | HubEvent::Resync => self.refresh_all().await,
         }
     }
 
@@ -745,10 +778,13 @@ fn kept<T>(r: Result<T, ClientError>, errors: &mut Vec<String>) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::ViewData;
     use crate::views::tests::task;
     use atrium_core::model::TaskStatus;
     use serde_json::json;
-    use wiremock::matchers::{method, path, path_regex, query_param, query_param_is_missing};
+    use wiremock::matchers::{
+        body_json, method, path, path_regex, query_param, query_param_is_missing,
+    };
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[derive(Default)]
@@ -1103,6 +1139,44 @@ mod tests {
         let settled = rec.settled.lock().unwrap();
         assert!(!settled[0].ok);
         assert!(settled[0].error.as_deref().unwrap().contains("read-only"));
+    }
+
+    #[tokio::test]
+    async fn archiving_a_project_shows_at_once_and_goes_to_the_hub() {
+        let server = hub().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/projects"))
+            .and(query_param("include_archived", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "projects": [{ "id": "harbor", "name": "Harbor", "account": "work", "databases": [] }],
+                "databases": [], "people": [],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/v1/projects/harbor"))
+            .and(body_json(json!({ "archived": true })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "harbor", "name": "Harbor", "account": "work", "databases": [], "archived": true,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(Recorder::default());
+        let d = dashboard(&server.uri(), dir.path(), &rec);
+        d.refresh(&ViewKey::Projects).await.unwrap();
+        let archived = |d: &Dashboard| match d.view(&ViewKey::Projects).data {
+            Some(ViewData::Projects(v)) => v.directory.projects[0].archived,
+            other => panic!("not the projects view: {other:?}"),
+        };
+        assert!(!archived(&d));
+        let id = d.archive_project("harbor".into(), true);
+        assert!(archived(&d), "shown at once");
+        d.send(id).await;
+        let settled = rec.settled.lock().unwrap();
+        assert!(settled[0].ok, "{:?}", settled[0]);
+        assert_eq!(settled[0].target, "harbor");
     }
 
     #[tokio::test]

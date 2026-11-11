@@ -29,9 +29,10 @@ use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectsResponse,
-    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
-    TodayResponse, UpdateMeetingRequest, UpdateTaskRequest, WriteResult, WriteStatus,
+    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery,
+    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
+    WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::{Task, TaskDraft};
@@ -73,6 +74,8 @@ const EVENTS_KEEP_ALIVE: Duration = Duration::from_secs(15);
 pub struct Api {
     pub hub: Arc<notion::Hub>,
     pub suggestions: suggestions::Store,
+    /// Projects the user archived (hidden unless asked for).
+    pub archive: crate::projects::Archive,
     pub registry: Arc<RwLock<Registry>>,
     pub ai: Option<Arc<atrium_ai::Router>>,
     /// Search over the knowledge base (Notion project pages, ...).
@@ -130,6 +133,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "tasks.create" => on(m, create_task),
         "tasks.update" => on(m, update_task),
         "projects.list" => on(m, list_projects),
+        "projects.update" => on(m, update_project),
         "databases.get" => on(m, get_database),
         "suggestions.list" => on(m, list_suggestions),
         "suggestions.get" => on(m, get_suggestion),
@@ -388,7 +392,9 @@ async fn form_options(State(api): State<Arc<Api>>, caller: Principal) -> ApiResu
     caller.require(&Scope::Capture)?;
     let reg = api.registry();
     let me = api.me.as_deref().and_then(|m| reg.resolve_me(m));
-    Ok(Json(reg.form_options(me)))
+    let archive = api.archive.clone();
+    let archived = db::blocking(move || archive.ids()).await?;
+    Ok(Json(reg.form_options(me, &archived)))
 }
 
 fn check_capture(c: &CapturePayload) -> Result<(), ApiErr> {
@@ -441,9 +447,17 @@ async fn capture(
     } else if let Some(router) = &api.ai {
         let reg = api.registry();
         let me = api.me.as_deref().and_then(|m| reg.resolve_me(m));
+        let archive = api.archive.clone();
+        let archived = db::blocking(move || archive.ids()).await?;
+        let projects: Vec<_> = reg
+            .projects
+            .iter()
+            .filter(|p| !archived.contains(&p.id))
+            .cloned()
+            .collect();
         let input = GuessInput {
             capture: &req.capture,
-            projects: &reg.projects,
+            projects: &projects,
             people: &reg.people,
             kb: None,
             me: me.as_ref(),
@@ -851,9 +865,23 @@ async fn update_task(
 async fn list_projects(
     State(api): State<Arc<Api>>,
     caller: Principal,
+    q: Result<Query<ProjectsQuery>, QueryRejection>,
 ) -> ApiResult<ProjectsResponse> {
+    let Query(q) = q?;
     Ok(Json(
-        db::blocking(move || service::list_projects(&api, &caller)).await?,
+        db::blocking(move || service::list_projects(&api, &caller, q)).await?,
+    ))
+}
+
+async fn update_project(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<String>,
+    req: Result<Json<UpdateProjectRequest>, JsonRejection>,
+) -> ApiResult<ProjectInfo> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::update_project(&api, &caller, &id, req)).await?,
     ))
 }
 
@@ -874,6 +902,10 @@ pub(crate) struct SearchQuery {
     q: String,
     /// Only this project (an id from projects.list).
     project: Option<String>,
+    /// Pages of archived projects are left out unless set, or unless
+    /// `project` names one.
+    #[serde(default)]
+    include_archived: bool,
     /// How many sections to return (default 5, at most 20).
     limit: Option<usize>,
 }
@@ -885,7 +917,7 @@ async fn search(
 ) -> ApiResult<SearchResponse> {
     let Query(q) = q?;
     Ok(Json(
-        service::search(&api, &caller, &q.q, q.project, q.limit).await?,
+        service::search(&api, &caller, &q.q, q.project, q.include_archived, q.limit).await?,
     ))
 }
 
@@ -1246,6 +1278,7 @@ mod tests {
             calendars,
             hub,
             suggestions: suggestions::Store::new(db.clone()),
+            archive: crate::projects::Archive::new(db.clone()),
             registry,
             ai: ai.clone().map(|m| {
                 Arc::new(atrium_ai::Router::new(vec![
@@ -1552,6 +1585,7 @@ mod tests {
             calendars: s.api.calendars.clone(),
             hub: s.api.hub.clone(),
             suggestions: s.api.suggestions.clone(),
+            archive: s.api.archive.clone(),
             registry: s.api.registry.clone(),
             ai: None,
             knowledge: None,

@@ -11,6 +11,7 @@ mod mcp;
 mod meetings;
 mod notion;
 mod ops;
+mod projects;
 mod registry;
 mod service;
 mod suggestions;
@@ -128,6 +129,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(atrium_kb::MIGRATIONS)?;
     db.migrate(knowledge::MIGRATIONS)?;
     db.migrate(meetings::MIGRATIONS)?;
+    db.migrate(projects::MIGRATIONS)?;
     Ok(())
 }
 
@@ -248,6 +250,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         calendars: calendars.clone(),
         hub: hub.clone(),
         suggestions: suggestions::Store::new(db.clone()),
+        archive: projects::Archive::new(db.clone()),
         registry: registry.clone(),
         ai,
         knowledge: knowledge.clone(),

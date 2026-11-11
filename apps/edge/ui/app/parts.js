@@ -41,6 +41,7 @@ import { dueCls } from "./model.js";
  *   setDrag: (ref: string|null) => void,
  *   updateMeeting: (m: MeetingItem, change: UpdateMeetingRequest, msg: string) => void,
  *   deleteMeeting: (m: MeetingItem) => void,
+ *   archive: (project: string, archived: boolean, msg: string) => void,
  *   newTask: (preset?: import("./newtask.js").Preset) => void,
  *   newMeeting: (day?: string) => void,
  *   toast: (text: string, bad?: boolean) => void,

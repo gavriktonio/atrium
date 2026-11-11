@@ -8,6 +8,13 @@ One configured workspace of a connector, e.g. the Notion accounts
 `personal` and `work`. Scopes and `writable: false` apply per account.
 See [Hub](components/hub.md).
 
+## Archived project
+
+A project the user hid. The hub keeps the flag (`projects.update`), and
+every read leaves the project, its tasks, calendar entries and pages out
+unless asked for with `include_archived` or by naming it. Notion is not
+changed. See [ADR 0020](adr/0020-archived-projects-on-the-hub.md).
+
 ## Audit log
 
 One row for every write Atrium made to an external system, with the

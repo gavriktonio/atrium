@@ -109,13 +109,13 @@ function ProjectsPane({ ctx }) {
     <div class="pact">
       <button class=${`pill${P.group ? "" : " ghost"}`} onClick=${(/** @type {Event} */ e) => ctx.menu({ kind: "p-group", at: /** @type {HTMLElement} */ (e.currentTarget), project: P.id })}>
         ${P.group ? prefs.groups.find((g) => g.id === P.group)?.name : "No group"}${ICON.down}</button>
-      <button class="mini" onClick=${() => edit((p) => (p.projects[P.id] = { ...p.projects[P.id], archived: true }), `Archived ${P.name}. ${n(P.id) ? `Its ${n(P.id)} open ${pl(n(P.id), "task")} are hidden everywhere.` : "It is hidden everywhere."}`)}>Archive</button>
+      <button class="mini" onClick=${() => ctx.archive(P.id, true, `Archived ${P.name}. ${n(P.id) ? `Its ${n(P.id)} open ${pl(n(P.id), "task")} are hidden on every device.` : "It is hidden on every device."}`)}>Archive</button>
     </div>
   </div>`;
   const archived = m.projects.filter((p) => p.archived);
   return html`<h2 class="sh">Projects</h2>
     <p class="sp">How Atrium shows your Notion projects: a shorter name, an icon and colour, a group, or hidden. Nothing here changes Notion.
-      ${prefs.kept === "hub" ? " The choices are kept on the hub, so every device shows the same." : " For now these choices are kept on this device; sharing them through the hub comes later."}</p>
+      ${prefs.kept === "hub" ? " The choices are kept on the hub, so every device shows the same." : " Archiving is kept on the hub, so every device hides the same projects; names, icons, colours and groups are kept on this device for now."}</p>
     ${m.tree.map((a) => html`<div class="sacct" key=${a.account}>
       <div class="gh caps">${a.account}<span class="rule"></span>
         <button class="lnk" onClick=${() => {
@@ -136,11 +136,11 @@ function ProjectsPane({ ctx }) {
     </div>`)}
     <div class="sacct">
       <div class="gh caps">Archived <span class="n">${archived.length}</span><span class="rule"></span></div>
-      <p class="sp">An archived project and its tasks are hidden everywhere: lists, the project filter, the calendar, search and Review. It stays as it is in Notion.</p>
+      <p class="sp">An archived project and its tasks are hidden on every device and from agents: lists, the project filter, the calendar, search and Review. It stays as it is in Notion.</p>
       ${archived.length
         ? html`<div class="sgrp">${archived.map((P) => html`<div class="prw arch" key=${P.id}><${PMark} m=${m} id=${P.id} />
-            <div class="pnm"><b>${P.name}</b><span>${P.account} · ${n(P.id)} open</span></div>
-            <div class="pact"><button class="mini" onClick=${() => edit((p) => (p.projects[P.id] = { ...p.projects[P.id], archived: false }), `Restored ${P.name}`)}>Restore</button></div></div>`)}</div>`
+            <div class="pnm"><b>${P.name}</b><span>${P.account}</span></div>
+            <div class="pact"><button class="mini" onClick=${() => ctx.archive(P.id, false, `Restored ${P.name}`)}>Restore</button></div></div>`)}</div>`
         : html`<p class="none">Nothing is archived.</p>`}
     </div>`;
 }

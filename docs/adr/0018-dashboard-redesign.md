@@ -3,7 +3,9 @@
 Status: Accepted (2026-11-10). Builds on [0013](0013-dashboard-in-the-app.md).
 Amended by [0019](0019-delete-move-and-app-settings.md): tasks can be
 deleted and moved, a finished task leaves its section at once, and the
-app's own settings are in the Settings screen.
+app's own settings are in the Settings screen. Amended by
+[0020](0020-archived-projects-on-the-hub.md): archiving is kept on the
+hub, for every device and agent.
 
 ## Context
 The first dashboard (ADR 0013) showed Today, the Calendar, the Inbox and

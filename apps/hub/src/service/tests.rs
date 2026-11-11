@@ -419,6 +419,7 @@ async fn setup() -> Setup {
         calendars,
         hub,
         suggestions: crate::suggestions::Store::new(db.clone()),
+        archive: crate::projects::Archive::new(db.clone()),
         registry,
         ai: None,
         knowledge: Some(Arc::new(knowledge)),
@@ -585,6 +586,179 @@ async fn a_personal_only_token_sees_no_work_tasks_anywhere() {
     let got = sse_events(res.into_body(), 1).await;
     assert_eq!(got[0].0, "task.changed");
     assert_eq!(got[0].1["account"], "personal");
+}
+
+fn ids(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn archived_projects_are_hidden_unless_asked_for() {
+    let s = setup().await;
+    // The work task is harbor's (its database's project), and so is a
+    // meeting today.
+    let mut berth = task(
+        &s.work,
+        "c0000000-0000-4000-8000-0000000000c1",
+        "Review the berth contract",
+        Some(s.today),
+    );
+    berth.project = Some("harbor".into());
+    s.api.tasks.upsert(&berth).unwrap();
+    let day = s.today.format("%Y-%m-%d");
+    let mut meeting = crate::meetings::tests::event(
+        &container("work", "e0000000-0000-4000-8000-000000000001"),
+        "m1",
+        "Berth walk",
+        &format!("{day}T10:00:00Z"),
+        &format!("{day}T11:00:00Z"),
+    );
+    meeting.project = Some("harbor".into());
+    s.api.calendars.cache().upsert(&meeting).unwrap();
+    let reader = s.token(
+        "reader",
+        &["tasks:read", "meetings:read", "search", "events"],
+    );
+
+    // Archiving needs write access to every account of the project.
+    let personal = s.token("pw", &["tasks:read", "tasks:write:personal"]);
+    let archive = Some(json!({ "archived": true }));
+    for t in [&personal, &reader] {
+        let (status, body) = s
+            .call("PATCH", "/v1/projects/harbor", t, archive.clone())
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, _) = s
+        .call("PATCH", "/v1/projects/nope", TOKEN, archive.clone())
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = s
+        .call("PATCH", "/v1/projects/harbor", TOKEN, Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let events = open_events(&s, &reader).await;
+    // A calendar-only token is told too: its entries are hidden.
+    let calendar = s.token("calendar", &["meetings:read:work", "events"]);
+    let calendar_events = open_events(&s, &calendar).await;
+    let (status, body) = s
+        .call("PATCH", "/v1/projects/harbor", TOKEN, archive.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (&body["id"], &body["archived"]),
+        (&json!("harbor"), &json!(true))
+    );
+    let got = sse_events(events.into_body(), 1).await;
+    assert_eq!(got[0].0, "project.changed");
+    assert_eq!(got[0].1["project"], "harbor");
+    assert_eq!(got[0].1["account"], "work");
+    let got = sse_events(calendar_events.into_body(), 1).await;
+    assert_eq!(got[0].0, "project.changed");
+
+    // Lists leave it out...
+    let (_, body) = s.call("GET", "/v1/projects", &reader, None).await;
+    assert_eq!(ids(&body["projects"]), ["home"]);
+    assert_eq!(
+        body["databases"].as_array().unwrap().len(),
+        1,
+        "its database too"
+    );
+    let (_, body) = s.call("GET", "/v1/today", &reader, None).await;
+    assert_eq!(titles(&body["tasks"]), ["Fix the gutter", "Pay the rent"]);
+    let (_, body) = s.call("GET", "/v1/tasks", &reader, None).await;
+    assert!(!titles(&body["tasks"]).contains(&"Review the berth contract".into()));
+    let (_, body) = s.call("GET", "/v1/meetings", &reader, None).await;
+    assert!(body["meetings"].as_array().unwrap().is_empty(), "{body}");
+    let (_, body) = s.call("GET", "/v1/search?q=launch", &reader, None).await;
+    assert_eq!(body["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(body["hits"][0]["title"], "Home");
+    let (_, body) = s.call("GET", "/v1/form-options", TOKEN, None).await;
+    assert_eq!(ids(&body["projects"]), ["home"]);
+
+    // ...unless asked for, or named.
+    let (_, body) = s
+        .call("GET", "/v1/projects?include_archived=true", &reader, None)
+        .await;
+    assert_eq!(ids(&body["projects"]), ["home", "harbor"]);
+    assert_eq!(body["projects"][0]["archived"], false);
+    assert_eq!(body["projects"][1]["archived"], true);
+    assert_eq!(body["databases"].as_array().unwrap().len(), 2);
+    for uri in [
+        "/v1/tasks?include_archived=true",
+        "/v1/tasks?project=harbor",
+    ] {
+        let (_, body) = s.call("GET", uri, &reader, None).await;
+        assert!(
+            titles(&body["tasks"]).contains(&"Review the berth contract".into()),
+            "{uri}"
+        );
+    }
+    let (status, body) = s
+        .call("GET", "/v1/tasks/review?project=harbor", &reader, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["counts"]["open"], 1);
+    for uri in [
+        "/v1/meetings?include_archived=true",
+        "/v1/meetings?project=harbor",
+    ] {
+        let (_, body) = s.call("GET", uri, &reader, None).await;
+        assert_eq!(body["meetings"][0]["title"], "Berth walk", "{uri}");
+    }
+    for uri in [
+        "/v1/search?q=launch&include_archived=true",
+        "/v1/search?q=launch&project=harbor",
+    ] {
+        let (_, body) = s.call("GET", uri, &reader, None).await;
+        let hits = body["hits"].as_array().unwrap();
+        assert!(hits.iter().any(|h| h["title"] == "Harbor"), "{uri}: {body}");
+    }
+    let (status, _) = s
+        .call(
+            "GET",
+            &format!("/v1/databases/{}", database_ref(&s.work)),
+            &reader,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Agents see the same through MCP.
+    let text = |r: &Value| -> Value {
+        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let list = |id, include: bool| {
+        let s = &s;
+        let reader = reader.clone();
+        async move {
+            let args =
+                json!({ "name": "list_projects", "arguments": { "include_archived": include } });
+            text(&s.mcp(&reader, id, "tools/call", args).await.1)
+        }
+    };
+    assert_eq!(ids(&list(1, false).await["projects"]), ["home"]);
+    assert_eq!(ids(&list(2, true).await["projects"]), ["home", "harbor"]);
+
+    // Restored, it is back everywhere.
+    let (_, r) = s
+        .mcp(
+            TOKEN,
+            3,
+            "tools/call",
+            json!({ "name": "update_project", "arguments": { "project": "harbor", "archived": false } }),
+        )
+        .await;
+    assert_eq!(text(&r)["archived"], false, "{r}");
+    let (_, body) = s.call("GET", "/v1/projects", &reader, None).await;
+    assert_eq!(ids(&body["projects"]), ["home", "harbor"]);
+    let (_, body) = s.call("GET", "/v1/today", &reader, None).await;
+    assert_eq!(body["tasks"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -1667,6 +1841,7 @@ async fn mcp_tools_run_as_the_calling_token() {
             "get_task_body",
             "get_database",
             "list_projects",
+            "update_project",
             "create_task",
             "update_task",
             "delete_task",

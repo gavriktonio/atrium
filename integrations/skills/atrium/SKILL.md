@@ -30,6 +30,8 @@ look things up. It finds its token by itself; don't print or echo it.
 ```sh
 atrium today --format table                    # today's date and time zone, your tasks due today or overdue
 atrium projects                                # project ids, database refs (writable or not), each database's statuses, people ids
+atrium projects --include-archived             # also the projects the user archived (`archived: true`); lists hide them otherwise
+atrium projects archive <id>                   # only when the user asks: hides it on every device (restore <id> undoes it)
 atrium database <ref>                          # a database's properties: type, writable or not, options
 atrium tasks list --project <id> --format table [--limit 200 --assignee me --text ... --include-done --account work]
 atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked; recently done

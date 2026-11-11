@@ -390,6 +390,9 @@ pub struct TaskListQuery {
     pub due_on_or_after: Option<NaiveDate>,
     /// Done and cancelled tasks are left out unless set.
     pub include_done: bool,
+    /// Tasks of archived projects are left out unless set, or unless
+    /// `project` names one.
+    pub include_archived: bool,
     /// Case-insensitive part of the title.
     pub text: Option<String>,
     /// Default 50, at most 200.
@@ -546,6 +549,30 @@ pub struct ProjectInfo {
     /// Who can be assigned a task in every writable database of the project.
     #[serde(default)]
     pub people: Vec<PersonId>,
+    /// Archived on the hub: left out of lists, searches and calendars
+    /// unless asked for (`include_archived`). Notion is not changed.
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// Query for `GET /v1/projects`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct ProjectsQuery {
+    /// Archived projects, and their task databases, are left out unless set.
+    pub include_archived: bool,
+}
+
+/// A change to how the hub treats a project. Nothing here changes Notion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct UpdateProjectRequest {
+    /// Archive (`true`) or restore (`false`) the project. An archived
+    /// project and its tasks, calendar entries and pages are hidden from
+    /// every device and agent unless asked for.
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -778,6 +805,9 @@ pub struct MeetingListQuery {
     pub calendar: Option<String>,
     /// Case-insensitive part of the title.
     pub text: Option<String>,
+    /// Entries of archived projects are left out unless set, or unless
+    /// `project` names one.
+    pub include_archived: bool,
     /// Default 100, at most 500.
     pub limit: Option<usize>,
 }
@@ -990,6 +1020,13 @@ pub enum HubEvent {
         calendar: String,
         meeting: Option<String>,
     },
+    /// A project was archived or restored: what is hidden changed.
+    #[serde(rename = "project.changed")]
+    ProjectChanged {
+        project: ProjectId,
+        /// The project's account, when it has one.
+        account: Option<AccountId>,
+    },
     /// Events were missed (a slow reader): reload what you show.
     #[serde(rename = "resync")]
     Resync,
@@ -1003,15 +1040,16 @@ impl HubEvent {
             Self::TaskChanged { .. } => "task.changed",
             Self::WriteFinished { .. } => "write.finished",
             Self::MeetingsChanged { .. } => "meetings.changed",
+            Self::ProjectChanged { .. } => "project.changed",
             Self::Resync => "resync",
         }
     }
 
     pub fn account(&self) -> Option<&str> {
         match self {
-            Self::SuggestionCreated { account, .. } | Self::SuggestionUpdated { account, .. } => {
-                account.as_deref()
-            }
+            Self::SuggestionCreated { account, .. }
+            | Self::SuggestionUpdated { account, .. }
+            | Self::ProjectChanged { account, .. } => account.as_deref(),
             Self::TaskChanged { account, .. }
             | Self::WriteFinished { account, .. }
             | Self::MeetingsChanged { account, .. } => Some(account),

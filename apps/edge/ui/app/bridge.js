@@ -72,6 +72,8 @@ export const api = {
   prefs: () => call("dash_prefs"),
   /** @param {Prefs} prefs @returns {Promise<Prefs>} */
   savePrefs: (prefs) => call("dash_save_prefs", { prefs }),
+  /** Archives or restores a project on the hub, for every device. @param {string} project @param {boolean} archived @returns {Promise<string>} */
+  archiveProject: (project, archived) => call("dash_archive_project", { project, archived }),
   /** The app's own settings (edge.yaml): hotkeys, capture, chat, the hub address. @returns {Promise<SettingsInfo>} */
   settings: () => call("dash_settings"),
   /** Saves and applies them at once. @param {EdgeSettings} settings @returns {Promise<SettingsInfo>} */

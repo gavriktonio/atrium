@@ -122,6 +122,8 @@ impl PageSource for crate::notion::Hub {
 #[derive(Debug, Clone, Default)]
 pub struct SearchFilter {
     pub project: Option<String>,
+    /// Leave out documents of these projects (archived ones).
+    pub exclude_projects: Vec<String>,
     /// Only documents from these accounts (a token's account scopes).
     /// `Some(vec![])` matches nothing; documents without an account match
     /// only when this is `None`.
@@ -241,6 +243,7 @@ impl Knowledge {
             limit: limit.clamp(1, MAX_LIMIT),
             project: filter.project,
             sources: filter.sources,
+            exclude_projects: filter.exclude_projects,
         };
         let hits = self
             .kb
@@ -573,7 +576,7 @@ impl Knowledge {
                 let filter = SearchFilter {
                     project,
                     accounts: (!account.is_empty()).then_some(account),
-                    sources: Vec::new(),
+                    ..SearchFilter::default()
                 };
                 let hits = self.search(&query, limit, filter).await?;
                 for (i, h) in hits.iter().enumerate() {
@@ -1012,6 +1015,11 @@ mod tests {
             ..SearchFilter::default()
         };
         assert!(titles(&k, "launch", mismatch).await.is_empty());
+        let not_harbor = SearchFilter {
+            exclude_projects: vec!["harbor".into()],
+            ..SearchFilter::default()
+        };
+        assert_eq!(titles(&k, "launch", not_harbor).await, ["Garden", "Orbit"]);
         let no_scopes = SearchFilter {
             accounts: Some(vec![]),
             ..SearchFilter::default()
