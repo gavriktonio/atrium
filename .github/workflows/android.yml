@@ -68,19 +68,22 @@ jobs:
       # Gradle starts right after the CLI's own, reruns them and recompiles
       # tauri, wry, the plugins and the app (~3 min). Restored and dated back,
       # the files are left alone: same content, older than any script run.
+      # proguard-tauri.pro holds the R8 keep rules the Rust side needs over
+      # JNI; proguard-rules.pro repeats them in case the cache is cold.
       - uses: actions/cache@v4
         with:
           path: |
             apps/edge/app/gen/android/app/src/main/java/dev/atrium/edge/generated
             apps/edge/app/gen/android/tauri.settings.gradle
             apps/edge/app/gen/android/app/tauri.build.gradle.kts
+            apps/edge/app/gen/android/app/proguard-tauri.pro
           key: android-generated-${{ hashFiles('Cargo.lock') }}
           restore-keys: android-generated-
       - name: Date back the generated files
         working-directory: apps/edge/app/gen/android
         run: |
           find app/src/main/java -path '*/generated/*' -type f -exec touch -t 200001010000 {} +
-          for f in tauri.settings.gradle app/tauri.build.gradle.kts; do
+          for f in tauri.settings.gradle app/tauri.build.gradle.kts app/proguard-tauri.pro; do
             if [ -f "$f" ]; then touch -t 200001010000 "$f"; fi
           done
       - name: Build

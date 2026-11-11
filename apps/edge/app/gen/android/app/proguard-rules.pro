@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Tauri's Rust side calls this over JNI. The tauri build script writes the
+# same rule to the git-ignored proguard-tauri.pro, but only when it runs,
+# and CI keeps it from rerunning; without the rule R8 strips the method
+# and the app aborts on launch.
+-keep class dev.atrium.edge.TauriActivity {
+  public app.tauri.plugin.PluginManager getPluginManager();
+}
