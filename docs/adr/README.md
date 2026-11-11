@@ -31,6 +31,8 @@ that explain why.
 | [0023](0023-hand-off-to-t3.md) | Hand a task off to an agent in T3 from the app: model, mode (plan first by default), the project's repository in a new worktree; the app sets it in progress once and the agent asks before marking it done; the thread is kept on the hub (`tasks.handoff`) and opens from every device | Accepted, builds on 0012 and 0014, amended by 0024 | [Atrium app](../components/edge.md), [Hub](../components/hub.md) |
 | [0024](0024-hand-off-amendments.md) | Hand-off doesn't bring T3 forward; tasks without a folder run in T3's No project; agents name tasks by title linked to Notion, not by key (first message, skill, MCP instructions, a `url` column in the CLI's tables) | Accepted, amends 0023 | [Hand off to T3](../handoff.md), [Client and CLI](../components/cli.md) |
 | [0025](0025-hand-off-to-other-machines.md) | Hand off to any machine through the hub: desktops report their models and repositories, projects name a repository on the hub, the popup (on any device) picks a machine, defaulting to the one you are on; other machines get a job | Accepted, builds on 0023 and 0024 | [Hand off to T3](../handoff.md) |
+| [0023](0023-hand-off-to-t3.md) | Hand a task off to an agent in T3 from the app: model, mode (plan first by default), the project's repository in a new worktree; the app sets it in progress once and the agent asks before marking it done; the thread is kept on the hub (`tasks.handoff`) and opens from every device | Accepted, builds on 0012 and 0014 | [Atrium app](../components/edge.md), [Hub](../components/hub.md) |
+| [0026](0026-time-tracking-from-toggl.md) | Toggl → Notion time tracking moves from Hermes into a hub job with the same rules: changes since a cursor plus a 14-day window every 30 minutes, 30 days once a week instead of a separate check; writes through the outbox, a mirror for `time_entries.*`; the webhook relay is not moved | Accepted, builds on 0004 | [Time tracking](../components/time-tracking.md) |
 
 ```mermaid
 flowchart LR
@@ -44,6 +46,7 @@ flowchart LR
   a14 & a12 --> a23["0023 hand off<br/>tasks to T3"]
   a23 -- "amended by" --> a24["0024 quiet hand-off,<br/>No project, task names"]
   a23 & a24 --> a25["0025 hand off to<br/>other machines"]
+  a4 --> a26["0026 time tracking<br/>from Toggl"]
   a12 --> a15["0015 task keys"]
   a12 --> a17["0017 rich tasks"]
   a17 -- "amended by" --> a21["0021 rich page bodies,<br/>block editor"]

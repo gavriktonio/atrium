@@ -23,6 +23,7 @@ atrium-core = { workspace = true, features = ["schema"] }
 atrium-kb.workspace = true
 atrium-notion.workspace = true
 atrium-google.workspace = true
+atrium-toggl.workspace = true
 atrium-store.workspace = true
 rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = "0.41.1"

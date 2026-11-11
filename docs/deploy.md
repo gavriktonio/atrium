@@ -394,6 +394,27 @@ a calendar for the projection, and mappings for the Notion calendars. Once:
    (and `agents-mac`, `hermes`). Update the app first: builds from before
    calendars ignore the new scopes, newer ones show the Calendar.
 
+## Time tracking
+
+Toggl entries are mirrored into three Notion databases
+([ADR 0026](adr/0026-time-tracking-from-toggl.md),
+[how it works](components/time-tracking.md)). Once:
+
+1. **The token.** Add `ATRIUM_TOGGL_TOKEN=<token>` to the hub's secrets.
+   The token is under Toggl's *Profile settings → API Token*; it is the
+   same token Hermes used.
+2. **Config** in `/etc/atrium/hub.yaml`: a `time_tracking:` section with the
+   Toggl workspace id, `notion_account: personal` and the ids of the
+   *Time Tracking Entries*, *Projects* and *Summaries* databases (see
+   `config/example.yaml`). Add it together with a release that knows the
+   section: an older hub refuses a config with fields it does not know.
+3. **Check first.** `atrium-hub time sync --dry-run` lists every write a
+   run would send. Right after a switch from another sync it should plan
+   none, or only a few.
+4. **Start.** Restart the hub. The first run starts a minute later, and
+   every 30 minutes after that. `atrium-hub time status` shows the last
+   run, and the journal has one `time tracking synced` line per run.
+
 ## Troubleshooting
 
 - **A calendar shows an error in `calendar status`**: `403`/`404` from

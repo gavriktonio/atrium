@@ -8,6 +8,7 @@ members = [
     "crates/client",
     "connectors/notion",
     "connectors/google",
+    "connectors/toggl",
     "apps/hub",
     "apps/cli",
     "apps/edge/capture",
@@ -29,6 +30,7 @@ atrium-kb = { path = "crates/kb" }
 atrium-client = { path = "crates/client" }
 atrium-notion = { path = "connectors/notion" }
 atrium-google = { path = "connectors/google" }
+atrium-toggl = { path = "connectors/toggl" }
 atrium-capture = { path = "apps/edge/capture" }
 atrium-edge-client = { path = "apps/edge/client" }
 
