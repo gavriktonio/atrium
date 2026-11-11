@@ -612,6 +612,11 @@ pub(crate) mod tests {
             status_option: None,
             properties: Default::default(),
             thread: None,
+            size: None,
+            parent: None,
+            subtasks: vec![],
+            progress: None,
+            next: None,
         }
     }
 

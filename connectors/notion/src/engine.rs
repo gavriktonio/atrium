@@ -20,13 +20,18 @@
 //!   a simple value, and can be written by name ([`props`]). The status
 //!   option's own name is in `Task::status_option`, and a write can name
 //!   any option instead of a canonical status.
+//! - `size` reads like priority (value maps, or `quick`, `session` and
+//!   `feature` from the option names). `parent` and `subtasks` are the two
+//!   sides of the database's own relation (Notion's sub-items), read as the
+//!   pages' normalised ids in the relation's order; writing `subtasks` in
+//!   another order reorders them (ADR 0022).
 
 use atrium_core::api::{PropertyInfo, StatusOption};
 use atrium_core::connector::TaskPatch;
 use atrium_core::mapping::{FieldMapping, Mapping};
 use atrium_core::model::{
     ContainerRef, Person, PersonId, Priority, Project, ProjectId, SourceRef, Task, TaskDraft,
-    TaskStatus,
+    TaskSize, TaskStatus,
 };
 use atrium_core::{Error, Result};
 use chrono::NaiveDate;
@@ -40,6 +45,9 @@ use crate::schema::{Schema, normalize_id, same_id};
 
 pub mod events;
 mod props;
+
+/// The most pages Notion takes in one relation write.
+const MAX_RELATION: usize = 100;
 
 /// Prefix for Notion users that are not in the people directory.
 pub const UNRESOLVED_USER_PREFIX: &str = "notion-user:";
@@ -226,7 +234,7 @@ fn kind_allowed(field: &str, kind: &PropertyKind) -> bool {
                 | K::Formula { .. }
                 | K::RichText
         ),
-        "priority" => matches!(
+        "priority" | "size" => matches!(
             kind,
             K::Select { .. }
                 | K::Status { .. }
@@ -244,6 +252,7 @@ fn kind_allowed(field: &str, kind: &PropertyKind) -> bool {
                 | K::RichText
                 | K::Formula { .. }
         ),
+        "parent" | "subtasks" => matches!(kind, K::Relation { .. }),
         "when" | "end" => matches!(kind, K::Date | K::Formula { .. } | K::Rollup),
         "kind" => matches!(
             kind,
@@ -372,6 +381,21 @@ pub fn infer_priority(option: &str) -> Option<Priority> {
     }
 }
 
+/// Guesses a size from an option name: `Quick`, `Session` or `Feature`,
+/// whatever the case, emoji or extra words.
+pub fn infer_size(option: &str) -> Option<TaskSize> {
+    let n = option.to_lowercase();
+    if n.contains("quick") {
+        Some(TaskSize::Quick)
+    } else if n.contains("session") {
+        Some(TaskSize::Session)
+    } else if n.contains("feature") {
+        Some(TaskSize::Feature)
+    } else {
+        None
+    }
+}
+
 /// Option-like text of a value: select/status name, first multi-select
 /// item, text, or a string formula.
 fn option_names(value: &PropertyValue) -> Vec<String> {
@@ -384,6 +408,14 @@ fn option_names(value: &PropertyValue) -> Vec<String> {
         }
         PropertyValue::Formula(FormulaValue::String(Some(s))) if !s.is_empty() => vec![s.clone()],
         _ => vec![],
+    }
+}
+
+/// A relation's page ids, normalised, in its order.
+fn relation_ids(value: &PropertyValue) -> Vec<String> {
+    match value {
+        PropertyValue::Relation { ids, .. } => ids.iter().map(|i| normalize_id(i)).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -408,6 +440,9 @@ pub struct TaskMapper {
     due: Option<Bound>,
     project: Option<Bound>,
     assignee: Option<Bound>,
+    size: Option<Bound>,
+    parent: Option<Bound>,
+    subtasks: Option<Bound>,
     passthrough: Vec<String>,
     /// Properties left out of `Task::properties` and never written by name
     /// (the Atrium key property).
@@ -437,10 +472,24 @@ impl TaskMapper {
                     prop.kind.type_name()
                 )));
             }
+            // Sub-items relate the database to itself.
+            if let PropertyKind::Relation {
+                data_source_id: Some(other),
+                ..
+            } = &prop.kind
+                && matches!(field, "parent" | "subtasks")
+                && !same_id(other, &schema.data_source_id)
+            {
+                return Err(Error::Mapping(format!(
+                    "{field}: property {:?} relates to another data source; it has to be the database's own sub-item relation",
+                    fm.property
+                )));
+            }
             for (source, canon) in &fm.values {
                 let ok = match field {
                     "status" => canonical::<TaskStatus>(canon).is_some(),
                     "priority" => canonical::<Priority>(canon).is_some(),
+                    "size" => canonical::<TaskSize>(canon).is_some(),
                     _ => true,
                 };
                 if !ok {
@@ -474,6 +523,9 @@ impl TaskMapper {
         let due = bind("due", &f.due)?;
         let project = bind("project", &f.project)?;
         let assignee = bind("assignee", &f.assignee)?;
+        let size = bind("size", &f.size)?;
+        let parent = bind("parent", &f.parent)?;
+        let subtasks = bind("subtasks", &f.subtasks)?;
         if title.is_none() {
             // Every data source has exactly one title property.
             title = schema.title_property().map(|p| Bound {
@@ -500,6 +552,9 @@ impl TaskMapper {
             due,
             project,
             assignee,
+            size,
+            parent,
+            subtasks,
             passthrough: mapping.passthrough.clone(),
             hidden: Vec::new(),
             warnings,
@@ -520,6 +575,9 @@ impl TaskMapper {
             &self.due,
             &self.project,
             &self.assignee,
+            &self.size,
+            &self.parent,
+            &self.subtasks,
         ]
         .into_iter()
         .flatten()
@@ -579,6 +637,24 @@ impl TaskMapper {
 
     pub fn container(&self) -> &ContainerRef {
         &self.container
+    }
+
+    /// Whether tasks here can be given a size (`size` is mapped and
+    /// writable).
+    pub fn writes_size(&self) -> bool {
+        self.size.as_ref().is_some_and(|b| b.writable().is_ok())
+    }
+
+    /// Whether tasks here can be given a parent (`parent` is mapped and
+    /// writable).
+    pub fn writes_parent(&self) -> bool {
+        self.parent.as_ref().is_some_and(|b| b.writable().is_ok())
+    }
+
+    /// Whether subtasks can be set or reordered (`subtasks` is mapped and
+    /// writable).
+    pub fn writes_subtasks(&self) -> bool {
+        self.subtasks.as_ref().is_some_and(|b| b.writable().is_ok())
     }
 
     fn account(&self) -> &str {
@@ -684,6 +760,30 @@ impl TaskMapper {
             })
             .unwrap_or_default();
 
+        let size = get(&self.size).and_then(|(b, v)| {
+            let r = option_names(v).into_iter().find_map(|n| {
+                if b.mapping.values.is_empty() {
+                    infer_size(&n)
+                } else {
+                    b.mapping.values.get(&n).and_then(|c| canonical(c))
+                }
+            });
+            if r.is_none() || multi_valued(v) || v.is_lossy() {
+                keep(b, v);
+            }
+            r
+        });
+        let parent = get(&self.parent).and_then(|(b, v)| {
+            let ids = relation_ids(v);
+            if ids.len() > 1 {
+                keep(b, v);
+            }
+            ids.into_iter().next()
+        });
+        let subtasks = get(&self.subtasks)
+            .map(|(_, v)| relation_ids(v))
+            .unwrap_or_default();
+
         let properties = page
             .properties
             .iter()
@@ -717,6 +817,9 @@ impl TaskMapper {
             due,
             project,
             assignees,
+            size,
+            parent,
+            subtasks,
             url: page.url.clone(),
             updated_at: page.last_edited_time,
             created_at: Some(page.created_time),
@@ -787,6 +890,17 @@ impl TaskMapper {
         if !draft.assignees.is_empty() {
             self.put_assignees(&mut props, &draft.assignees, dir)?;
         }
+        if let Some(size) = draft.size {
+            self.put_size(&mut props, Some(size))?;
+        }
+        if let Some(parent) = &draft.parent {
+            self.put_relation(
+                &mut props,
+                &self.parent,
+                "parent",
+                std::slice::from_ref(parent),
+            )?;
+        }
         self.put_properties(&mut props, &draft.properties, dir)?;
         Ok(props)
     }
@@ -821,6 +935,16 @@ impl TaskMapper {
         }
         if let Some(project) = &patch.project {
             self.put_project(&mut props, project, dir)?;
+        }
+        if let Some(size) = patch.size {
+            self.put_size(&mut props, size)?;
+        }
+        if let Some(parent) = &patch.parent {
+            let ids: &[String] = parent.as_slice();
+            self.put_relation(&mut props, &self.parent, "parent", ids)?;
+        }
+        if let Some(subtasks) = &patch.subtasks {
+            self.put_relation(&mut props, &self.subtasks, "subtasks", subtasks)?;
         }
         self.put_properties(&mut props, &patch.properties, dir)?;
         Ok(props)
@@ -943,6 +1067,51 @@ impl TaskMapper {
             infer_priority(n).map(|x| canonical_name(&x))
         })?;
         props.insert(b.name().to_owned(), b.encode_option(&name)?);
+        Ok(())
+    }
+
+    /// Sets or clears the size.
+    fn put_size(&self, props: &mut Map<String, Value>, size: Option<TaskSize>) -> Result<()> {
+        let b = self.required(&self.size, "size")?;
+        let value = match size {
+            Some(s) => {
+                let name = self.option_for(b, &canonical_name(&s), |n| {
+                    infer_size(n).map(|x| canonical_name(&x))
+                })?;
+                b.encode_option(&name)?
+            }
+            None => match &b.schema.kind {
+                PropertyKind::Select { .. } => json!({ "select": null }),
+                PropertyKind::MultiSelect { .. } => json!({ "multi_select": [] }),
+                PropertyKind::RichText => json!({ "rich_text": [] }),
+                _ => return Err(b.err("cannot be cleared")),
+            },
+        };
+        props.insert(b.name().to_owned(), value);
+        Ok(())
+    }
+
+    /// Sets a sub-item relation to these pages, in this order.
+    fn put_relation(
+        &self,
+        props: &mut Map<String, Value>,
+        b: &Option<Bound>,
+        field: &str,
+        ids: &[String],
+    ) -> Result<()> {
+        let b = self.required(b, field)?;
+        if ids.len() > MAX_RELATION {
+            return Err(b.err(format!("at most {MAX_RELATION} pages at a time")));
+        }
+        let mut seen = Vec::new();
+        for id in ids {
+            let id = normalize_id(id);
+            if !seen.contains(&id) {
+                seen.push(id);
+            }
+        }
+        let refs: Vec<Value> = seen.iter().map(|id| json!({ "id": id })).collect();
+        props.insert(b.name().to_owned(), json!({ "relation": refs }));
         Ok(())
     }
 
@@ -2130,5 +2299,174 @@ fields:
                 .unwrap_err();
             assert!(e.to_string().contains(why), "{bad}: {e}");
         }
+    }
+
+    /// The fixture database with a Size select and its own sub-item
+    /// relation, both sides.
+    fn sized_mapper(extra: &str) -> TaskMapper {
+        let mut ds: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/data_source_tasks.json")).unwrap();
+        let rel = |id: &str| {
+            json!({ "id": id, "type": "relation", "relation": {
+                "database_id": "db000000-0000-4000-8000-000000000001", "data_source_id": DS,
+                "type": "dual_property", "dual_property": {} } })
+        };
+        let props = ds["properties"].as_object_mut().unwrap();
+        props.insert(
+            "Size".into(),
+            json!({ "id": "sz", "type": "select", "select": { "options": [
+            { "name": "⚡ Quick" }, { "name": "Session" }, { "name": "Feature" } ] } }),
+        );
+        props.insert("Parent item".into(), rel("pa"));
+        props.insert("Sub-items".into(), rel("su"));
+        let schema = Schema::from_data_source(&serde_json::from_value(ds).unwrap());
+        let mut m = mapping();
+        let extra = Mapping::from_yaml(&format!("source: notion:{ACCOUNT}/{DS}\nfields:\n{extra}"))
+            .unwrap();
+        m.fields.size = extra.fields.size;
+        m.fields.parent = extra.fields.parent;
+        m.fields.subtasks = extra.fields.subtasks;
+        TaskMapper::new(container(), &m, schema).unwrap()
+    }
+
+    const SIZED: &str = "  size: { property: Size }\n  parent: { property: Parent item }\n  subtasks: { property: Sub-items }\n";
+    const KID1: &str = "c0000000-0000-4000-8000-0000000000b1";
+    const KID2: &str = "c0000000-0000-4000-8000-0000000000b2";
+
+    #[test]
+    fn reads_size_parent_and_subtasks_in_order() {
+        let m = sized_mapper(SIZED);
+        let mut p = page();
+        let ids = [
+            "c0000000000040008000000000000a02",
+            "c0000000-0000-4000-8000-000000000a01",
+        ];
+        set(
+            &mut p,
+            "Size",
+            json!({ "type": "select", "select": { "name": "⚡ Quick" } }),
+        );
+        set(
+            &mut p,
+            "Parent item",
+            json!({ "type": "relation", "relation": [{ "id": ids[0] }], "has_more": false }),
+        );
+        set(
+            &mut p,
+            "Sub-items",
+            json!({ "type": "relation", "relation": [{ "id": ids[1] }, { "id": ids[0] }], "has_more": false }),
+        );
+        let t = m.to_task(&p, &directory()).unwrap();
+        assert_eq!(t.size, Some(TaskSize::Quick));
+        assert_eq!(
+            t.parent.as_deref(),
+            Some("c0000000-0000-4000-8000-000000000a02")
+        );
+        assert_eq!(
+            t.subtasks,
+            [
+                "c0000000-0000-4000-8000-000000000a01",
+                "c0000000-0000-4000-8000-000000000a02"
+            ]
+        );
+        // Mapped, so not among the other properties.
+        for name in ["Size", "Parent item", "Sub-items"] {
+            assert!(!t.properties.contains_key(name), "{name}");
+        }
+        let info = m.properties_info();
+        assert_eq!(
+            info.iter()
+                .find(|i| i.name == "Sub-items")
+                .unwrap()
+                .field
+                .as_deref(),
+            Some("subtasks")
+        );
+
+        // A database without the properties leaves them empty.
+        let t = mapper().to_task(&page(), &directory()).unwrap();
+        assert_eq!((t.size, t.parent, t.subtasks.len()), (None, None, 0));
+    }
+
+    #[test]
+    fn writes_size_parent_and_subtask_order() {
+        let m = sized_mapper(SIZED);
+        let dir = directory();
+        let draft = TaskDraft {
+            title: "Pack".into(),
+            size: Some(TaskSize::Session),
+            parent: Some(KID1.into()),
+            ..Default::default()
+        };
+        let props = m.draft_properties(&draft, &dir).unwrap();
+        assert_eq!(props["Size"], json!({ "select": { "name": "Session" } }));
+        assert_eq!(
+            props["Parent item"],
+            json!({ "relation": [{ "id": KID1 }] })
+        );
+
+        let patch = TaskPatch {
+            size: Some(Some(TaskSize::Quick)),
+            subtasks: Some(vec![KID2.into(), KID1.into(), KID2.into()]),
+            ..Default::default()
+        };
+        let props = m.patch_properties(&patch, &dir).unwrap();
+        // Inferred from the option's name; duplicates dropped, order kept.
+        assert_eq!(props["Size"], json!({ "select": { "name": "⚡ Quick" } }));
+        assert_eq!(
+            props["Sub-items"],
+            json!({ "relation": [{ "id": KID2 }, { "id": KID1 }] })
+        );
+        assert!(!props.contains_key("Parent item"));
+
+        let clear = TaskPatch {
+            size: Some(None),
+            parent: Some(None),
+            ..Default::default()
+        };
+        let props = m.patch_properties(&clear, &dir).unwrap();
+        assert_eq!(props["Size"], json!({ "select": null }));
+        assert_eq!(props["Parent item"], json!({ "relation": [] }));
+        assert!(m.writes_parent() && m.writes_subtasks());
+
+        // Unmapped: refused, not silently dropped.
+        let e = mapper().patch_properties(&patch, &dir).unwrap_err();
+        assert!(e.to_string().contains("size is not mapped"), "{e}");
+        assert!(!mapper().writes_parent());
+    }
+
+    #[test]
+    fn sub_items_must_relate_the_database_to_itself() {
+        // The fixture's Project relation points at another data source.
+        let schema = fixture_schema();
+        let mut m = mapping();
+        m.fields.project = None;
+        m.fields.parent = Mapping::from_yaml(&format!(
+            "source: notion:{ACCOUNT}/{DS}\nfields:\n  parent: {{ property: Project }}\n"
+        ))
+        .unwrap()
+        .fields
+        .parent;
+        let e = TaskMapper::new(container(), &m, schema).unwrap_err();
+        assert!(e.to_string().contains("sub-item relation"), "{e}");
+        // A size option has to map to a size.
+        let e = Mapping::from_yaml(&format!(
+            "source: notion:{ACCOUNT}/{DS}\nfields:\n  size: {{ property: Prio, values: {{ P1: huge }} }}\n"
+        ))
+        .map(|bad| {
+            let mut m = mapping();
+            m.fields.size = bad.fields.size;
+            TaskMapper::new(container(), &m, fixture_schema()).unwrap_err()
+        })
+        .unwrap();
+        assert!(e.to_string().contains("not a canonical size"), "{e}");
+    }
+
+    #[test]
+    fn infers_sizes_from_names() {
+        assert_eq!(infer_size("⚡ Quick"), Some(TaskSize::Quick));
+        assert_eq!(infer_size("session"), Some(TaskSize::Session));
+        assert_eq!(infer_size("Feature 🏔"), Some(TaskSize::Feature));
+        assert_eq!(infer_size("Large"), None);
     }
 }

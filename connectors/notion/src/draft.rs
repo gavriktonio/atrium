@@ -6,8 +6,9 @@ use std::fmt::Write as _;
 use crate::api::{PropertyKind, PropertySchema};
 use crate::connector::DEFAULT_KEY_PROPERTIES;
 use crate::engine::events::infer_kind;
-use crate::engine::{canonical_name, infer_priority, infer_status};
+use crate::engine::{canonical_name, infer_priority, infer_size, infer_status};
 use crate::schema::Schema;
+use crate::schema::same_id;
 
 /// YAML double-quoted scalar. JSON string escapes are valid YAML.
 fn q(s: &str) -> String {
@@ -204,6 +205,41 @@ pub fn draft_mapping(account: &str, schema: &Schema) -> String {
             taken.push(&p.name);
         }
         None => out.push_str("  # assignee: no people property found\n"),
+    }
+
+    // Size and sub-items (ADR 0022): only when the database has them.
+    if let Some(p) = find(
+        schema,
+        &taken,
+        |k| matches!(k, K::Select { .. } | K::Status { .. }),
+        &["size"],
+    ) {
+        let _ = write!(out, "  size:     {{ property: {}", q(&p.name));
+        value_lines(&mut out, p, |o, _| {
+            infer_size(o).map(|s| canonical_name(&s))
+        });
+        out.push('\n');
+        taken.push(&p.name);
+    }
+    let own = |p: &&PropertySchema| {
+        matches!(&p.kind, K::Relation { data_source_id: Some(id), .. } if same_id(id, &schema.data_source_id))
+            && !taken.contains(&p.name.as_str())
+    };
+    let mut own_relations: Vec<&PropertySchema> = schema.properties.iter().filter(own).collect();
+    for (field, word) in [("parent", "parent"), ("subtasks", "sub")] {
+        if let Some(i) = own_relations
+            .iter()
+            .position(|p| p.name.to_lowercase().contains(word))
+        {
+            let p = own_relations.remove(i);
+            let _ = writeln!(
+                out,
+                "  {field}:{} {{ property: {} }}",
+                " ".repeat(8 - field.len()),
+                q(&p.name)
+            );
+            taken.push(&p.name);
+        }
     }
 
     let rest: Vec<String> = schema
@@ -439,6 +475,45 @@ passthrough: ["Estimate", "Late", "Sprint", "Ticket"]
             crate::engine::events::EventMapper::new(c, &m, schema, chrono_tz::UTC).unwrap();
         assert_eq!(mapper.timezone(), chrono_tz::Europe::Amsterdam);
         assert_eq!(mapper.fields(), ["kind", "project", "attendees"]);
+    }
+
+    #[test]
+    fn drafts_size_and_sub_items() {
+        let mut raw: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/data_source_tasks.json")).unwrap();
+        let ds = raw["id"].clone();
+        let props = raw["properties"].as_object_mut().unwrap();
+        props.insert(
+            "Size".into(),
+            serde_json::json!({ "id": "s", "type": "select", "select": { "options": [
+            { "name": "Quick" }, { "name": "Session" }, { "name": "Feature" } ] } }),
+        );
+        for (id, name) in [("pa", "Parent item"), ("su", "Sub-items")] {
+            props.insert(
+                name.into(),
+                serde_json::json!({ "id": id, "type": "relation", "relation": {
+                "data_source_id": ds, "type": "dual_property", "dual_property": {} } }),
+            );
+        }
+        let schema = Schema::from_data_source(&serde_json::from_value(raw).unwrap());
+        let yaml = draft_mapping("work", &schema);
+        assert!(yaml.contains(r#"  size:     { property: "Size", values: { "Quick": quick, "Session": session, "Feature": feature } }"#), "{yaml}");
+        assert!(
+            yaml.contains(r#"  parent:   { property: "Parent item" }"#),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains(r#"  subtasks: { property: "Sub-items" }"#),
+            "{yaml}"
+        );
+        let m = Mapping::from_yaml(&yaml).unwrap();
+        let c = ContainerRef {
+            connector: "notion".into(),
+            account: "work".into(),
+            container_id: schema.data_source_id.clone(),
+        };
+        let mapper = TaskMapper::new(c, &m, schema).unwrap();
+        assert!(mapper.writes_parent() && mapper.writes_subtasks());
     }
 
     #[test]

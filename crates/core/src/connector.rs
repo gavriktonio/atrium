@@ -72,6 +72,14 @@ pub struct TaskPatch {
     /// Moves the task to this project, through the database's project
     /// property (a task database without one implies its project).
     pub project: Option<crate::model::ProjectId>,
+    /// `Some(None)` clears the size.
+    pub size: Option<Option<crate::model::TaskSize>>,
+    /// Makes the task a subtask of this task (an `external_id` in the same
+    /// container); `Some(None)` takes it out of its parent.
+    pub parent: Option<Option<String>>,
+    /// Replaces the subtasks, in this order (`external_id`s in the same
+    /// container): reorders them, adds or removes some.
+    pub subtasks: Option<Vec<String>>,
     /// Other properties by name (as in [`crate::model::Task::properties`]);
     /// `null` clears one.
     pub properties: serde_json::Map<String, serde_json::Value>,

@@ -49,7 +49,7 @@ impl Entity {
 }
 
 /// The fields a mapping may set. Tasks use `title`, `status`, `priority`,
-/// `due`, `project` and `assignee`; events use `title`, `when`, `end`,
+/// `due`, `project`, `assignee`, `size`, `parent` and `subtasks`; events use `title`, `when`, `end`,
 /// `kind`, `project`, `attendees` and `location`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +60,13 @@ pub struct FieldMappings {
     pub due: Option<FieldMapping>,
     pub project: Option<FieldMapping>,
     pub assignee: Option<FieldMapping>,
+    /// Tasks: the task's own effort; `values` map options to `quick`,
+    /// `session` or `feature` (inferred from the names when empty).
+    pub size: Option<FieldMapping>,
+    /// Tasks: the self-relation to the parent task (Notion's `Parent item`).
+    pub parent: Option<FieldMapping>,
+    /// Tasks: the other side of it, the subtasks in order (`Sub-items`).
+    pub subtasks: Option<FieldMapping>,
     /// Events: the date or date range (a range's end is the event's end).
     pub when: Option<FieldMapping>,
     /// Events: a separate end date, for sources that keep it apart.
@@ -105,6 +112,9 @@ mod tests {
         assert!(m.fields.assignee.unwrap().people);
         assert_eq!(m.passthrough, ["Sprint", "Estimate"]);
         assert_eq!(m.entity, Entity::Tasks);
+        assert_eq!(m.fields.size.unwrap().values["Session"], "session");
+        assert_eq!(m.fields.parent.unwrap().property, "Parent item");
+        assert_eq!(m.fields.subtasks.unwrap().property, "Sub-items");
     }
 
     #[test]

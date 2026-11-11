@@ -87,6 +87,13 @@ pub struct Target {
     /// another project.
     #[serde(default)]
     pub project_field: bool,
+    /// Its mapping writes a size (ADR 0022).
+    #[serde(default)]
+    pub size_field: bool,
+    /// Its mapping writes both sides of the sub-item relation, so tasks
+    /// here can be given a parent and subtasks.
+    #[serde(default)]
+    pub subtask_field: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -364,6 +371,8 @@ impl Registry {
                             project_id: None,
                             key_prefix: connector.key_prefix(&container),
                             project_field: mapper.writes_project(),
+                            size_field: mapper.writes_size(),
+                            subtask_field: mapper.writes_parent() && mapper.writes_subtasks(),
                         };
                         if *writable {
                             mappers.push((container, mapper));
@@ -684,6 +693,8 @@ mod tests {
             project_id: None,
             key_prefix: None,
             project_field: false,
+            size_field: false,
+            subtask_field: false,
         };
         let project = |id: &str, targets: Vec<ContainerRef>| Project {
             id: id.into(),
@@ -895,6 +906,8 @@ mod tests {
                 project_id: Some("mixed".into()),
                 key_prefix: None,
                 project_field: false,
+                size_field: false,
+                subtask_field: false,
             }],
             ..Registry::default()
         };

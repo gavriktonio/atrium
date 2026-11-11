@@ -14,7 +14,9 @@ use async_trait::async_trait;
 use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use atrium_core::config::{Config, NotionAccount};
 use atrium_core::connector::{BodyEdit, TaskPatch, TaskQuery, TaskSink, TaskSource};
-use atrium_core::model::{PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus};
+use atrium_core::model::{
+    PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskSize, TaskStatus,
+};
 use atrium_notion::idempotency::{IdempotencyStore, KeyState};
 use atrium_notion::schema::Schema;
 use atrium_notion::{NotionConnector, NotionOptions};
@@ -225,6 +227,16 @@ pub enum Write {
         /// Moves the task to this project.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
+        /// Sets (`Some(Some)`) or clears (`Some(None)`) the size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<Option<TaskSize>>,
+        /// Makes it a subtask of this page in the same database, or takes
+        /// it out of its parent (`Some(None)`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<Option<String>>,
+        /// Replaces the subtasks with these pages, in this order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtasks: Option<Vec<String>>,
     },
     /// Moves the task to the trash.
     Delete {
@@ -520,6 +532,9 @@ impl Hub {
                     properties: Map::new(),
                     body: None,
                     project: None,
+                    size: None,
+                    parent: None,
+                    subtasks: None,
                 };
                 self.queue_and_send(&account, "task.update", write, key)
                     .await
@@ -804,10 +819,16 @@ impl Hub {
                     properties,
                     body,
                     project,
+                    size,
+                    parent,
+                    subtasks,
                 } => {
                     let patch = TaskPatch {
                         title: title.clone(),
                         project: project.clone(),
+                        size: *size,
+                        parent: parent.clone(),
+                        subtasks: subtasks.clone(),
                         status: status.clone(),
                         status_option: status_option.clone(),
                         properties: properties.clone(),
@@ -843,7 +864,7 @@ impl Hub {
                 let detail = json!({ "title": task.title, "url": task.url, "actor": actor });
                 let (outbox, cache) = (self.outbox.clone(), self.tasks.clone());
                 let (connector, action) = (connector.to_owned(), entry.action.clone());
-                let task = db::blocking(move || -> anyhow::Result<Task> {
+                let (task, relatives) = db::blocking(move || -> anyhow::Result<_> {
                     outbox.complete(
                         claim,
                         &AuditRecord {
@@ -853,18 +874,30 @@ impl Hub {
                             detail: Some(&detail),
                         },
                     )?;
+                    // Its parent and subtasks change with it, as Notion's
+                    // two-way relation does (ADR 0022).
                     let cached = match &cache {
-                        Some(c) if deleted => c.remove(&task.source),
-                        Some(c) => c.upsert(&task),
-                        None => Ok(()),
+                        Some(c) if deleted => c.remove_linked(&task.source),
+                        Some(c) => c.upsert_linked(&task),
+                        None => Ok(Vec::new()),
                     };
-                    if let Err(e) = cached {
+                    let relatives = cached.unwrap_or_else(|e| {
                         // The next sync picks it up anyway.
                         tracing::warn!(error = %e, "cannot cache the written task");
-                    }
-                    Ok(task)
+                        Vec::new()
+                    });
+                    Ok((task, relatives))
                 })
                 .await?;
+                // Their progress, subtasks or parent changed: devices read
+                // them again.
+                for r in relatives {
+                    self.emit(HubEvent::TaskChanged {
+                        account: account.to_owned(),
+                        database: database_ref(&r.container),
+                        task: Some(task_ref(&r)),
+                    });
+                }
                 Ok(Sent::Done(Box::new(task)))
             }
             Err(e) => {
@@ -890,6 +923,9 @@ fn deleted_stub(task: &SourceRef) -> Task {
         due: None,
         project: None,
         assignees: Vec::new(),
+        size: None,
+        parent: None,
+        subtasks: Vec::new(),
         url: None,
         updated_at: chrono::Utc::now(),
         created_at: None,

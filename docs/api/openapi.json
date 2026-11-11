@@ -545,6 +545,14 @@
               "null"
             ]
           },
+          "parent": {
+            "default": null,
+            "description": "Creates it as a subtask of this task (a key or ref), at the end of\nits subtasks. Subtasks live in their parent's database: without\n`database` and `project`, it goes there, in the parent's project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "priority": {
             "anyOf": [
               {
@@ -569,6 +577,17 @@
             "default": {},
             "description": "Other properties by name, as `tasks.get` shows them; see\n`databases.get` for which are writable and their options.",
             "type": "object"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "source_link": {
             "default": null,
@@ -650,12 +669,22 @@
             "description": "See [`database_ref`]. Pass it as `database` when creating a task.",
             "type": "string"
           },
+          "size_field": {
+            "default": false,
+            "description": "Whether a task here can be given a size (`tasks.update` with\n`size`): the database is writable and maps one (ADR 0022).",
+            "type": "boolean"
+          },
           "statuses": {
             "description": "The options its status field can take, in the order Notion shows\nthem; empty until the hub has read the database.",
             "items": {
               "$ref": "#/components/schemas/StatusOption"
             },
             "type": "array"
+          },
+          "subtask_field": {
+            "default": false,
+            "description": "Whether tasks here can be given a parent and subtasks (`parent`,\n`subtasks`): the database is writable and maps both sides of its\nsub-item relation. Subtasks stay in their parent's database.",
+            "type": "boolean"
           },
           "writable": {
             "description": "Whether tasks can be created here (mapped, in a writable account).",
@@ -1599,6 +1628,28 @@
               "null"
             ]
           },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A parent task's subtask to do next: an open subtask in progress\nwithout subtasks of its own, else the first open one in order;\na subtask with subtasks gives its own next one."
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task this one is a subtask of (Notion's `Parent item`)."
+          },
           "priority": {
             "anyOf": [
               {
@@ -1608,6 +1659,17 @@
                 "type": "null"
               }
             ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A parent task's progress over its subtasks at every depth."
           },
           "project": {
             "type": [
@@ -1623,6 +1685,17 @@
           "ref": {
             "description": "See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.",
             "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task's own effort (ADR 0022), whether or not it has subtasks."
           },
           "status": {
             "anyOf": [
@@ -1640,6 +1713,13 @@
               "string",
               "null"
             ]
+          },
+          "subtasks": {
+            "description": "Its subtasks in their order (Notion's `Sub-items`), done ones\nincluded. A task with subtasks is a parent task.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "type": "array"
           },
           "thread": {
             "anyOf": [
@@ -1975,6 +2055,13 @@
               "null"
             ]
           },
+          "parent": {
+            "description": "The parent task's `external_id` in the target container.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "priority": {
             "anyOf": [
               {
@@ -1995,6 +2082,16 @@
             "additionalProperties": true,
             "description": "Other properties of the target by name, as in [`Task::properties`].",
             "type": "object"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_link": {
             "type": [
@@ -2064,6 +2161,28 @@
               "null"
             ]
           },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A parent task's subtask to do next: an open subtask in progress\nwithout subtasks of its own, else the first open one in order;\na subtask with subtasks gives its own next one."
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task this one is a subtask of (Notion's `Parent item`)."
+          },
           "priority": {
             "anyOf": [
               {
@@ -2073,6 +2192,17 @@
                 "type": "null"
               }
             ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A parent task's progress over its subtasks at every depth."
           },
           "project": {
             "type": [
@@ -2088,6 +2218,17 @@
           "ref": {
             "description": "See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`.",
             "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task's own effort (ADR 0022), whether or not it has subtasks."
           },
           "status": {
             "anyOf": [
@@ -2105,6 +2246,13 @@
               "string",
               "null"
             ]
+          },
+          "subtasks": {
+            "description": "Its subtasks in their order (Notion's `Sub-items`), done ones\nincluded. A task with subtasks is a parent task.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "type": "array"
           },
           "thread": {
             "anyOf": [
@@ -2144,6 +2292,67 @@
         ],
         "type": "object"
       },
+      "TaskLink": {
+        "description": "Another task a task names: its parent, a subtask, its next subtask.",
+        "properties": {
+          "due": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it has subtasks of its own."
+          },
+          "ref": {
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "description": "Empty while the hub has not read the task yet.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "title"
+        ],
+        "type": "object"
+      },
       "TaskList": {
         "properties": {
           "tasks": {
@@ -2161,6 +2370,26 @@
         "required": [
           "tasks",
           "truncated"
+        ],
+        "type": "object"
+      },
+      "TaskProgress": {
+        "description": "How far a parent task is: of the tasks at the ends of its subtask tree\n(a subtask without subtasks counts once; one with subtasks counts as\nits own), how many are done or cancelled. A closed subtask counts all\nof its own as done.",
+        "properties": {
+          "done": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "total"
         ],
         "type": "object"
       },
@@ -2232,6 +2461,26 @@
           "recently_done_truncated"
         ],
         "type": "object"
+      },
+      "TaskSize": {
+        "description": "A task's own effort (ADR 0022). It says nothing about subtasks: a\n`Feature` may have none, a `Quick` task may have several.",
+        "oneOf": [
+          {
+            "const": "quick",
+            "description": "Under 30 minutes.",
+            "type": "string"
+          },
+          {
+            "const": "session",
+            "description": "One block of 1–3 hours.",
+            "type": "string"
+          },
+          {
+            "const": "feature",
+            "description": "Several sessions.",
+            "type": "string"
+          }
+        ]
       },
       "TaskStatus": {
         "enum": [
@@ -2544,6 +2793,13 @@
               "null"
             ]
           },
+          "parent": {
+            "description": "Makes the task a subtask of this one (a key or ref in the same\ndatabase), at the end of its subtasks; `null` takes it out of its\nparent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "priority": {
             "anyOf": [
               {
@@ -2569,6 +2825,17 @@
             "description": "Other properties by name, as `tasks.get` shows them; `null` clears\none. See `databases.get` for which are writable.",
             "type": "object"
           },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task's size; `null` clears it."
+          },
           "status": {
             "anyOf": [
               {
@@ -2585,6 +2852,17 @@
             "description": "A status option by name (from the database's `statuses`), instead\nof `status`.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "subtasks": {
+            "default": null,
+            "description": "Replaces the subtasks with these, in this order (keys or refs in the\nsame database): reorders them, or adds and removes some. A task\nadded here leaves its old parent.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -3785,11 +4063,36 @@
             }
           },
           {
+            "description": "Only the subtasks of this task (a key or ref), in their order.",
+            "in": "query",
+            "name": "parent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "project",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Only tasks of this size.",
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskSize"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {
@@ -3799,6 +4102,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Only tasks that are not a subtask of another.",
+            "in": "query",
+            "name": "top_level",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],
@@ -3824,7 +4137,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Find tasks in the cache (open ones unless include_done)",
+        "summary": "Find tasks in the cache (open ones unless include_done), each with its size, parent task, subtasks and their progress",
         "tags": [
           "tasks"
         ],
@@ -3866,7 +4179,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Create a task the user asked for (through the outbox)",
+        "summary": "Create a task the user asked for, or a subtask of another (through the outbox)",
         "tags": [
           "tasks"
         ],
@@ -4102,7 +4415,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Change a task's title, status, priority, due date, assignees, project, other properties or page body (through the outbox)",
+        "summary": "Change a task's title, status, priority, due date, assignees, project, size, parent task, subtasks and their order, other properties or page body (through the outbox)",
         "tags": [
           "tasks"
         ],

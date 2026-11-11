@@ -29,10 +29,12 @@ use atrium_core::connector::{BodyEdit, TaskSink};
 use atrium_core::model::{
     ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
 };
+
 use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
 use atrium_store::outbox::Enqueued;
 use chrono::{NaiveDate, Utc};
 use chrono_tz::Tz;
+use family::Family;
 use uuid::Uuid;
 
 use crate::api::Api;
@@ -44,6 +46,7 @@ use crate::suggestions::GuessMeta;
 use crate::tasks::{Cache, KeyPrefix, SyncStatus, TaskFilter, valid_prefix};
 use crate::tokens::{Forbidden, Principal, Scope};
 
+pub mod family;
 pub mod meetings;
 
 /// Tasks returned by [`list_tasks`] without a `limit`, and at most.
@@ -152,21 +155,34 @@ fn item(api: &Api, t: &Task) -> TaskItem {
     TaskItem::new(t, api.hub.is_writable(&t.source.container.account))
 }
 
-/// Tasks as lists return them, each with its key and latest thread, and
-/// without their other properties.
+/// `item` with its parent, subtasks, progress and next subtask.
+fn with_family(item: TaskItem, f: Family) -> TaskItem {
+    TaskItem {
+        parent: f.parent,
+        subtasks: f.subtasks,
+        progress: f.progress,
+        next: f.next,
+        ..item
+    }
+}
+
+/// Tasks as lists return them, each with its key, latest thread and
+/// family, and without their other properties.
 fn items<'a>(api: &Api, tasks: impl IntoIterator<Item = &'a Task>) -> Result<Vec<TaskItem>> {
     let tasks: Vec<&Task> = tasks.into_iter().collect();
     let keys = api.tasks.keys_of(tasks.iter().map(|t| &t.source))?;
     let mut threads = api.handoffs.latest(tasks.iter().map(|t| &t.source))?;
+    let families = family::of(&api.tasks, &tasks)?;
     Ok(tasks
         .into_iter()
-        .map(|t| {
-            TaskItem {
+        .zip(families)
+        .map(|(t, f)| {
+            let item = TaskItem {
                 key: keys.get(&t.source).cloned(),
                 thread: threads.remove(&task_ref(&t.source)),
                 ..item(api, t)
-            }
-            .brief()
+            };
+            with_family(item, f).brief()
         })
         .collect())
 }
@@ -183,19 +199,30 @@ fn source_error(e: atrium_core::Error) -> Error {
     }
 }
 
-/// `item`'s key and latest thread, looked up off the async runtime.
+/// `item`'s key, latest thread and family, looked up off the async runtime.
 async fn with_key(api: &Api, mut item: TaskItem) -> Result<TaskItem> {
     let Some(source) = parse_task_ref(&item.task_ref) else {
         return Ok(item);
     };
     let (tasks, handoffs) = (api.tasks.clone(), api.handoffs.clone());
-    let (keys, threads) = db::blocking(move || -> anyhow::Result<_> {
-        Ok((tasks.keys_of([&source])?, handoffs.latest([&source])?))
+    let (keys, threads, family) = db::blocking(move || -> anyhow::Result<_> {
+        let family = match tasks.get(&source)? {
+            Some(t) => family::of(&tasks, &[&t])?.pop(),
+            None => None,
+        };
+        Ok((
+            tasks.keys_of([&source])?,
+            handoffs.latest([&source])?,
+            family,
+        ))
     })
     .await?;
     item.key = keys.into_values().next();
     item.thread = threads.into_values().next();
-    Ok(item)
+    Ok(match family {
+        Some(f) => with_family(item, f),
+        None => item,
+    })
 }
 
 fn me(api: &Api, reg: &Registry) -> Option<PersonId> {
@@ -333,6 +360,16 @@ pub fn list_tasks(api: &Api, p: &Principal, q: TaskListQuery) -> Result<TaskList
     };
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let project = q.project.filter(|p| !p.trim().is_empty());
+    let parent = match q.parent.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(r) => {
+            let source = resolve(&api.tasks, &accounts, r)?;
+            let Some(parent) = api.tasks.get(&source)? else {
+                return Err(Error::NotFound(format!("no task {r}")));
+            };
+            Some(parent)
+        }
+    };
     let filter = TaskFilter {
         accounts,
         exclude_projects: hidden_projects(api, q.include_archived, project.as_deref())?,
@@ -342,10 +379,18 @@ pub fn list_tasks(api: &Api, p: &Principal, q: TaskListQuery) -> Result<TaskList
         due_on_or_after: q.due_on_or_after,
         include_done: q.include_done,
         text: q.text,
+        size: q.size,
+        parent: parent.as_ref().map(|p| p.source.clone()),
+        top_level: q.top_level,
         limit: Some(limit + 1),
         ..TaskFilter::default()
     };
     let mut tasks = api.tasks.query(&filter)?;
+    // A parent's subtasks come in their order.
+    if let Some(p) = &parent {
+        let at = |t: &Task| p.subtasks.iter().position(|s| *s == t.source.external_id);
+        tasks.sort_by_key(|t| at(t).unwrap_or(usize::MAX));
+    }
     let truncated = tasks.len() > limit;
     tasks.truncate(limit);
     Ok(TaskList {
@@ -678,11 +723,13 @@ pub fn get_task(api: &Api, p: &Principal, r: &str) -> Result<TaskItem> {
         Some(t) => {
             let key = api.tasks.keys_of([&t.source])?.into_values().next();
             let thread = api.handoffs.latest([&t.source])?.into_values().next();
-            Ok(TaskItem {
+            let family = family::of(&api.tasks, &[&t])?.pop().unwrap_or_default();
+            let item = TaskItem {
                 key,
                 thread,
                 ..item(api, &t)
-            })
+            };
+            Ok(with_family(item, family))
         }
         None => Err(Error::NotFound(format!("no task {r}"))),
     }
@@ -730,11 +777,13 @@ pub fn handoff_task(api: &Api, p: &Principal, r: &str, req: HandoffRequest) -> R
     });
     // Answered like a write: the write scope is enough to see the task.
     let key = api.tasks.keys_of([&source])?.into_values().next();
-    Ok(TaskItem {
+    let family = family::of(&api.tasks, &[&task])?.pop().unwrap_or_default();
+    let item = TaskItem {
         key,
         thread: Some(thread),
         ..item(api, &task)
-    })
+    };
+    Ok(with_family(item, family))
 }
 
 /// A task's page body, read from its source now.
@@ -858,6 +907,8 @@ pub fn list_projects(api: &Api, p: &Principal, q: ProjectsQuery) -> Result<Proje
         project: t.project_id.clone(),
         writable,
         project_field: writable && t.project_field,
+        size_field: writable && t.size_field,
+        subtask_field: writable && t.subtask_field,
         people: if writable {
             t.people.clone()
         } else {
@@ -1197,9 +1248,38 @@ async fn written(api: &Api, outbox_id: i64, w: &Write) -> Result<Option<TaskItem
 pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Result<WriteResult> {
     may_write_somewhere(p)?;
     let reg = api.registry();
-    let Some(target) = target_of(&reg, req.database.as_deref(), req.project.as_deref())? else {
-        return bad("give a database (a ref from list_projects) or a project id");
+    let parent = match req.parent.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(r) => {
+            let (tasks, accounts, r_) = (api.tasks.clone(), reachable(api, p), r.to_owned());
+            let task = db::blocking(move || -> Result<Task> {
+                let s = resolve(&tasks, &accounts, &r_)?;
+                tasks
+                    .get(&s)?
+                    .ok_or_else(|| Error::NotFound(format!("no task {r_}")))
+            })
+            .await?;
+            Some(task)
+        }
     };
+    // A subtask goes in its parent's database.
+    let target = match &parent {
+        Some(parent) => match target_of(&reg, req.database.as_deref(), None)? {
+            Some(c) if c != parent.source.container => {
+                return bad(
+                    "a subtask goes in its parent's database: leave database out, or give the parent's",
+                );
+            }
+            _ => parent.source.container.clone(),
+        },
+        None => match target_of(&reg, req.database.as_deref(), req.project.as_deref())? {
+            Some(c) => c,
+            None => return bad("give a database (a ref from list_projects) or a project id"),
+        },
+    };
+    if req.size.is_some() || parent.is_some() {
+        check_links(&reg, &target, req.size.is_some(), parent.is_some())?;
+    }
     let account = target.account.clone();
     p.require(&Scope::TasksWrite(Some(account.clone())))?;
     let status_option = req
@@ -1220,8 +1300,13 @@ pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Re
         status_option,
         priority: req.priority,
         due: req.due,
-        project: req.project.filter(|p| !p.trim().is_empty()),
+        project: req
+            .project
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| parent.as_ref().and_then(|p| p.project.clone())),
         assignees: req.assignees,
+        size: req.size,
+        parent: parent.map(|p| p.source.external_id),
         body: req.body,
         source_link: req.source_link,
         properties: req.properties,
@@ -1284,6 +1369,58 @@ pub async fn update_task(
     if let Some(id) = &project {
         check_move(&api.registry(), &source.container, id)?;
     }
+    let links = req.parent.is_some() || req.subtasks.is_some();
+    if req.size.is_some() || links {
+        check_links(
+            &api.registry(),
+            &source.container,
+            req.size.is_some(),
+            links,
+        )?;
+    }
+    let (tasks, accounts, me) = (api.tasks.clone(), reachable(api, p), source.clone());
+    let (parent, subtasks) = (req.parent, req.subtasks);
+    let (parent, subtasks) = db::blocking(move || -> Result<_> {
+        let parent = match parent {
+            Some(Some(r)) => {
+                let p = in_database(&tasks, &accounts, &me.container, &r)?;
+                if lineage(&tasks, &p)?.contains(&me.external_id) {
+                    return bad(format!(
+                        "{} is this task or one of its subtasks: a task cannot be its own subtask",
+                        r.trim()
+                    ));
+                }
+                Some(Some(p.external_id))
+            }
+            Some(None) => Some(None),
+            None => None,
+        };
+        let subtasks = match subtasks {
+            Some(list) if list.len() > MAX_SUBTASKS => {
+                return bad(format!("at most {MAX_SUBTASKS} subtasks"));
+            }
+            Some(list) => {
+                let above = lineage(&tasks, &me)?;
+                let mut out: Vec<String> = Vec::new();
+                for r in &list {
+                    let s = in_database(&tasks, &accounts, &me.container, r)?;
+                    if above.contains(&s.external_id) {
+                        return bad(format!(
+                            "{} is this task or above it: a task cannot be its own subtask",
+                            r.trim()
+                        ));
+                    }
+                    if !out.contains(&s.external_id) {
+                        out.push(s.external_id);
+                    }
+                }
+                Some(out)
+            }
+            None => None,
+        };
+        Ok((parent, subtasks))
+    })
+    .await?;
     let status_option = req
         .status_option
         .map(|o| o.trim().to_owned())
@@ -1316,11 +1453,14 @@ pub async fn update_task(
         && !req.clear_due
         && req.assignees.is_none()
         && project.is_none()
+        && req.size.is_none()
+        && parent.is_none()
+        && subtasks.is_none()
         && req.properties.is_empty()
         && body.is_none()
     {
         return bad(
-            "nothing to change: give title, status, status_option, priority, due, clear_due, assignees, project, properties, body or append_body",
+            "nothing to change: give title, status, status_option, priority, due, clear_due, assignees, project, size, parent, subtasks, properties, body or append_body",
         );
     }
     let (tasks, c) = (api.tasks.clone(), source.container.clone());
@@ -1356,8 +1496,70 @@ pub async fn update_task(
         properties: req.properties,
         body,
         project,
+        size: req.size,
+        parent,
+        subtasks,
     };
     write(api, p, &account, "task.update", &w, &key).await
+}
+
+/// The most subtasks one write sets (Notion's limit for a relation).
+const MAX_SUBTASKS: usize = 100;
+
+/// Whether tasks in `container` can take a size, and a parent and
+/// subtasks, as asked.
+fn check_links(reg: &Registry, container: &ContainerRef, size: bool, links: bool) -> Result<()> {
+    let Some(target) = reg.target(container) else {
+        return bad("the task's database is not a writable, mapped task database");
+    };
+    if size && !target.size_field {
+        return Err(Error::Conflict(format!(
+            "{} has no size: its mapping does not map one",
+            target.name
+        )));
+    }
+    if links && !target.subtask_field {
+        return Err(Error::Conflict(format!(
+            "tasks in {} cannot have subtasks: its mapping does not map parent and subtasks",
+            target.name
+        )));
+    }
+    Ok(())
+}
+
+/// The task `r` names, which has to be in `container`: subtasks stay in
+/// their parent's database.
+fn in_database(
+    tasks: &Cache,
+    accounts: &[String],
+    container: &ContainerRef,
+    r: &str,
+) -> Result<SourceRef> {
+    let s = resolve(tasks, accounts, r)?;
+    if s.container != *container {
+        return bad(format!(
+            "{} is in another database: a subtask stays in its parent's database",
+            r.trim()
+        ));
+    }
+    Ok(s)
+}
+
+/// The page ids of `s` and of every task above it.
+fn lineage(tasks: &Cache, s: &SourceRef) -> Result<Vec<String>> {
+    let mut out = vec![s.external_id.clone()];
+    let mut at = s.clone();
+    for _ in 0..crate::tasks::MAX_DEPTH {
+        let Some(p) = tasks.get(&at)?.and_then(|t| t.parent) else {
+            break;
+        };
+        if out.contains(&p) {
+            break;
+        }
+        out.push(p.clone());
+        at.external_id = p;
+    }
+    Ok(out)
 }
 
 /// Whether a task in `container` can move to project `id`: the database
