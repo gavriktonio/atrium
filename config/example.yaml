@@ -82,3 +82,17 @@ kb:
     #   url: https://api.deepinfra.com/v1/openai
     #   model: Qwen/Qwen3-Embedding-0.6B
     #   key_env: ATRIUM_DEEPINFRA_KEY
+
+# Toggl Track entries mirrored into three Notion databases every 30 minutes
+# (ADR 0026): one row per entry, project metadata, and Day/Week/Month
+# summaries. Notion database ids (from their URLs); the account must be
+# writable.
+time_tracking:
+  toggl_token_env: ATRIUM_TOGGL_TOKEN
+  workspace: 1234567
+  notion_account: personal
+  entries: 00000000-0000-0000-0000-000000000001
+  projects: 00000000-0000-0000-0000-000000000002
+  summaries: 00000000-0000-0000-0000-000000000003
+  # window_days: 14     # every run also re-reads entries that started this far back
+  # weekly_days: 30     # once a week, this far back

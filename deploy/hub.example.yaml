@@ -39,6 +39,15 @@ notion: []
 #       calendar: <id>@group.calendar.google.com
 #       kinds: [meeting]
 
+# Toggl Track → Notion time tracking (ADR 0026, docs/components/time-tracking.md).
+# time_tracking:
+#   toggl_token_env: ATRIUM_TOGGL_TOKEN
+#   workspace: <Toggl workspace id>
+#   notion_account: personal
+#   entries: <Time Tracking Entries database id>
+#   projects: <Time Tracking Projects database id>
+#   summaries: <Time Tracking Summaries database id>
+
 # ai:
 #   # The Mac's tailnet IP (Ollama refuses other Host names), published with
 #   # `tailscale serve --bg --tcp 11434 tcp://localhost:11434` on the Mac.

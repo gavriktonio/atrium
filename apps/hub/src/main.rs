@@ -18,6 +18,7 @@ mod service;
 mod suggestions;
 mod sync;
 mod tasks;
+mod time_tracking;
 mod tokens;
 
 use std::path::{Path, PathBuf};
@@ -92,6 +93,9 @@ enum Command {
     /// Calendars: sync, status, the cached entries, the Google projection.
     #[command(subcommand)]
     Calendar(calendar::CalendarCommand),
+    /// Time tracking: Toggl entries mirrored into Notion (ADR 0026).
+    #[command(subcommand)]
+    Time(time_tracking::TimeCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -132,6 +136,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(meetings::MIGRATIONS)?;
     db.migrate(projects::MIGRATIONS)?;
     db.migrate(handoffs::MIGRATIONS)?;
+    db.migrate(time_tracking::MIGRATIONS)?;
     Ok(())
 }
 
@@ -270,6 +275,11 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
     let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone(), events));
 
     let mut jobs = vec![tokio::spawn(calendars.run())];
+    match time_tracking::TimeTracking::open(config, hub.clone(), db.clone(), timezone) {
+        Ok(Some(t)) => jobs.push(tokio::spawn(Arc::new(t).run())),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "time tracking unavailable"),
+    }
     if let Some(k) = knowledge {
         jobs.push(k.spawn(hub.clone(), registry.clone()));
     }
@@ -513,6 +523,17 @@ async fn main() -> anyhow::Result<ExitCode> {
                 timezone,
             )?;
             calendar::run(cmd, Arc::new(cals)).await?;
+        }
+        Some(Command::Time(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            let timezone = checks::timezone(&config).map_err(anyhow::Error::msg)?;
+            let hub = Arc::new(notion::Hub::open(config.clone(), &args.config, db.clone())?);
+            let tt = time_tracking::TimeTracking::open(&config, hub, db, timezone)?
+                .context("the config has no time_tracking section")?;
+            time_tracking::run(cmd, Arc::new(tt)).await?;
         }
         Some(Command::Kb(cmd)) => {
             std::fs::create_dir_all(&config.hub.data_dir)

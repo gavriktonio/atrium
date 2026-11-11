@@ -18,6 +18,7 @@
   - [Capture probe](capture-probe.md)
 - [Client and CLI](components/cli.md)
 - [Calendars and meetings](components/calendar.md)
+- [Time tracking](components/time-tracking.md)
 
 # Guides
 
@@ -53,6 +54,7 @@
   - [0023 Hand off tasks to T3](adr/0023-hand-off-to-t3.md)
   - [0024 Hand-off amendments](adr/0024-hand-off-amendments.md)
   - [0025 Hand off to another machine](adr/0025-hand-off-to-other-machines.md)
+  - [0026 Time tracking from Toggl](adr/0026-time-tracking-from-toggl.md)
 - [Open questions](open-questions.md)
 
 # Background

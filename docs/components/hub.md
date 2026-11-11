@@ -36,6 +36,7 @@ flowchart TB
     meet[("meeting cache<br/>meetings.rs")]
     kb[("knowledge base<br/>knowledge.rs → atrium-kb")]
     outbox[("outbox + audit log<br/>atrium-store")]
+    tt[("time entries mirror<br/>time_tracking.rs")]
   end
   subgraph bg["Background loops (serve)"]
     sync["task sync, 60 s<br/>sync.rs"]
@@ -43,6 +44,7 @@ flowchart TB
     flush["outbox flush, 1 min"]
     ingest["knowledge ingest, 6 h"]
     cal["calendars, 60 s<br/>calendar.rs"]
+    time["time tracking, 30 min<br/>time_tracking.rs"]
   end
   ops -. "mounts" .-> rest & sse
   ops -. "names" .-> mcp
@@ -53,6 +55,8 @@ flowchart TB
   flush --> outbox
   ingest --> kb
   cal --> meet & outbox
+  time --> tt & outbox
+  time -- "read" --> toggl["Toggl Track"]
   outbox -- "notion.rs, calendar.rs" --> notion["Notion"]
   outbox -- "calendar.rs" --> google["Google Calendar"]
   sync -- "read-only" --> notion
@@ -243,6 +247,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `meetings/0001_cache`, `meetings/0002_projection` | meeting cache and the Google projection ([calendars](calendar.md)) |
 | `projects/0001_archived` | archived projects |
 | `handoffs/0001_init`, `handoffs/0002_machines` | tasks handed off to T3 threads; machines, project repositories and hand-off jobs |
+| `time/0001_init` | the Toggl entries mirror and the sync cursor ([time tracking](time-tracking.md)) |
 
 ## CLI
 
@@ -260,6 +265,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `registry` | what the capture form will offer |
 | `kb ingest\|search\|stats` | the knowledge base |
 | `calendar sync\|status\|list\|project\|flush` | calendars and the Google projection ([calendars](calendar.md)) |
+| `time sync [--dry-run] [--days N]\|status` | Toggl → Notion time tracking ([time tracking](time-tracking.md)) |
 
 ## Related
 

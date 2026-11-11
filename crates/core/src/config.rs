@@ -19,6 +19,8 @@ pub struct Config {
     pub google: Vec<GoogleAccount>,
     pub ai: Option<AiConfig>,
     pub kb: Option<KbConfig>,
+    /// Toggl Track entries mirrored into Notion (M7, ADR 0026).
+    pub time_tracking: Option<TimeTracking>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +137,40 @@ fn default_future_days() -> u32 {
     120
 }
 
+/// Toggl Track → Notion time tracking (ADR 0026): entries, project
+/// metadata and Day/Week/Month summaries in three Notion databases.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeTracking {
+    /// Env var holding the Toggl Track API token.
+    pub toggl_token_env: String,
+    /// The Toggl workspace id.
+    pub workspace: i64,
+    /// The Notion account the three databases are in; it must be writable.
+    pub notion_account: String,
+    /// Notion database (or data source) ids: one row per Toggl entry ...
+    pub entries: String,
+    /// ... one per Toggl project ...
+    pub projects: String,
+    /// ... and one per project and day, week and month.
+    pub summaries: String,
+    /// How many days back every run reads entries by start date, next to
+    /// the entries changed since the last run.
+    #[serde(default = "default_window_days")]
+    pub window_days: u32,
+    /// Once a week a run reads this many days back instead.
+    #[serde(default = "default_weekly_days")]
+    pub weekly_days: u32,
+}
+
+fn default_window_days() -> u32 {
+    14
+}
+
+fn default_weekly_days() -> u32 {
+    30
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiConfig {
@@ -230,6 +266,14 @@ impl Config {
                 }
             }
         }
+        if let Some(t) = &config.time_tracking
+            && !config.notion.iter().any(|n| n.id == t.notion_account)
+        {
+            return Err(Error::Config(format!(
+                "time_tracking names unknown notion account {:?}",
+                t.notion_account
+            )));
+        }
         Ok(config)
     }
 
@@ -249,6 +293,11 @@ impl Config {
         if let Some(kb) = &self.kb {
             names.extend(kb.embedders.iter().filter_map(|e| e.key_env.as_deref()));
         }
+        names.extend(
+            self.time_tracking
+                .as_ref()
+                .map(|t| t.toggl_token_env.as_str()),
+        );
         names
     }
 }
@@ -275,9 +324,12 @@ mod tests {
                 "ATRIUM_NOTION_PERSONAL_TOKEN",
                 "ATRIUM_NOTION_WORK_TOKEN",
                 "ATRIUM_GOOGLE_PERSONAL_KEY",
-                "ATRIUM_OPENAI_API_KEY"
+                "ATRIUM_OPENAI_API_KEY",
+                "ATRIUM_TOGGL_TOKEN"
             ]
         );
+        let t = c.time_tracking.as_ref().unwrap();
+        assert_eq!((t.window_days, t.weekly_days), (14, 30));
         let g = &c.google[0];
         let p = g.projection.as_ref().unwrap();
         assert!(g.writable);
@@ -325,6 +377,14 @@ mod tests {
             "{base}google: [{{ id: g, credentials_env: K, writable: true, projection: {{ calendar: c, accounts: [work] }} }}]\n"
         );
         assert!(Config::from_yaml(&ok).is_ok());
+    }
+
+    #[test]
+    fn time_tracking_needs_a_known_notion_account() {
+        let yaml = "hub: { bind: 127.0.0.1:7410, data_dir: d }\nnotion: [{ id: work, token_env: N }]\ntime_tracking: { toggl_token_env: T, workspace: 1, notion_account: home, entries: a, projects: b, summaries: c }\n";
+        let err = Config::from_yaml(yaml).unwrap_err();
+        assert!(err.to_string().contains("unknown notion account"), "{err}");
+        assert!(Config::from_yaml(&yaml.replace("home", "work")).is_ok());
     }
 
     #[test]

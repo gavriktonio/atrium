@@ -146,7 +146,8 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 
 ## M7: Migrate from Hermes
 - [ ] Notion Tasks webhook relay → Atrium (adds a narrow public ingress)
-- [ ] Toggl → Notion time-tracking sync → Atrium job, with `time_entries.*` operations for reads and writes
+- [x] Toggl → Notion time-tracking sync → Atrium job ([ADR 0026](adr/0026-time-tracking-from-toggl.md), [time tracking](components/time-tracking.md))
+- [ ] `time_entries.*` operations for reads (TAS-229)
 - [ ] Turn off the Hermes versions once Atrium's are verified
 
 ## M8: Email
