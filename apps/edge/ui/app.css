@@ -866,3 +866,86 @@ button.cell:disabled:hover { background: none; }
 .sctl .pedit input { border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--fg); font: 12.5px var(--mono); padding: 4px 8px; width: min(300px, 46vw); outline: 0; }
 .sctl .pedit input:focus { border-color: var(--accent); }
 .sfile { word-break: break-all; }
+/* ---------- sizes and subtasks (ADR 0022) ---------- */
+/* The status icon: shape = size, fill = progress, a parent's open count at its corner. */
+.ico-b { width: 22px; height: 22px; border: 0; background: none; padding: 0; flex: none; display: inline-grid; place-items: center; border-radius: 5px; color: inherit; }
+.ico-b svg.ico { width: 19px !important; height: 19px !important; overflow: visible; }
+.ico-b.sm { width: 18px; height: 18px; }
+.ico-b.sm svg.ico { width: 15px !important; height: 15px !important; }
+button.ico-b:hover:not(:disabled) { background: var(--hover); }
+button.ico-b:disabled { cursor: default; opacity: 0.75; }
+.ico-b.ready svg { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 70%, transparent)); }
+.pill .ico-b, .mi .ico-b, .crumbtag .ico-b { width: auto; height: auto; }
+.crumbtag .ico-b svg.ico { width: 11px !important; height: 11px !important; }
+.narrow .row > .ico-b { position: relative; }
+.narrow .row > .ico-b::before { content: ""; position: absolute; inset: -12px -10px; }
+/* A parent row: the title a touch heavier, a fold chevron and d/n after it. */
+.row.feat .rtitle { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.row.feat .rtitle .tt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; border-radius: 3px; }
+.row.feat .rtitle .tt:hover { text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 2px; }
+.fold { border: 0; background: none; padding: 1px 5px 1px 3px; border-radius: 4px; color: var(--muted); display: inline-flex; align-items: center; gap: 3px; font: 500 11.5px var(--sans); font-variant-numeric: tabular-nums; flex: none; }
+.fold:hover { background: var(--hover); color: var(--fg); }
+.fold svg { width: 10px; height: 10px; transition: transform 0.12s; }
+.fold.open svg { transform: rotate(90deg); }
+.minibar { width: 46px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--fg) 9%, transparent); overflow: hidden; flex: none; display: inline-block; }
+.minibar i { display: block; height: 100%; background: var(--accent); }
+.rmeta .next { color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rmeta .next b { font-weight: 600; color: var(--fg); }
+/* Subtasks under their parent: 26 px per level, with a faint guide line. */
+.row.kid { padding-left: calc(14px + var(--d) * 26px); }
+.row.kid::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(24px + (var(--d) - 1) * 26px); border-left: 1px solid var(--line); }
+.row.kid .rtitle { font-size: 13px; }
+.row.kidmore { padding-top: 5px; padding-bottom: 6px; color: var(--muted); font-size: 12px; }
+.row.kidmore:hover { color: var(--fg); }
+.compact .row.kidmore { padding-top: 4px; padding-bottom: 4px; }
+.crumbtag { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11.5px; overflow: hidden; max-width: 220px; text-overflow: ellipsis; white-space: nowrap; }
+/* The pane: the crumb climbs, Subtasks between the properties and the notes. */
+.pcrumb { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.pcrumb .sep { color: var(--faint); flex: none; }
+.pcrumb .lnk { min-width: 0; max-width: 180px; }
+.pill .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.steps { margin: 18px 0 0; }
+.steps h4 { margin: 0 0 6px; display: flex; align-items: center; gap: 10px; font-size: 10.5px; }
+.steps h4 .minibar { flex: 1; max-width: 120px; width: auto; }
+.steps h4 .pc { letter-spacing: 0; text-transform: none; font-weight: 500; color: var(--muted); }
+.steps h4 .mini { letter-spacing: 0; text-transform: none; font-weight: 500; }
+.slist { border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.srow { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 2px; padding-left: calc(2px + var(--d, 0) * 22px); border-top: 1px solid var(--line2); background: var(--surface); font-size: 13px; min-height: 32px; }
+.srow:first-child { border-top: 0; }
+.srow:hover { background: var(--hover); }
+.srow .grip { width: 16px; height: 20px; color: var(--faint); opacity: 0; cursor: grab; display: grid; place-items: center; flex: none; }
+.srow:hover .grip { opacity: 1; }
+.srow .grip svg { width: 12px; height: 12px; }
+.srow .stt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: none; padding: 2px 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.srow .stt:hover { text-decoration: underline; text-decoration-color: var(--line); }
+.srow.feat .stt { font-weight: 600; }
+.srow.done .stt { text-decoration: line-through; color: var(--muted); }
+.srow.done { background: color-mix(in srgb, var(--fg) 2%, var(--surface)); }
+.srow .tagn { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; flex: none; }
+.srow .nexttag { font-size: 10px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); background: var(--sel); border-radius: 3px; padding: 1px 6px; flex: none; }
+.srow.dragging { opacity: 0.4; }
+.srow.over { box-shadow: inset 0 2px 0 var(--accent); }
+.sadd { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 22px; border-top: 1px solid var(--line2); background: var(--bg); }
+.slist > .sadd:first-child { border-top: 0; }
+.sadd svg { width: 13px; height: 13px; color: var(--faint); flex: none; }
+.sadd input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; font: inherit; font-size: 13px; color: var(--fg); }
+.sadd input::placeholder { color: var(--faint); }
+.sadd kbd { font-size: 10.5px; color: var(--faint); }
+.mdempty.subadd { margin-top: 16px; display: flex; align-items: center; gap: 8px; }
+.mdempty.subadd svg { width: 14px; height: 14px; }
+.promote { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 5px; background: var(--sel); font-size: 12.5px; margin-bottom: 8px; }
+.promote svg { width: 15px; height: 15px; color: var(--accent); margin-top: 1px; flex: none; }
+.promote .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.btn.sm { padding: 3px 9px; font-size: 12px; }
+.narrow .srow { min-height: 44px; }
+.narrow .srow .grip { display: none; }
+/* A parent on the board: one card with its progress and next subtask. */
+.card .ct { display: flex; gap: 7px; align-items: flex-start; }
+.card .ct .ico-b { margin-top: -1px; }
+.card.feat .ct { font-weight: 600; }
+.card .cprog { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.card .cprog .minibar { flex: 1; width: auto; }
+.card .next { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tchip .ico-b { width: auto; height: auto; }
+/* Pickers with a search field: taller, and the field stays on top. */
+.pop .pin input { width: 100%; }

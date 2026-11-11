@@ -1354,6 +1354,8 @@ mod tests {
                 project_id: Some("pixengine".into()),
                 key_prefix: None,
                 project_field: false,
+                size_field: false,
+                subtask_field: false,
             }],
             read_only: vec![],
             discovered: vec![],

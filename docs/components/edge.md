@@ -96,10 +96,25 @@ Calendar merges the month views it shows.
   group) does it; while a task is dragged, the projects it cannot go to
   are greyed out with the reason. "Move to project…" does the same from
   the menu, the pane and the M key.
-- The status box steps a task forward (To do → In progress → Done) and
+- The status icon steps a task forward (To do → In progress → Done) and
   Shift-click steps back. A task finished here moves at once to Done
   today, to the folded Done group of a list grouped by status, or to the
   board's Done column; other lists drop it.
+- **Sizes and subtasks** ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)):
+  a task's status icon (`ui/app/sizes.js`) has its size's shape (bolt,
+  block, mountain, a dashed circle without one), fills from the bottom as
+  it gets done and, on a parent task, shows how many subtasks are open. A
+  parent row shows "d/n subtasks", a progress bar and "Next: …"; a click
+  on the row (or →/←) folds its open subtasks under it, its title opens
+  it, and its icon marks it done once every subtask is. A list never
+  repeats a subtask whose parent it shows; a subtask alone names its
+  parent. The project page lists its parent tasks first ("With
+  subtasks"), the board shows a parent as one card, and the pane has Size,
+  Part of and a Subtasks section (`ui/app/subtasks.js`): drag to reorder
+  (`dash_update_task` with `subtasks`), add one inline, add an existing
+  task, turn the notes' to-dos into subtasks. Finishing a parent's last
+  open subtask offers to finish the parent. The row menu has "Make a
+  subtask of…", "Add subtasks" and "Move out of its parent".
 - Search (⌘K) and the task lists' filter match a task's title or its key
   (`TAS-12`); an exact key comes first in ⌘K, which also shows the key
   beside the project.

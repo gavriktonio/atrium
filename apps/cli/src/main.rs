@@ -39,7 +39,7 @@ use atrium_core::api::{
     TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest, UpdateProjectRequest,
     UpdateTaskRequest,
 };
-use atrium_core::model::{EventKind, Priority, TaskStatus};
+use atrium_core::model::{EventKind, Priority, TaskSize, TaskStatus};
 use atrium_core::suggestion::SuggestionStatus;
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -222,6 +222,15 @@ struct ListArgs {
     /// Part of the title (case-insensitive).
     #[arg(long)]
     text: Option<String>,
+    /// Only tasks of this size: quick, session or feature.
+    #[arg(long, value_parser = parse_enum::<TaskSize>)]
+    size: Option<TaskSize>,
+    /// Only the subtasks of this task (a key or ref), in their order.
+    #[arg(long)]
+    parent: Option<String>,
+    /// Only tasks that are not a subtask of another.
+    #[arg(long)]
+    top_level: bool,
     /// How many (default 50, at most 200).
     #[arg(long)]
     limit: Option<usize>,
@@ -303,6 +312,14 @@ struct CreateArgs {
     /// "In review".
     #[arg(long)]
     status_option: Option<String>,
+    /// quick (under 30 min), session (one 1-3 h block) or feature (several
+    /// sessions); where the database has `size_field`.
+    #[arg(long, value_parser = parse_enum::<TaskSize>)]
+    size: Option<TaskSize>,
+    /// Create it as a subtask of this task (a key or ref): it goes in the
+    /// parent's database and project.
+    #[arg(long)]
+    parent: Option<String>,
     #[command(flatten)]
     props: PropArgs,
 }
@@ -379,6 +396,23 @@ struct UpdateArgs {
     /// where its database has `project_field`.
     #[arg(long)]
     project: Option<String>,
+    /// quick, session or feature.
+    #[arg(long, value_parser = parse_enum::<TaskSize>, conflicts_with = "clear_size")]
+    size: Option<TaskSize>,
+    /// Remove the size.
+    #[arg(long)]
+    clear_size: bool,
+    /// Make it a subtask of this task (a key or ref in the same database).
+    #[arg(long, conflicts_with = "no_parent")]
+    parent: Option<String>,
+    /// Take it out of its parent task.
+    #[arg(long)]
+    no_parent: bool,
+    /// Replace its subtasks with these keys or refs, in this order
+    /// (comma-separated): reorders them, or adds and removes some. List
+    /// every subtask that should stay.
+    #[arg(long, value_delimiter = ',', num_args = 1..)]
+    subtasks: Option<Vec<String>>,
     #[command(flatten)]
     props: PropArgs,
     /// Replace the page body with this Markdown (see `atrium tasks body`).
@@ -782,15 +816,28 @@ fn task_table(tasks: &[TaskItem], ids: &[String], notes: &[String]) -> String {
 }
 
 /// A header and one tab-separated line per task. A project column appears
-/// when the tasks span several projects; `extra` adds a named column
-/// before the title. The Notion link comes last, so agents can link the
-/// tasks they name.
+/// when the tasks span several projects, `size`, `parent` and `subtasks`
+/// (done/all) when any task has one; `extra` adds a named column before
+/// the title. The Notion link comes last, so agents can link the tasks
+/// they name.
 fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])>) -> Vec<String> {
     let projects: BTreeSet<_> = tasks.iter().map(|t| t.project.as_deref()).collect();
     let with_project = projects.len() > 1;
+    let with_size = tasks.iter().any(|t| t.size.is_some());
+    let with_parent = tasks.iter().any(|t| t.parent.is_some());
+    let with_subtasks = tasks.iter().any(|t| t.progress.is_some());
     let mut head = vec!["id", "status", "priority", "due", "assignees", "updated"];
     if with_project {
         head.push("project");
+    }
+    if with_size {
+        head.push("size");
+    }
+    if with_parent {
+        head.push("parent");
+    }
+    if with_subtasks {
+        head.push("subtasks");
     }
     if let Some((name, _)) = extra {
         head.push(name);
@@ -808,6 +855,22 @@ fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])
         ];
         if with_project {
             row.push(cell(t.project.as_deref().unwrap_or_default()));
+        }
+        if with_size {
+            row.push(cell(&t.size.as_ref().map(api_name).unwrap_or_default()));
+        }
+        if with_parent {
+            let p = t.parent.as_ref();
+            row.push(cell(
+                p.map_or("", |p| p.key.as_deref().unwrap_or(&p.task_ref)),
+            ));
+        }
+        if with_subtasks {
+            row.push(cell(
+                &t.progress
+                    .map(|p| format!("{}/{}", p.done, p.total))
+                    .unwrap_or_default(),
+            ));
         }
         if let Some((_, values)) = extra {
             row.push(cell(values.get(i).map_or("", String::as_str)));
@@ -1000,6 +1063,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 include_done: a.include_done,
                 include_archived: a.include_archived,
                 text: a.text,
+                size: a.size,
+                parent: a.parent,
+                top_level: a.top_level,
                 limit: a.limit,
             };
             let list = hub.list_tasks(&q).await?;
@@ -1067,6 +1133,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 priority: d.priority,
                 due: d.due,
                 assignees: d.assignees,
+                size: a.size,
+                parent: a.parent,
                 body,
                 source_link: d.source_link,
                 properties,
@@ -1094,6 +1162,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 clear_due: a.clear_due,
                 assignees: (a.clear_assignees || !a.assignees.is_empty()).then_some(a.assignees),
                 project: a.project,
+                size: if a.clear_size {
+                    Some(None)
+                } else {
+                    a.size.map(Some)
+                },
+                parent: if a.no_parent {
+                    Some(None)
+                } else {
+                    a.parent.map(Some)
+                },
+                subtasks: a.subtasks,
                 properties: a.props.properties()?,
                 body,
                 body_version: a.body_version,
@@ -1577,6 +1656,28 @@ mod tests {
         );
         assert!(table.contains("\tlife\tLaundry\t"), "{table}");
         assert_eq!(task_table(&[], &[], &[]), "# no tasks match");
+
+        let family = [
+            task(
+                "p1",
+                "Pack",
+                json!({"key": "TAS-1", "size": "quick", "progress": {"done": 1, "total": 3}}),
+            ),
+            task(
+                "k1",
+                "Charger",
+                json!({"key": "TAS-2", "parent": {"ref": "notion:work:db:p1", "key": "TAS-1", "title": "Pack"}}),
+            ),
+        ];
+        let table = task_table(&family, &table_ids(&family), &[]);
+        assert!(
+            table.starts_with(
+                "id\tstatus\tpriority\tdue\tassignees\tupdated\tsize\tparent\tsubtasks\ttitle\turl\n"
+            ),
+            "{table}"
+        );
+        assert!(table.contains("\tquick\t-\t1/3\tPack\t"), "{table}");
+        assert!(table.contains("\t-\tTAS-1\t-\tCharger"), "{table}");
     }
 
     #[test]

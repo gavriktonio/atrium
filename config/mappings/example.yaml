@@ -8,6 +8,12 @@ fields:
   due:      { property: "Deadline" }
   project:  { property: "Project", relation: projects }
   assignee: { property: "Owner", people: true }
+  # Optional (ADR 0022): the task's own effort, and Notion's sub-items
+  # (the database's self-relation, both sides). Leave them out where the
+  # database has no such properties.
+  size:     { property: "Size", values: { "Quick": quick, "Session": session, "Feature": feature } }
+  parent:   { property: "Parent item" }
+  subtasks: { property: "Sub-items" }
 passthrough: ["Sprint", "Estimate"]
 # Optional: the prefix of this database's task keys (VOP-42). 1-6 letters;
 # derived from the database's name when absent (ADR 0015).

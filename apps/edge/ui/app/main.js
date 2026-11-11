@@ -59,7 +59,8 @@ import { Today } from "./today.js";
  * @typedef {import("./newtask.js").Preset} Preset
  * @typedef {import("./calendar.js").CalState} CalState
  * @typedef {{ msg: string, undo: () => void, write?: string, created?: string }} UndoEntry
- * @typedef {{ msg: string, entry?: UndoEntry, open?: string, bad?: boolean, at: number, ms: number, paused?: number }} Toast
+ * @typedef {{ label: string, run: () => void }} ToastAction
+ * @typedef {{ msg: string, entry?: UndoEntry, open?: string, action?: ToastAction, bad?: boolean, at: number, ms: number, paused?: number }} Toast
  */
 
 /** How long a message with Undo stays, and how long a held write waits. */
@@ -107,6 +108,10 @@ function inverseOf(t, c) {
     if (!t.project) return null;
     inv.project = t.project;
   }
+  if (c.size !== undefined) inv.size = t.size ?? null;
+  // Back to its old parent, at the end of its subtasks.
+  if (c.parent !== undefined) inv.parent = t.parent?.ref ?? null;
+  if (c.subtasks !== undefined) inv.subtasks = (t.subtasks ?? []).map((l) => l.ref);
   if (c.properties) {
     inv.properties = {};
     for (const k of Object.keys(c.properties)) inv.properties[k] = t.properties?.[k] ?? null;
@@ -132,6 +137,8 @@ function App() {
   const [lists, setLists] = useState(/** @type {Record<string, ListState>} */ ({ tasks: newList(), project: newList({ scope: "all" }) }));
   const [scopes, setScopes] = useState(/** @type {{ today: Scope, review: Scope }} */ ({ today: "mine", review: "all" }));
   const [collapsed, setCollapsed] = useState(/** @type {Set<string>} */ (new Set()));
+  // Parent tasks whose subtasks show under them in the lists; folded by default.
+  const [unfolded, setUnfolded] = useState(/** @type {Set<string>} */ (new Set()));
   const [expanded, setExpanded] = useState(/** @type {Set<string>} */ (new Set()));
   const [cal, setCalState] = useState(/** @type {CalState} */ ({ mode: "week", week: localToday(), day: localToday() }));
   const [menu, setMenu] = useState(/** @type {MenuReq|null} */ (null));
@@ -181,12 +188,13 @@ function App() {
   };
   /**
    * An action's message, with Undo when `undo` is given (and ⌘Z behind it).
-   * @param {string} msg @param {(() => void)|null} undo @param {{ open?: string, write?: string }} [o]
+   * @param {string} msg @param {(() => void)|null} undo @param {{ open?: string, write?: string, action?: ToastAction }} [o]
    * @returns {UndoEntry|null}
    */
   const act = (msg, undo, o = {}) => {
     if (!undo) {
-      say(msg);
+      if (o.action) setToast({ msg, action: o.action, at: Date.now(), ms: UNDO_MS });
+      else say(msg);
       return null;
     }
     /** @type {UndoEntry} */
@@ -194,7 +202,7 @@ function App() {
     history.current.push(entry);
     if (history.current.length > 30) history.current.shift();
     if (o.write) byWrite.current.set(o.write, entry);
-    setToast({ msg, entry, open: o.open, at: Date.now(), ms: UNDO_MS });
+    setToast({ msg, entry, open: o.open, action: o.action, at: Date.now(), ms: UNDO_MS });
     return entry;
   };
   /** @param {UndoEntry|undefined} u */
@@ -495,14 +503,14 @@ function App() {
   };
 
   // ---- Writes, each with its Undo ----
-  /** @param {TaskItem} t @param {UpdateTaskRequest} change @param {string} msg @param {UpdateTaskRequest|null} [inverse] */
-  const change = (t, change, msg, inverse) => {
+  /** @param {TaskItem} t @param {UpdateTaskRequest} change @param {string} msg @param {UpdateTaskRequest|null} [inverse] @param {ToastAction} [action] */
+  const change = (t, change, msg, inverse, action) => {
     if (!t.writable) {
       say("This task's account is read-only in Atrium.", true);
       return;
     }
     const inv = inverse === undefined ? inverseOf(t, change) : inverse;
-    const entry = act(inv ? msg : `${msg}${inverse === undefined && change.priority ? " (Atrium cannot clear a priority, so no Undo)" : ""}`, inv ? () => api.updateTask(t.ref, inv).catch((e) => say(message(e), true)) : null);
+    const entry = act(inv ? msg : `${msg}${inverse === undefined && change.priority ? " (Atrium cannot clear a priority, so no Undo)" : ""}`, inv ? () => api.updateTask(t.ref, inv).catch((e) => say(message(e), true)) : null, { action });
     api.updateTask(t.ref, change).then(
       (id) => entry && ((entry.write = id), byWrite.current.set(id, entry)),
       (e) => say(message(e), true),
@@ -519,7 +527,7 @@ function App() {
     if (to === "done") kept.current.set(t.ref, { was: t.status ?? "todo", option: t.status_option ?? null, task: { ...t, status: "done", status_option: null, updated_at: new Date().toISOString() }, day: today });
     else kept.current.delete(t.ref);
     bump((n) => n + 1);
-    change(t, { status: to }, msg, was);
+    change(t, { status: to }, msg, was, to === "done" ? lastOf(t) : undefined);
     const entry = history.current[history.current.length - 1];
     if (entry?.msg === msg) {
       const undo = entry.undo;
@@ -529,6 +537,17 @@ function App() {
         undo();
       };
     }
+  };
+  /**
+   * Finishing a parent's last open subtask offers to finish the parent.
+   * @param {TaskItem} t @returns {ToastAction|undefined}
+   */
+  const lastOf = (t) => {
+    const p = t.parent ? m.task(t.parent.ref) : undefined;
+    if (!p || !isOpen(p.status) || !p.writable) return undefined;
+    const others = (p.subtasks ?? []).filter((l) => l.ref !== t.ref);
+    if (!others.every((l) => !isOpen((m.task(l.ref) ?? l).status ?? "todo"))) return undefined;
+    return { label: `Mark “${short(p.title, 22)}” done`, run: () => finish(p) };
   };
   /** The status box: To do → In progress → Done; Shift steps back. @param {TaskItem} t @param {boolean} [back] */
   const tick = (t, back = false) => {
@@ -656,16 +675,43 @@ function App() {
     return n ? { kind: "suggestion", id: n.id } : null;
   };
 
-  /** @param {import("../types/views").CreateTaskRequest} req @param {string} project */
-  const createTask = async (req, project) => {
+  /**
+   * Creates a task, with Undo. A new task shows under "Just added" unless
+   * `fresh` is false (a subtask added in its parent's pane).
+   * @param {import("../types/views").CreateTaskRequest} req @param {string|null|undefined} project @param {{ fresh?: boolean, msg?: string }} [o]
+   */
+  const createTask = async (req, project, o = {}) => {
     const id = await api.createTask(req);
-    setFresh((f) => [...f, { id }]);
+    const fresh = o.fresh !== false;
+    if (fresh) setFresh((f) => [...f, { id }]);
     /** @type {UndoEntry|null} */
-    const entry = act(conn.reachable === false ? `Saved on this device: ${short(req.title, 30)}` : `Created in ${m.project(project).name}: ${short(req.title, 30)}`, () => {
+    const entry = act(conn.reachable === false ? `Saved on this device: ${short(req.title, 30)}` : o.msg ?? `Created in ${m.project(project).name}: ${short(req.title, 30)}`, () => {
       setFresh((f) => f.filter((x) => x.id !== id));
       if (entry?.created) api.deleteTask(entry.created).catch((e) => say(message(e), true));
       else say("Still being created; delete it from its pane in a moment.", true);
-    }, { write: id, open: id });
+    }, { write: id, open: fresh ? id : undefined });
+    return id;
+  };
+  /**
+   * The notes' to-dos as subtasks, in order (done ones done), and the notes
+   * without them; one Undo deletes them again and puts the notes back.
+   * @param {TaskItem} t @param {{ title: string, done: boolean }[]} items @param {{ markdown: string, version: string, was: string }} body
+   */
+  const makeSubtasks = async (t, items, body) => {
+    /** @type {UndoEntry[]} */
+    const made = [];
+    for (const it of items) {
+      const id = await api.createTask({ title: it.title, parent: t.ref, status: it.done ? "done" : undefined });
+      /** @type {UndoEntry} */
+      const e = { msg: "", undo: () => {}, write: id };
+      byWrite.current.set(id, e);
+      made.push(e);
+    }
+    api.updateTask(t.ref, { body: body.markdown, body_version: body.version }).catch((e) => say(message(e), true));
+    act(`${items.length} ${items.length === 1 ? "to-do is a subtask" : "to-dos are subtasks"} now`, () => {
+      for (const e of made) if (e.created) api.deleteTask(e.created).catch((x) => say(message(x), true));
+      api.updateTask(t.ref, { body: body.was }).catch((x) => say(message(x), true));
+    });
   };
 
   const refresh = () => {
@@ -685,6 +731,15 @@ function App() {
     menu: (req) => setMenu((cur) => (cur && cur.kind === req.kind && cur.ref === req.ref && cur.at === req.at && req.at instanceof HTMLElement ? null : req)),
     closeMenu: () => setMenu(null),
     change, tick, finish, start, remove, move, archive, drag, setDrag, updateMeeting, deleteMeeting,
+    unfolded,
+    fold: (ref, open) => setUnfolded((u) => {
+      const n = new Set(u);
+      if (open ?? !n.has(ref)) n.add(ref);
+      else n.delete(ref);
+      return n;
+    }),
+    create: (req, o) => createTask(req, req.project ?? null, o).catch((e) => (say(message(e), true), null)),
+    makeSubtasks: (t, items, body) => void makeSubtasks(t, items, body).catch((e) => say(message(e), true)),
     newTask: (preset) => {
       setMenu(null);
       setPalette(false);
@@ -940,6 +995,7 @@ function App() {
         onMouseLeave=${() => t.paused && setToast({ ...t, at: t.at + (Date.now() - t.paused), paused: undefined })}>
       <span>${t.msg}</span>
       ${t.open && freshOpen(t.open) && html`<button onClick=${() => { const r = freshOpen(t.open ?? ""); if (r) select({ kind: "task", ref: r }); }}>Open</button>`}
+      ${t.action && html`<button onClick=${() => { const a = t.action; setToast(null); a?.run(); }}>${t.action.label}</button>`}
       ${t.entry && html`<button onClick=${() => undoEntry(t.entry)}>Undo</button><i class="bar" style=${`--ms:${t.ms}ms;animation-delay:-${(t.paused ?? Date.now()) - t.at}ms;animation-play-state:${t.paused ? "paused" : "running"}`}></i>`}
     </div>`;
   /** The task a "Just added" message opens, once it has a ref. @param {string} writeId */

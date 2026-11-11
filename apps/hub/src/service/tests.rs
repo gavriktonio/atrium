@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use atrium_core::config::Config;
 use atrium_core::model::{
-    ContainerRef, Identity, Person, Priority, Project, SourceRef, Task, TaskStatus,
+    ContainerRef, Identity, Person, Priority, Project, SourceRef, Task, TaskSize, TaskStatus,
 };
 use atrium_notion::client::ClientOptions;
 use atrium_notion::content::{RenderLimits, Rendered};
@@ -73,6 +73,9 @@ fn task(c: &ContainerRef, id: &str, title: &str, due: Option<NaiveDate>) -> Task
         due,
         project: None,
         assignees: vec!["anton".into()],
+        size: None,
+        parent: None,
+        subtasks: vec![],
         url: None,
         updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
         created_at: None,
@@ -362,6 +365,8 @@ async fn setup() -> Setup {
             project_id: Some("home".into()),
             key_prefix: None,
             project_field: true,
+            size_field: true,
+            subtask_field: true,
         }],
         read_only: vec![Target {
             container: work.clone(),
@@ -371,6 +376,8 @@ async fn setup() -> Setup {
             project_id: Some("harbor".into()),
             key_prefix: None,
             project_field: false,
+            size_field: false,
+            subtask_field: false,
         }],
         discovered: vec![],
         refreshed_at: Some(Utc::now()),
@@ -1151,6 +1158,171 @@ async fn tasks_move_between_projects_in_their_database() {
         .unwrap_or_default()
         .replace('-', "");
     assert_eq!(relation, HOME_PAGE.replace('-', ""), "{sent}");
+}
+
+/// "Water the plants" (p3) as a parent task: a done subtask, then
+/// "Buy soil" (k2) with a subtask of its own, "Pick a bag" (k3).
+fn plant_family(s: &Setup) -> [String; 3] {
+    let c = &s.personal;
+    let mut p3 = task(c, "p3", "Water the plants", None);
+    p3.subtasks = vec!["k1".into(), "k2".into()];
+    p3.size = Some(TaskSize::Feature);
+    let mut k1 = task(c, "k1", "Fill the can", None);
+    k1.parent = Some("p3".into());
+    k1.status = Some(TaskStatus::Done);
+    let mut k2 = task(c, "k2", "Buy soil", None);
+    k2.parent = Some("p3".into());
+    k2.subtasks = vec!["k3".into()];
+    let mut k3 = task(c, "k3", "Pick a bag", None);
+    k3.parent = Some("k2".into());
+    k3.size = Some(TaskSize::Quick);
+    for t in [&p3, &k1, &k2, &k3] {
+        s.api.tasks.upsert(t).unwrap();
+    }
+    ["p3", "k2", "k3"].map(|id| {
+        task_ref(&SourceRef {
+            container: c.clone(),
+            external_id: id.into(),
+        })
+    })
+}
+
+#[tokio::test]
+async fn parent_tasks_list_their_subtasks_progress_and_next_one() {
+    let s = setup().await;
+    let [p3, k2, k3] = plant_family(&s);
+    let t = s.token("atrium-app", &["tasks:read"]);
+    let (status, body) = s.call("GET", "/v1/tasks?limit=200", &t, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let find = |r: &str| {
+        body["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["ref"] == r)
+            .cloned()
+            .unwrap_or_else(|| panic!("{r} in {body}"))
+    };
+    let parent = find(&p3);
+    assert_eq!(parent["size"], "feature");
+    // The done subtask counts, though open lists leave it out.
+    assert_eq!(parent["progress"], json!({ "done": 1, "total": 2 }));
+    assert_eq!(parent["next"]["title"], "Pick a bag");
+    let titles: Vec<&str> = parent["subtasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Fill the can", "Buy soil"]);
+    assert_eq!(parent["subtasks"][0]["status"], "done");
+    assert_eq!(
+        parent["subtasks"][1]["progress"],
+        json!({ "done": 0, "total": 1 })
+    );
+    assert_eq!(find(&k3)["parent"]["title"], "Buy soil");
+
+    let (sr, tr) = (&s, &t);
+    let list = |q: &str| {
+        let q = q.to_owned();
+        async move {
+            let (status, body) = sr.call("GET", &format!("/v1/tasks?{q}"), tr, None).await;
+            assert_eq!(status, StatusCode::OK, "{q}: {body}");
+            body["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["title"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        list(&format!("parent={p3}&include_done=true")).await,
+        ["Fill the can", "Buy soil"]
+    );
+    assert_eq!(list(&format!("parent={k2}")).await, ["Pick a bag"]);
+    assert_eq!(list("size=quick").await, ["Pick a bag"]);
+    let top = list("top_level=true&limit=200").await;
+    assert!(
+        top.contains(&"Water the plants".to_owned()) && !top.contains(&"Buy soil".to_owned()),
+        "{top:?}"
+    );
+
+    let (_, one) = s.call("GET", &format!("/v1/tasks/{k2}"), &t, None).await;
+    assert_eq!(one["parent"]["title"], "Water the plants", "{one}");
+    assert_eq!(one["next"]["title"], "Pick a bag", "{one}");
+
+    let (_, body) = s.call("GET", "/v1/projects", &t, None).await;
+    let db = body["databases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["ref"] == database_ref(&s.personal))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (db["size_field"].clone(), db["subtask_field"].clone()),
+        (json!(true), json!(true))
+    );
+}
+
+#[tokio::test]
+async fn subtask_changes_are_checked_before_they_are_queued() {
+    let s = setup().await;
+    let [p3, k2, k3] = plant_family(&s);
+    let t = s.token("atrium-app", &["tasks:read", "tasks:write:personal"]);
+    let (sr, tr) = (&s, &t);
+    let patch = |r: &str, body: Value| {
+        let uri = format!("/v1/tasks/{r}");
+        async move { sr.call("PATCH", &uri, tr, Some(body)).await }
+    };
+    let bad = [
+        (p3.clone(), json!({ "parent": p3 }), "own subtask"),
+        (p3.clone(), json!({ "parent": k3 }), "own subtask"),
+        (k3.clone(), json!({ "subtasks": [p3] }), "own subtask"),
+        (k2.clone(), json!({ "subtasks": [s.work_ref()] }), ""),
+        (k2.clone(), json!({ "size": "huge" }), ""),
+    ];
+    for (r, body, why) in bad {
+        let (status, res) = patch(&r, body.clone()).await;
+        assert!(status.is_client_error(), "{body}: {status} {res}");
+        assert!(res.to_string().contains(why), "{body}: {res}");
+    }
+    let (status, res) = s
+        .call(
+            "PATCH",
+            &format!("/v1/tasks/{}", s.work_ref()),
+            TOKEN,
+            Some(json!({ "size": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "read-only account: {res}");
+    assert!(
+        s.api.hub.outbox().counts().unwrap().is_empty(),
+        "nothing was queued"
+    );
+
+    // A subtask goes in its parent's database and project; the fixture
+    // database maps no sub-items, so Notion is never asked.
+    let (status, res) = s
+        .call(
+            "POST",
+            "/v1/tasks",
+            &t,
+            Some(json!({ "title": "Rinse the pots", "parent": "p3-not-a-ref" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    let (status, res) = s
+        .call(
+            "POST",
+            "/v1/tasks",
+            &t,
+            Some(json!({ "title": "Rinse the pots", "parent": p3, "database": database_ref(&s.work) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res.to_string().contains("parent's database"), "{res}");
 }
 
 #[tokio::test]

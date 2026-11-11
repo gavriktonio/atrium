@@ -32,7 +32,7 @@ use atrium_core::api::{
     DeleteTaskQuery, MeetingListQuery, ProjectsQuery, TaskListQuery, TaskReviewQuery,
     UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
 };
-use atrium_core::model::{EventKind, PersonId, Priority, ProjectId, TaskStatus};
+use atrium_core::model::{EventKind, PersonId, Priority, ProjectId, TaskSize, TaskStatus};
 use axum::http::request::Parts;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use rmcp::model::{
@@ -128,6 +128,13 @@ struct ListTasksArgs {
     include_archived: bool,
     /// Case-insensitive part of the title.
     text: Option<String>,
+    /// Only tasks of this size.
+    size: Option<TaskSize>,
+    /// Only the subtasks of this task (a key or ref), in their order.
+    parent: Option<String>,
+    /// Only tasks that are not a subtask of another (default false).
+    #[serde(default)]
+    top_level: bool,
     /// How many tasks to return (default 50, at most 200).
     limit: Option<usize>,
 }
@@ -185,6 +192,14 @@ struct CreateTaskArgs {
     /// Person ids from list_projects that this database accepts.
     #[serde(default)]
     assignees: Vec<PersonId>,
+    /// The task's own effort: quick (under 30 min), session (one 1–3 h
+    /// block) or feature (several sessions). Only where the database has
+    /// `size_field`.
+    size: Option<TaskSize>,
+    /// Make it a subtask of this task (a key or ref), at the end of its
+    /// subtasks; it goes in the parent's database and project. Only where
+    /// the database has `subtask_field`.
+    parent: Option<String>,
     /// Other properties by name (see get_database for which are writable
     /// and their options), e.g. {"Sprint": "Sprint 7", "Estimate": 3}.
     #[serde(default)]
@@ -225,6 +240,20 @@ struct UpdateTaskArgs {
     /// tasks whose database has `project_field`; the task stays in its
     /// database.
     project: Option<String>,
+    /// The task's own effort: quick, session or feature.
+    size: Option<TaskSize>,
+    /// Remove the size.
+    #[serde(default)]
+    clear_size: bool,
+    /// Make it a subtask of this task (a key or ref in the same database).
+    parent: Option<String>,
+    /// Take it out of its parent task.
+    #[serde(default)]
+    clear_parent: bool,
+    /// Replace its subtasks with these keys or refs, in this order: to
+    /// reorder them, or add and remove some. Give every subtask that should
+    /// stay.
+    subtasks: Option<Vec<String>>,
     /// Other properties by name, as get_task shows them; null clears one.
     /// See get_database for which are writable and their options.
     #[serde(default)]
@@ -546,8 +575,9 @@ fn tools() -> Vec<Tool> {
             "update_task",
             "Change a task the user asked you to change: title, status (or status_option, one of \
              its database's statuses by name), priority, due date (YYYY-MM-DD), assignees, \
-             project (only where the task's database has `project_field` in list_projects), other \
-             `properties` by name, the page body (`body` to replace it, `append_body` to add to \
+             project (only where the task's database has `project_field` in list_projects), size \
+             (quick, session or feature), its parent task or the order of its subtasks (where the \
+             database has `subtask_field`), other `properties` by name, the page body (`body` to replace it, `append_body` to add to \
              it), or clear_due to remove the due date. `ref` is the task's key \
              or ref from today, list_tasks or get_task. Pass expect_title (part of the task's \
              title) when the task came from a list: a mismatch changes nothing. Returns `sent`, \
@@ -692,6 +722,9 @@ impl Server {
                     include_done: a.include_done,
                     include_archived: a.include_archived,
                     text: a.text,
+                    size: a.size,
+                    parent: a.parent,
+                    top_level: a.top_level,
                     limit: a.limit,
                 };
                 json_result(
@@ -764,6 +797,8 @@ impl Server {
                     priority: a.priority,
                     due: a.due,
                     assignees: a.assignees,
+                    size: a.size,
+                    parent: a.parent,
                     body: a.body,
                     source_link: a.source_link,
                     properties: a.properties,
@@ -773,7 +808,23 @@ impl Server {
             }
             "update_task" => {
                 let a: UpdateTaskArgs = args(req)?;
+                if (a.size.is_some() && a.clear_size) || (a.parent.is_some() && a.clear_parent) {
+                    return Err(
+                        "give size or clear_size, and parent or clear_parent, not both".into(),
+                    );
+                }
                 let r = UpdateTaskRequest {
+                    size: if a.clear_size {
+                        Some(None)
+                    } else {
+                        a.size.map(Some)
+                    },
+                    parent: if a.clear_parent {
+                        Some(None)
+                    } else {
+                        a.parent.map(Some)
+                    },
+                    subtasks: a.subtasks,
                     title: a.title,
                     status: a.status,
                     priority: a.priority,

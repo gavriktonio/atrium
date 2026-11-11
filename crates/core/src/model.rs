@@ -53,6 +53,20 @@ pub enum Priority {
     Low,
 }
 
+/// A task's own effort (ADR 0022). It says nothing about subtasks: a
+/// `Feature` may have none, a `Quick` task may have several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TaskSize {
+    /// Under 30 minutes.
+    Quick,
+    /// One block of 1–3 hours.
+    Session,
+    /// Several sessions.
+    Feature,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub source: SourceRef,
@@ -66,6 +80,16 @@ pub struct Task {
     pub due: Option<NaiveDate>,
     pub project: Option<ProjectId>,
     pub assignees: Vec<PersonId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TaskSize>,
+    /// The parent task's `external_id`, in the same container (a
+    /// self-relation, Notion's `Parent item`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The subtasks' `external_id`s, in the same container and in the
+    /// source's order (Notion's `Sub-items`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtasks: Vec<String>,
     pub url: Option<String>,
     pub updated_at: DateTime<Utc>,
     /// When the task was created in its source; orders the hub's task keys.
@@ -98,6 +122,11 @@ pub struct TaskDraft {
     pub project: Option<ProjectId>,
     #[serde(default)]
     pub assignees: Vec<PersonId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TaskSize>,
+    /// The parent task's `external_id` in the target container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
     /// Page body (Markdown), e.g. the captured text and a back-link.
     pub body: Option<String>,
     pub source_link: Option<String>,

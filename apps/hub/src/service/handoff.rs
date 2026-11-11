@@ -11,7 +11,8 @@ use atrium_core::model::SourceRef;
 use chrono::Utc;
 
 use super::{
-    Error, MAX_KEY, MAX_LINK, Result, bad, item, may_write_somewhere, reachable, readable,
+    Error, MAX_KEY, MAX_LINK, Result, bad, family, item, may_write_somewhere, reachable, readable,
+    with_family,
 };
 use crate::api::Api;
 use crate::handoffs::Claim;
@@ -309,9 +310,11 @@ pub fn handoff_task(api: &Api, p: &Principal, r: &str, req: HandoffRequest) -> R
     record(api, &source, &thread)?;
     // Answered like a write: the write scope is enough to see the task.
     let key = api.tasks.keys_of([&source])?.into_values().next();
-    Ok(TaskItem {
+    let family = family::of(&api.tasks, &[&task])?.pop().unwrap_or_default();
+    let item = TaskItem {
         key,
         thread: Some(thread),
         ..item(api, &task)
-    })
+    };
+    Ok(with_family(item, family))
 }

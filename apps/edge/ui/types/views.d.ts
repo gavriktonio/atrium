@@ -8,6 +8,9 @@ type S = components["schemas"];
 
 export type TaskItem = S["TaskItem"];
 export type TaskStatus = S["TaskStatus"];
+export type TaskSize = S["TaskSize"];
+export type TaskLink = S["TaskLink"];
+export type TaskProgress = S["TaskProgress"];
 export type Priority = S["Priority"];
 export type TaskDraft = S["TaskDraft"];
 export type TaskWarning = S["TaskWarning"];

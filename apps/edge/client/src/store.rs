@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use atrium_core::api::{
-    CreateMeetingRequest, CreateTaskRequest, MeetingItem, TaskItem, UpdateMeetingRequest,
+    CreateMeetingRequest, CreateTaskRequest, MeetingItem, TaskItem, TaskLink, UpdateMeetingRequest,
     parse_database_ref,
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Utc};
@@ -406,6 +406,24 @@ fn task_placeholder(req: &CreateTaskRequest) -> TaskItem {
         updated_at: Utc::now(),
         properties: Default::default(),
         thread: None,
+        size: req.size,
+        parent: req.parent.as_deref().map(|r| link(r, &HashMap::new())),
+        subtasks: Vec::new(),
+        progress: None,
+        next: None,
+    }
+}
+
+/// A task another one names, until the hub answers with the full link.
+fn link(task_ref: &str, titles: &HashMap<String, String>) -> TaskLink {
+    TaskLink {
+        task_ref: task_ref.to_owned(),
+        key: None,
+        title: titles.get(task_ref).cloned().unwrap_or_default(),
+        status: None,
+        size: None,
+        due: None,
+        progress: None,
     }
 }
 
@@ -513,6 +531,16 @@ fn change_meeting(m: &mut MeetingItem, c: &UpdateMeetingRequest) {
 fn apply(data: &mut ViewData, write: &Write) {
     match write {
         Write::UpdateTask { task_ref, change } => {
+            // The titles of the tasks it names, as far as this view knows them.
+            let titles: HashMap<String, String> =
+                if change.parent.is_some() || change.subtasks.is_some() {
+                    data.tasks()
+                        .into_iter()
+                        .map(|t| (t.task_ref.clone(), t.title.clone()))
+                        .collect()
+                } else {
+                    HashMap::new()
+                };
             for t in data
                 .tasks_mut()
                 .into_iter()
@@ -545,6 +573,23 @@ fn apply(data: &mut ViewData, write: &Write) {
                 }
                 if let Some(p) = &change.project {
                     t.project = Some(p.clone());
+                }
+                if let Some(s) = change.size {
+                    t.size = s;
+                }
+                if let Some(p) = &change.parent {
+                    t.parent = p.as_deref().map(|r| link(r, &titles));
+                }
+                if let Some(order) = &change.subtasks {
+                    // Progress and the next subtask come with the hub's answer.
+                    let mut had = std::mem::take(&mut t.subtasks);
+                    t.subtasks = order
+                        .iter()
+                        .map(|r| match had.iter().position(|l| &l.task_ref == r) {
+                            Some(i) => had.remove(i),
+                            None => link(r, &titles),
+                        })
+                        .collect();
                 }
             }
         }
@@ -902,6 +947,53 @@ mod tests {
         let v = store.view(&ViewKey::Today);
         assert_eq!(tasks_of(&v)[0].status, Some(TaskStatus::Todo));
         assert!(v.pending.is_empty());
+    }
+
+    #[test]
+    fn a_new_order_or_parent_shows_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut p = task("p", None, None);
+        p.subtasks = ["a", "b"].map(|r| link(r, &HashMap::new())).to_vec();
+        p.subtasks[0].title = "A".into();
+        store.put(
+            &ViewKey::Today,
+            today(vec![p, task("a", None, None), task("c", None, None)]),
+        );
+        let pend = |r: &str, change: UpdateTaskRequest| Pending {
+            id: Uuid::new_v4(),
+            write: Write::UpdateTask {
+                task_ref: r.into(),
+                change,
+            },
+            state: PendingState::Sending,
+            outbox_id: None,
+        };
+        store.add_pending(pend(
+            "p",
+            UpdateTaskRequest {
+                subtasks: Some(vec!["c".into(), "a".into()]),
+                ..Default::default()
+            },
+        ));
+        store.add_pending(pend(
+            "c",
+            UpdateTaskRequest {
+                parent: Some(Some("p".into())),
+                size: Some(Some(atrium_core::model::TaskSize::Quick)),
+                ..Default::default()
+            },
+        ));
+        let ts = tasks_of(&store.view(&ViewKey::Today));
+        let order: Vec<(&str, &str)> = ts[0]
+            .subtasks
+            .iter()
+            .map(|l| (l.task_ref.as_str(), l.title.as_str()))
+            .collect();
+        assert_eq!(order, [("c", "c"), ("a", "A")]);
+        let c = ts.iter().find(|t| t.task_ref == "c").unwrap();
+        assert_eq!(c.parent.as_ref().map(|l| l.title.as_str()), Some("p"));
+        assert_eq!(c.size, Some(atrium_core::model::TaskSize::Quick));
     }
 
     #[test]

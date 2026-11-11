@@ -123,6 +123,28 @@ last edit, with no history, so "stale" means "not edited" and "recently
 done" means "edited recently while done". It leaves duplicates and
 matching tasks to notes to the agent.
 
+### Parent tasks and subtasks
+A task's size and Notion sub-items are fields
+([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)). `service/family.rs`
+follows each task's subtask tree in the cache (at most 32 levels, loops
+cut) and gives every task read its `parent`, `subtasks` (in Notion's
+order, done ones included), `progress` (done of all the tasks at the ends
+of the tree) and `next` subtask. It counts here because clients read only
+open tasks. `tasks.list` takes `size`, `parent` (that task's subtasks, in
+order) and `top_level`.
+
+- `tasks.create` with `parent` puts the subtask in its parent's database
+  and project; `tasks.update` takes `size` (`null` clears it), `parent`
+  (`null` detaches) and `subtasks` (the whole list, in order). A task in
+  another database, or one that would become its own subtask, is refused
+  before anything is queued; so is a database whose mapping has no size
+  or sub-items (`size_field`, `subtask_field` in `projects.list`).
+- After its own write, `Cache::upsert_linked` makes both sides of the
+  relation agree, as Notion does (the old parent lets go of a moved task,
+  the new one lists it last, a replaced subtask loses its parent), and
+  the hub announces `task.changed` for each task that changed and every
+  task above, so devices read their progress again.
+
 ### Archived projects
 A project the user archived is hidden, never changed in Notion
 ([ADR 0020](../adr/0020-archived-projects-on-the-hub.md)). `projects.rs`

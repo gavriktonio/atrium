@@ -52,6 +52,14 @@ flowchart LR
   can be written back by name (`engine/props.rs`). `statuses()` and
   `properties_info()` describe them for `projects.list` and
   `databases.get` ([ADR 0017](../adr/0017-rich-tasks.md)).
+- **Sizes and sub-items.** The optional `size`, `parent` and `subtasks`
+  fields map a size select and both sides of the database's own relation
+  (Notion's sub-items, `Parent item` / `Sub-items`); a relation to another
+  data source is refused. Subtasks read in the relation's order, and
+  writing `subtasks` in another order reorders them. That Notion keeps
+  the order written is assumed, not verified
+  ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)). `draft-mapping`
+  adds the three lines when a database has them.
 - **Bodies** are read and written as Markdown (`body.rs`); see
   [Page bodies](#page-bodies).
 - **Calendars** get `entity: events` mappings with `when`, `kind`,

@@ -488,13 +488,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Find tasks in the cache (open ones unless include_done)
+         * Find tasks in the cache (open ones unless include_done), each with its size, parent task, subtasks and their progress
          * @description Scope: `tasks:read`. Effect: read.
          */
         get: operations["tasks.list"];
         put?: never;
         /**
-         * Create a task the user asked for (through the outbox)
+         * Create a task the user asked for, or a subtask of another (through the outbox)
          * @description Scope: `tasks:write:<account>`. Effect: external.
          */
         post: operations["tasks.create"];
@@ -546,7 +546,7 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change a task's title, status, priority, due date, assignees, project, other properties or page body (through the outbox)
+         * Change a task's title, status, priority, due date, assignees, project, size, parent task, subtasks and their order, other properties or page body (through the outbox)
          * @description Scope: `tasks:write:<account>`. Effect: external.
          */
         patch: operations["tasks.update"];
@@ -853,6 +853,13 @@ export interface components {
              * @default null
              */
             idempotency_key: string | null;
+            /**
+             * @description Creates it as a subtask of this task (a key or ref), at the end of
+             *     its subtasks. Subtasks live in their parent's database: without
+             *     `database` and `project`, it goes there, in the parent's project.
+             * @default null
+             */
+            parent: string | null;
             /** @default null */
             priority: components["schemas"]["Priority"] | null;
             /**
@@ -868,6 +875,8 @@ export interface components {
             properties: {
                 [key: string]: unknown;
             };
+            /** @default null */
+            size: components["schemas"]["TaskSize"] | null;
             /**
              * @description Where the task came from (a PR, an issue, a document).
              * @default null
@@ -908,10 +917,23 @@ export interface components {
             /** @description See [`database_ref`]. Pass it as `database` when creating a task. */
             ref: string;
             /**
+             * @description Whether a task here can be given a size (`tasks.update` with
+             *     `size`): the database is writable and maps one (ADR 0022).
+             * @default false
+             */
+            size_field: boolean;
+            /**
              * @description The options its status field can take, in the order Notion shows
              *     them; empty until the hub has read the database.
              */
             statuses?: components["schemas"]["StatusOption"][];
+            /**
+             * @description Whether tasks here can be given a parent and subtasks (`parent`,
+             *     `subtasks`): the database is writable and maps both sides of its
+             *     sub-item relation. Subtasks stay in their parent's database.
+             * @default false
+             */
+            subtask_field: boolean;
             /** @description Whether tasks can be created here (mapped, in a writable account). */
             writable: boolean;
         };
@@ -1405,7 +1427,17 @@ export interface components {
              *     task's database, and from hubs that predate keys.
              */
             key?: string | null;
+            /**
+             * @description A parent task's subtask to do next: an open subtask in progress
+             *     without subtasks of its own, else the first open one in order;
+             *     a subtask with subtasks gives its own next one.
+             */
+            next?: components["schemas"]["TaskLink"] | null;
+            /** @description The task this one is a subtask of (Notion's `Parent item`). */
+            parent?: components["schemas"]["TaskLink"] | null;
             priority?: components["schemas"]["Priority"] | null;
+            /** @description A parent task's progress over its subtasks at every depth. */
+            progress?: components["schemas"]["TaskProgress"] | null;
             project?: string | null;
             /**
              * @description The database's other properties by name, as simple JSON values
@@ -1418,12 +1450,19 @@ export interface components {
             };
             /** @description See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`. */
             ref: string;
+            /** @description The task's own effort (ADR 0022), whether or not it has subtasks. */
+            size?: components["schemas"]["TaskSize"] | null;
             status?: components["schemas"]["TaskStatus"] | null;
             /**
              * @description The database's own name for the status (e.g. `In review`), one of
              *     its [`DatabaseInfo::statuses`]; `status` is what it means.
              */
             status_option?: string | null;
+            /**
+             * @description Its subtasks in their order (Notion's `Sub-items`), done ones
+             *     included. A task with subtasks is a parent task.
+             */
+            subtasks?: components["schemas"]["TaskLink"][];
             /** @description The latest agent thread the task was handed off to (ADR 0023). */
             thread?: components["schemas"]["TaskThread"] | null;
             title: string;
@@ -1541,12 +1580,15 @@ export interface components {
             body?: string | null;
             /** Format: date */
             due?: string | null;
+            /** @description The parent task's `external_id` in the target container. */
+            parent?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             project?: string | null;
             /** @description Other properties of the target by name, as in [`Task::properties`]. */
             properties?: {
                 [key: string]: unknown;
             };
+            size?: components["schemas"]["TaskSize"] | null;
             source_link?: string | null;
             status?: components["schemas"]["TaskStatus"] | null;
             /** @description A status option of the target by name, instead of `status`. */
@@ -1569,7 +1611,17 @@ export interface components {
              *     task's database, and from hubs that predate keys.
              */
             key?: string | null;
+            /**
+             * @description A parent task's subtask to do next: an open subtask in progress
+             *     without subtasks of its own, else the first open one in order;
+             *     a subtask with subtasks gives its own next one.
+             */
+            next?: components["schemas"]["TaskLink"] | null;
+            /** @description The task this one is a subtask of (Notion's `Parent item`). */
+            parent?: components["schemas"]["TaskLink"] | null;
             priority?: components["schemas"]["Priority"] | null;
+            /** @description A parent task's progress over its subtasks at every depth. */
+            progress?: components["schemas"]["TaskProgress"] | null;
             project?: string | null;
             /**
              * @description The database's other properties by name, as simple JSON values
@@ -1582,12 +1634,19 @@ export interface components {
             };
             /** @description See [`task_ref`]. Pass it to `GET`/`PATCH /v1/tasks/{ref}`. */
             ref: string;
+            /** @description The task's own effort (ADR 0022), whether or not it has subtasks. */
+            size?: components["schemas"]["TaskSize"] | null;
             status?: components["schemas"]["TaskStatus"] | null;
             /**
              * @description The database's own name for the status (e.g. `In review`), one of
              *     its [`DatabaseInfo::statuses`]; `status` is what it means.
              */
             status_option?: string | null;
+            /**
+             * @description Its subtasks in their order (Notion's `Sub-items`), done ones
+             *     included. A task with subtasks is a parent task.
+             */
+            subtasks?: components["schemas"]["TaskLink"][];
             /** @description The latest agent thread the task was handed off to (ADR 0023). */
             thread?: components["schemas"]["TaskThread"] | null;
             title: string;
@@ -1597,11 +1656,36 @@ export interface components {
             /** @description Whether the hub may write to the task's account. */
             writable: boolean;
         };
+        /** @description Another task a task names: its parent, a subtask, its next subtask. */
+        TaskLink: {
+            /** Format: date */
+            due?: string | null;
+            key?: string | null;
+            /** @description When it has subtasks of its own. */
+            progress?: components["schemas"]["TaskProgress"] | null;
+            ref: string;
+            size?: components["schemas"]["TaskSize"] | null;
+            status?: components["schemas"]["TaskStatus"] | null;
+            /** @description Empty while the hub has not read the task yet. */
+            title: string;
+        };
         TaskList: {
             /** @description By due date (undated last), then most recently edited. */
             tasks: components["schemas"]["TaskItem"][];
             /** @description More tasks matched than `limit`. */
             truncated: boolean;
+        };
+        /**
+         * @description How far a parent task is: of the tasks at the ends of its subtask tree
+         *     (a subtask without subtasks counts once; one with subtasks counts as
+         *     its own), how many are done or cancelled. A closed subtask counts all
+         *     of its own as done.
+         */
+        TaskProgress: {
+            /** Format: uint */
+            done: number;
+            /** Format: uint */
+            total: number;
         };
         /**
          * @description `GET /v1/tasks/review`: what in a project's task list needs attention,
@@ -1637,6 +1721,11 @@ export interface components {
             /** Format: uint32 */
             stale_days: number;
         };
+        /**
+         * @description A task's own effort (ADR 0022). It says nothing about subtasks: a
+         *     `Feature` may have none, a `Quick` task may have several.
+         */
+        TaskSize: "quick" | "session" | "feature";
         /** @enum {string} */
         TaskStatus: "todo" | "in_progress" | "blocked" | "done" | "cancelled";
         /**
@@ -1795,6 +1884,12 @@ export interface components {
             expect_title: string | null;
             /** @default null */
             idempotency_key: string | null;
+            /**
+             * @description Makes the task a subtask of this one (a key or ref in the same
+             *     database), at the end of its subtasks; `null` takes it out of its
+             *     parent.
+             */
+            parent?: string | null;
             /** @default null */
             priority: components["schemas"]["Priority"] | null;
             /**
@@ -1813,6 +1908,8 @@ export interface components {
             properties: {
                 [key: string]: unknown;
             };
+            /** @description The task's size; `null` clears it. */
+            size?: components["schemas"]["TaskSize"] | null;
             /** @default null */
             status: components["schemas"]["TaskStatus"] | null;
             /**
@@ -1821,6 +1918,13 @@ export interface components {
              * @default null
              */
             status_option: string | null;
+            /**
+             * @description Replaces the subtasks with these, in this order (keys or refs in the
+             *     same database): reorders them, or adds and removes some. A task
+             *     added here leaves its old parent.
+             * @default null
+             */
+            subtasks: string[] | null;
             /** @default null */
             title: string | null;
         };
@@ -2762,9 +2866,15 @@ export interface operations {
                 include_done?: boolean;
                 /** @description Default 50, at most 200. */
                 limit?: number;
+                /** @description Only the subtasks of this task (a key or ref), in their order. */
+                parent?: string;
                 project?: string;
+                /** @description Only tasks of this size. */
+                size?: components["schemas"]["TaskSize"] | null;
                 /** @description Case-insensitive part of the title. */
                 text?: string;
+                /** @description Only tasks that are not a subtask of another. */
+                top_level?: boolean;
             };
             header?: never;
             path?: never;

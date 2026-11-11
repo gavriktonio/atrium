@@ -2,12 +2,14 @@
 // Tasks across every project, and the same list on a project's page: whose
 // tasks (Mine / Others / Everyone), one Filter menu with what is active
 // beside it, a title or key search, one Display menu (group, sort, rows),
-// and a list or a board.
+// and a list or a board. A subtask shows under its parent task when both
+// match, and on its own, naming its parent, when only it does.
 
 import { html } from "../vendor/preact-htm.js";
 import { daysFrom, dueLabel, isOpen, isoDate, lw, PRIORITY, STATUS, short, taskHit } from "./format.js";
 import { DUE, dueBucket, dueCls, SORT } from "./model.js";
-import { Avatars, dragTask, dropOn, GroupHead, Head, ICON, None, optionShown, pcolor, PMark, PriBars, ScopeSeg, TaskRow } from "./parts.js";
+import { Avatars, dragTask, dropOn, GroupHead, Head, ICON, None, optionShown, pcolor, PMark, PriBars, rootsOf, ScopeSeg, TaskRow } from "./parts.js";
+import { isParent, isReady, Minibar, progressOf, StatusIcon } from "./sizes.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
@@ -138,20 +140,26 @@ export function JustAdded({ ctx, project }) {
 export function TaskList({ ctx, list: key, tasks, project }) {
   const L = ctx.lists[key];
   const hideMe = L.scope === "mine" && !L.who.size;
-  const ts = tasks.filter((t) => !ctx.fresh.includes(t.ref));
+  // A subtask shows under its parent when both are in the list.
+  const ts = rootsOf(ctx.m, tasks.filter((t) => !ctx.fresh.includes(t.ref)));
   const compact = ctx.ui.rows === "compact" && ctx.tier !== "narrow";
   if (!ts.length) return html`<${JustAdded} ctx=${ctx} project=${project} />${!ctx.fresh.length && html`<${None}>Nothing matches these filters.<//>`}`;
   const by = L.group;
+  // A project's open parent tasks come first, in a group of their own.
+  const withSubs = project && by === "status" ? ts.filter((t) => isParent(t) && isOpen(t.status)) : [];
+  const rest = withSubs.length ? ts.filter((t) => !withSubs.includes(t)) : ts;
+  const groups = groupsOf(ctx, rest, by);
+  if (withSubs.length) groups.unshift({ k: "subtasks", label: "With subtasks", items: withSubs });
   return html`<div class=${compact ? "compact" : ""}>
     <${JustAdded} ctx=${ctx} project=${project} />
-    ${groupsOf(ctx, ts, by).map((g) => {
+    ${groups.map((g) => {
       const id = `${key}:${by}:${g.k}`;
       const closed = ctx.collapsed.has(id) !== (g.k === "done" || g.k === "cancelled");
       const max = ctx.expanded.has(id) ? 1e9 : 25;
       const items = [...g.items].sort(SORT[L.sort] ?? SORT.pri);
       /** @type {import("./newtask.js").Preset|null} */
       const preset =
-        by === "status" ? (g.k === "done" || g.k === "cancelled" ? null : { status: /** @type {TaskStatus} */ (g.k), project })
+        by === "status" ? (g.k === "done" || g.k === "cancelled" || g.k === "subtasks" ? null : { status: /** @type {TaskStatus} */ (g.k), project })
         : by === "project" ? (g.k ? { project: g.k } : null)
         : by === "person" ? { who: g.k, project }
         : by === "priority" && g.k !== "none" ? { priority: /** @type {any} */ (g.k), project }
@@ -182,7 +190,8 @@ export function Board({ ctx, list: key, tasks, project }) {
   const L = ctx.lists[key];
   const { m } = ctx;
   const hideMe = L.scope === "mine" && !L.who.size;
-  const ts = tasks.filter((t) => !ctx.fresh.includes(t.ref) && (isOpen(t.status) || editedWithin(t, 14)));
+  // A parent task is one card; its subtasks move inside it.
+  const ts = rootsOf(m, tasks.filter((t) => !ctx.fresh.includes(t.ref) && (isOpen(t.status) || editedWithin(t, 14))));
   /** @param {TaskStatus} s */
   const drop = (s) => ({
     onDragOver: (/** @type {DragEvent} */ e) => {
@@ -214,11 +223,23 @@ export function Board({ ctx, list: key, tasks, project }) {
           ${items.slice(0, max).map((t) => {
             const sel = ctx.sel?.kind === "task" && ctx.sel.ref === t.ref;
             const who = hideMe ? (t.assignees ?? []).filter((a) => a !== m.me) : t.assignees ?? [];
-            return html`<div key=${t.ref} class=${`card${sel ? " sel" : ""}${isOpen(t.status) ? "" : " done"}${ctx.drag === t.ref ? " dragging" : ""}`} style=${`--c:${pcolor(m, t.project)}`}
+            const parent = isParent(t);
+            const { done, total } = progressOf(t);
+            const open = isOpen(t.status);
+            // A parent's icon opens it, or finishes it once every subtask is done.
+            const icon = (/** @type {MouseEvent} */ e) => {
+              e.stopPropagation();
+              if (parent && isReady(t)) ctx.finish(t);
+              else if (parent && open) ctx.select({ kind: "task", ref: t.ref });
+              else ctx.tick(t, e.shiftKey);
+            };
+            return html`<div key=${t.ref} class=${`card${sel ? " sel" : ""}${open ? "" : " done"}${parent ? " feat" : ""}${ctx.drag === t.ref ? " dragging" : ""}`} style=${`--c:${pcolor(m, t.project)}`}
                 tabindex="0" data-row=${`task:${t.ref}`} ...${dragTask(ctx, t)}
                 onClick=${() => ctx.select({ kind: "task", ref: t.ref })}
                 onContextMenu=${(/** @type {MouseEvent} */ e) => { e.preventDefault(); ctx.menu({ kind: "ctx", at: { x: e.clientX, y: e.clientY }, ref: t.ref }); }}>
-              <div class="ct">${t.title || "Untitled"}</div>
+              <div class="ct"><${StatusIcon} t=${t} sm onClick=${icon} disabled=${!t.writable} /><span>${t.title || "Untitled"}</span></div>
+              ${parent && total > 0 && html`<div class="cprog"><${Minibar} t=${t} />${done}/${total}</div>`}
+              ${parent && open && t.next && html`<div class="cf"><span class="next">Next: ${t.next.title || "Untitled"}</span></div>`}
               <div class="cf">
                 ${!project && m.focus.size !== 1 && html`<span class="pj">${m.project(t.project).name}</span>`}
                 ${t.due && html`<span class=${`due ${dueCls(t, m.today)}`}>${dueLabel(t.due, m.today)}</span>`}

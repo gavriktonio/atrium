@@ -63,7 +63,8 @@ JSON on a terminal and one line of JSON otherwise (or with `--compact`).
 `atrium today`, `atrium tasks list` and `atrium tasks review` also take `--format table`: one
 tab-separated line per task (`id`, `status`, `priority`, `due`,
 `assignees`, `updated`, `title`, `url`, plus `project` when the tasks
-span several), then `#` notes, among them that agents should name a task
+span several, and `size`, `parent` and `subtasks` (done/all) when any task
+has one), then `#` notes, among them that agents should name a task
 to the user by its title linked to its `url`, not by its key, for example when more tasks matched than
 `--limit` or when `--due-before` left out undated tasks. The JSON is for
 `jq` pipelines; the table is for agents that read the list. It is about a
@@ -105,17 +106,33 @@ atrium tasks update VOP-42 --set Estimate=3 --set 'Tags=["UX","API"]' --unset Sp
 Read the version before you edit the file, so a change made in Notion in
 the meantime is refused instead of overwritten.
 
+### Sizes and subtasks
+Where a database maps them ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)),
+tasks carry a size and Notion's sub-items. `tasks list --size quick`,
+`--parent <key>` (its subtasks, in order) and `--top-level` filter by
+them; every task shows its `parent`, `subtasks`, `progress` and `next`.
+
+```sh
+atrium tasks create --title "Label the boxes" --parent FLAT-7 --size quick
+atrium tasks update ATR-12 --parent ATR-9          # make it a subtask
+atrium tasks update ATR-12 --no-parent             # and out again
+atrium tasks update ATR-9 --subtasks ATR-11,ATR-10,ATR-13   # this order
+atrium tasks update ATR-9 --size feature           # --clear-size removes it
+```
+
+`--subtasks` replaces the whole list: give every subtask that stays.
+
 ## Commands
 
 | Command | Operation |
 |---|---|
 | `atrium today [--format table]` | `tasks.today` |
-| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --include-archived --text --limit --format table]` | `tasks.list` |
+| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --include-archived --text --size --parent <key> --top-level --limit --format table]` | `tasks.list` |
 | `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
 | `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get`, with the other properties |
 | `atrium tasks body <key or ref> [--markdown]` | `tasks.body` |
-| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
-| `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
+| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --size --parent <key> --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
+| `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --size \| --clear-size --parent <key> \| --no-parent --subtasks <keys> --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
 | `atrium tasks delete <key or ref> [--expect-title --idempotency-key]` | `tasks.delete`: to Notion's trash |
 | `atrium projects [--include-archived]` | `projects.list` (with each database's `statuses`; archived projects only when asked) |
 | `atrium projects archive\|restore <id>` | `projects.update`: hide a project on every device and from agents, or show it again |

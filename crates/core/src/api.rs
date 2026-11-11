@@ -17,7 +17,7 @@
 //! | `POST /v1/suggestions/{id}/dismiss` | | [`Suggestion`] |
 //! | `POST /v1/debug/llm-input` | [`LlmInputRequest`] | [`LlmInput`] |
 //! | `GET /v1/today` | | [`TodayResponse`] |
-//! | `GET /v1/tasks?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&limit=` | | [`TaskList`] |
+//! | `GET /v1/tasks?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&size=&parent=&top_level=&limit=` | | [`TaskList`] |
 //! | `GET /v1/tasks/review?project=&stale_days=&idle_days=&done_days=` | | [`TaskReview`] |
 //! | `GET /v1/tasks/{ref}` | | [`TaskItem`] |
 //! | `GET /v1/tasks/{ref}/body` | | [`TaskBody`] |
@@ -54,14 +54,14 @@
 //! account or a database the hub cannot write to.
 
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::capture::CapturePayload;
 use crate::model::{
     AccountId, ContainerRef, Event, EventKind, PersonId, Priority, ProjectId, SourceRef, Task,
-    TaskDraft, TaskStatus,
+    TaskDraft, TaskSize, TaskStatus,
 };
 use crate::suggestion::{Suggestion, SuggestionStatus};
 
@@ -259,6 +259,24 @@ pub struct TaskItem {
     pub project: Option<ProjectId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assignees: Vec<PersonId>,
+    /// The task's own effort (ADR 0022), whether or not it has subtasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TaskSize>,
+    /// The task this one is a subtask of (Notion's `Parent item`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<TaskLink>,
+    /// Its subtasks in their order (Notion's `Sub-items`), done ones
+    /// included. A task with subtasks is a parent task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtasks: Vec<TaskLink>,
+    /// A parent task's progress over its subtasks at every depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TaskProgress>,
+    /// A parent task's subtask to do next: an open subtask in progress
+    /// without subtasks of its own, else the first open one in order;
+    /// a subtask with subtasks gives its own next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<TaskLink>,
     pub account: AccountId,
     /// Whether the hub may write to the task's account.
     pub writable: bool,
@@ -274,6 +292,38 @@ pub struct TaskItem {
     /// The latest agent thread the task was handed off to (ADR 0023).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<TaskThread>,
+}
+
+/// Another task a task names: its parent, a subtask, its next subtask.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskLink {
+    #[serde(rename = "ref")]
+    pub task_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Empty while the hub has not read the task yet.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TaskSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<NaiveDate>,
+    /// When it has subtasks of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<TaskProgress>,
+}
+
+/// How far a parent task is: of the tasks at the ends of its subtask tree
+/// (a subtask without subtasks counts once; one with subtasks counts as
+/// its own), how many are done or cancelled. A closed subtask counts all
+/// of its own as done.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskProgress {
+    pub done: usize,
+    pub total: usize,
 }
 
 /// An agent thread a task was handed off to: a T3 thread started from the
@@ -501,6 +551,11 @@ impl TaskItem {
             due: t.due,
             project: t.project.clone(),
             assignees: t.assignees.clone(),
+            size: t.size,
+            parent: None,
+            subtasks: Vec::new(),
+            progress: None,
+            next: None,
             account: t.source.container.account.clone(),
             writable,
             url: t.url.clone(),
@@ -612,6 +667,12 @@ pub struct TaskListQuery {
     pub include_archived: bool,
     /// Case-insensitive part of the title.
     pub text: Option<String>,
+    /// Only tasks of this size.
+    pub size: Option<TaskSize>,
+    /// Only the subtasks of this task (a key or ref), in their order.
+    pub parent: Option<String>,
+    /// Only tasks that are not a subtask of another.
+    pub top_level: bool,
     /// Default 50, at most 200.
     pub limit: Option<usize>,
 }
@@ -740,6 +801,15 @@ pub struct DatabaseInfo {
     /// property. Without one, its tasks belong to the database's project.
     #[serde(default)]
     pub project_field: bool,
+    /// Whether a task here can be given a size (`tasks.update` with
+    /// `size`): the database is writable and maps one (ADR 0022).
+    #[serde(default)]
+    pub size_field: bool,
+    /// Whether tasks here can be given a parent and subtasks (`parent`,
+    /// `subtasks`): the database is writable and maps both sides of its
+    /// sub-item relation. Subtasks stay in their parent's database.
+    #[serde(default)]
+    pub subtask_field: bool,
     /// Who can be assigned a task here (writable databases only).
     #[serde(default)]
     pub people: Vec<PersonId>,
@@ -841,6 +911,11 @@ pub struct CreateTaskRequest {
     pub priority: Option<Priority>,
     pub due: Option<NaiveDate>,
     pub assignees: Vec<PersonId>,
+    pub size: Option<TaskSize>,
+    /// Creates it as a subtask of this task (a key or ref), at the end of
+    /// its subtasks. Subtasks live in their parent's database: without
+    /// `database` and `project`, it goes there, in the parent's project.
+    pub parent: Option<String>,
     /// Page body (Markdown).
     pub body: Option<String>,
     /// Where the task came from (a PR, an issue, a document).
@@ -874,6 +949,20 @@ pub struct UpdateTaskRequest {
     /// the task stays in its database, which has to be able to name that
     /// project.
     pub project: Option<ProjectId>,
+    /// The task's size; `null` clears it.
+    #[serde(deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<TaskSize>"))]
+    pub size: Option<Option<TaskSize>>,
+    /// Makes the task a subtask of this one (a key or ref in the same
+    /// database), at the end of its subtasks; `null` takes it out of its
+    /// parent.
+    #[serde(deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
+    pub parent: Option<Option<String>>,
+    /// Replaces the subtasks with these, in this order (keys or refs in the
+    /// same database): reorders them, or adds and removes some. A task
+    /// added here leaves its old parent.
+    pub subtasks: Option<Vec<String>>,
     /// Other properties by name, as `tasks.get` shows them; `null` clears
     /// one. See `databases.get` for which are writable.
     pub properties: Map<String, Value>,
@@ -890,6 +979,13 @@ pub struct UpdateTaskRequest {
     /// (case-insensitive, spaces collapsed): a guard against a key or ref
     /// copied from the wrong row.
     pub expect_title: Option<String>,
+}
+
+/// A field that tells `null` (`Some(None)`) from absent (`None`).
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// The outcome of a task write.
@@ -1335,6 +1431,26 @@ mod tests {
             assert_eq!(parse_task_ref(bad), None, "{bad:?}");
         }
         assert_eq!(parse_database_ref("a:b:c:d"), None);
+    }
+
+    #[test]
+    fn task_updates_tell_null_from_absent() {
+        let r: UpdateTaskRequest =
+            serde_json::from_str(r#"{"size": null, "parent": "TAS-3", "subtasks": ["TAS-4"]}"#)
+                .unwrap();
+        assert_eq!(r.size, Some(None));
+        assert_eq!(r.parent, Some(Some("TAS-3".into())));
+        assert_eq!(r.subtasks.as_deref(), Some(&["TAS-4".to_owned()][..]));
+        let r: UpdateTaskRequest = serde_json::from_str(r#"{"size": "quick"}"#).unwrap();
+        assert_eq!(r.size, Some(Some(TaskSize::Quick)));
+        assert_eq!(r.parent, None);
+        let back = serde_json::to_value(UpdateTaskRequest {
+            parent: Some(None),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(back["parent"], Value::Null);
+        assert!(back.get("size").is_none());
     }
 
     #[test]

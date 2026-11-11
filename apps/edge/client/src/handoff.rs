@@ -365,6 +365,11 @@ mod tests {
             updated_at: "2026-11-11T10:00:00Z".parse().unwrap(),
             properties: Default::default(),
             thread: None,
+            size: None,
+            parent: None,
+            subtasks: vec![],
+            progress: None,
+            next: None,
         }
     }
 

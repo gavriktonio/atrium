@@ -24,7 +24,7 @@ use anyhow::{Context, bail};
 use atrium_core::api::{PropertyInfo, StatusOption};
 use atrium_core::config::Config;
 use atrium_core::connector::{Cursor, TaskChanges};
-use atrium_core::model::{AccountId, ContainerRef, PersonId, ProjectId, SourceRef, Task};
+use atrium_core::model::{AccountId, ContainerRef, PersonId, ProjectId, SourceRef, Task, TaskSize};
 use atrium_store::{Db, Migration};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use clap::Subcommand;
@@ -211,6 +211,12 @@ pub struct TaskFilter {
     pub include_done: bool,
     /// Case-insensitive substring of the title.
     pub text: Option<String>,
+    /// Only tasks of this size.
+    pub size: Option<TaskSize>,
+    /// Only the subtasks of this task.
+    pub parent: Option<SourceRef>,
+    /// Only tasks without a parent.
+    pub top_level: bool,
     pub limit: Option<usize>,
 }
 
@@ -268,6 +274,119 @@ fn next_seq(conn: &Connection) -> rusqlite::Result<i64> {
         [],
         |r| r.get(0),
     )
+}
+
+/// How far the hub follows parents and subtasks, in case a relation loops.
+pub const MAX_DEPTH: usize = 32;
+
+/// The cached task, inside the caller's transaction.
+fn row(conn: &Connection, s: &SourceRef) -> anyhow::Result<Option<Task>> {
+    let c = &s.container;
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT task FROM tasks
+             WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
+            params![c.connector, c.account, c.container_id, s.external_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+}
+
+/// Changes a cached task in place, as the hub's own write; false when it
+/// is not cached.
+fn edit(
+    conn: &Connection,
+    s: &SourceRef,
+    seq: i64,
+    f: impl FnOnce(&mut Task),
+) -> anyhow::Result<bool> {
+    let Some(mut t) = row(conn, s)? else {
+        return Ok(false);
+    };
+    f(&mut t);
+    upsert_row(conn, &t, seq, Writer::Hub)?;
+    Ok(true)
+}
+
+/// After the hub wrote a task (`new`, None when deleted), makes its old
+/// and new parent and its old and new subtasks agree with it, as Notion's
+/// two-way relation does. Returns every other task whose subtask tree
+/// changed: those, and the tasks above the task.
+fn relink(
+    conn: &Connection,
+    source: &SourceRef,
+    old: Option<&Task>,
+    new: Option<&Task>,
+    seq: i64,
+) -> anyhow::Result<Vec<SourceRef>> {
+    let id = source.external_id.as_str();
+    let at = |id: &str| SourceRef {
+        container: source.container.clone(),
+        external_id: id.to_owned(),
+    };
+    let mut out = Vec::new();
+    let (was, now) = (
+        old.and_then(|t| t.parent.as_deref()),
+        new.and_then(|t| t.parent.as_deref()),
+    );
+    if was != now {
+        if let Some(p) = was
+            && edit(conn, &at(p), seq, |t| t.subtasks.retain(|x| x != id))?
+        {
+            out.push(at(p));
+        }
+        if let Some(p) = now
+            && edit(conn, &at(p), seq, |t| {
+                if !t.subtasks.iter().any(|x| x == id) {
+                    t.subtasks.push(id.to_owned());
+                }
+            })?
+        {
+            out.push(at(p));
+        }
+    }
+    let (had, has) = (
+        old.map_or(&[][..], |t| &t.subtasks[..]),
+        new.map_or(&[][..], |t| &t.subtasks[..]),
+    );
+    for s in had.iter().filter(|s| !has.contains(s)) {
+        if edit(conn, &at(s), seq, |t| {
+            if t.parent.as_deref() == Some(id) {
+                t.parent = None;
+            }
+        })? {
+            out.push(at(s));
+        }
+    }
+    for s in has.iter().filter(|s| !had.contains(s)) {
+        // A subtask has one parent: it leaves the one it had.
+        if let Some(p) = row(conn, &at(s))?.and_then(|t| t.parent)
+            && p != id
+            && edit(conn, &at(&p), seq, |t| t.subtasks.retain(|x| x != s))?
+        {
+            out.push(at(&p));
+        }
+        if edit(conn, &at(s), seq, |t| t.parent = Some(id.to_owned()))? {
+            out.push(at(s));
+        }
+    }
+    // Every task above it counts its progress anew.
+    for start in [was, now].into_iter().flatten() {
+        let mut next = Some(start.to_owned());
+        for _ in 0..MAX_DEPTH {
+            let Some(p) = next.take().filter(|p| p != id) else {
+                break;
+            };
+            let s = at(&p);
+            next = row(conn, &s)?.and_then(|t| t.parent);
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out.retain(|s| s != source);
+    Ok(out)
 }
 
 /// Who writes a row: the hub after its own write, or a sync pass.
@@ -581,8 +700,9 @@ impl Cache {
         Ok(changed)
     }
 
-    /// Writes one task, e.g. right after the hub created or updated it, so
-    /// it is visible before the next sync.
+    /// Writes one task as the hub's own write, leaving its relatives as
+    /// they are; the hub's writes use [`Cache::upsert_linked`].
+    #[cfg(test)]
     pub fn upsert(&self, task: &Task) -> anyhow::Result<()> {
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
@@ -592,15 +712,54 @@ impl Cache {
         Ok(())
     }
 
-    /// Drops one task, right after the hub deleted it.
-    pub fn remove(&self, source: &SourceRef) -> anyhow::Result<()> {
+    /// Writes one task right after the hub created or updated it, so it is
+    /// visible before the next sync, and makes its parent and subtasks agree
+    /// with it (see [`relink`]). Returns the other tasks that changed with
+    /// it, or whose progress did.
+    pub fn upsert_linked(&self, task: &Task) -> anyhow::Result<Vec<SourceRef>> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let old = row(&tx, &task.source)?;
+        let seq = next_seq(&tx)?;
+        upsert_row(&tx, task, seq, Writer::Hub)?;
+        let relatives = relink(&tx, &task.source, old.as_ref(), Some(task), seq)?;
+        tx.commit()?;
+        Ok(relatives)
+    }
+
+    /// Drops one task right after the hub deleted it, and takes it out of
+    /// its parent's subtasks and its subtasks' parent. Returns the tasks that changed with it.
+    pub fn remove_linked(&self, source: &SourceRef) -> anyhow::Result<Vec<SourceRef>> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        let old = row(&tx, source)?;
         let c = &source.container;
-        self.db.conn()?.execute(
+        tx.execute(
             "DELETE FROM tasks
              WHERE connector = ?1 AND account = ?2 AND container_id = ?3 AND external_id = ?4",
             params![c.connector, c.account, c.container_id, source.external_id],
         )?;
-        Ok(())
+        let seq = next_seq(&tx)?;
+        let relatives = relink(&tx, source, old.as_ref(), None, seq)?;
+        tx.commit()?;
+        Ok(relatives)
+    }
+
+    /// The cached tasks among `sources`, by source.
+    pub fn get_many<'a>(
+        &self,
+        sources: impl IntoIterator<Item = &'a SourceRef>,
+    ) -> anyhow::Result<HashMap<SourceRef, Task>> {
+        let conn = self.db.conn()?;
+        let mut out = HashMap::new();
+        for s in sources {
+            if !out.contains_key(s)
+                && let Some(t) = row(&conn, s)?
+            {
+                out.insert(s.clone(), t);
+            }
+        }
+        Ok(out)
     }
 
     #[allow(dead_code, reason = "read by the task routes added in M4")]
@@ -658,6 +817,20 @@ impl Cache {
         }
         if !filter.include_done {
             w.open();
+        }
+        if let Some(size) = enum_str(&filter.size)? {
+            w.push("json_extract(t.task, '$.size') = ?", [SqlValue::Text(size)]);
+        }
+        if let Some(p) = &filter.parent {
+            let c = &p.container;
+            w.push(
+                "t.connector = ? AND t.account = ? AND t.container_id = ?
+                 AND json_extract(t.task, '$.parent') = ?",
+                [&c.connector, &c.account, &c.container_id, &p.external_id].map(|s| Where::text(s)),
+            );
+        }
+        if filter.top_level {
+            w.push("json_extract(t.task, '$.parent') IS NULL", []);
         }
         if let Some(text) = filter.text.as_deref().map(str::trim)
             && !text.is_empty()
@@ -1360,6 +1533,9 @@ pub(crate) mod tests {
             due: None,
             project: None,
             assignees: vec![],
+            size: None,
+            parent: None,
+            subtasks: vec![],
             url: None,
             updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
             created_at: None,
@@ -1896,6 +2072,63 @@ pub(crate) mod tests {
 
     fn key(cache: &Cache, t: &Task) -> Option<String> {
         cache.keys_of([&t.source]).unwrap().remove(&t.source)
+    }
+
+    #[test]
+    fn hub_writes_keep_both_sides_of_the_sub_item_relation() {
+        let cache = cache();
+        let c = container("personal", "d1");
+        let with = |id: &str, parent: Option<&str>, kids: &[&str]| {
+            let mut t = task(&c, id, id);
+            t.parent = parent.map(str::to_owned);
+            t.subtasks = kids.iter().map(|k| (*k).to_owned()).collect();
+            t
+        };
+        // top > [a > [x, y], b]
+        for t in [
+            with("top", None, &["a", "b"]),
+            with("a", Some("top"), &["x", "y"]),
+            with("b", Some("top"), &[]),
+            with("x", Some("a"), &[]),
+            with("y", Some("a"), &[]),
+        ] {
+            cache.upsert(&t).unwrap();
+        }
+        let get = |id: &str| cache.get(&task(&c, id, "").source).unwrap().unwrap();
+        let ids = |r: Vec<SourceRef>| r.into_iter().map(|s| s.external_id).collect::<Vec<_>>();
+
+        // x moves under b: a lets go of it, b takes it, everything above
+        // both counts anew.
+        let moved = cache.upsert_linked(&with("x", Some("b"), &[])).unwrap();
+        assert_eq!(ids(moved), ["a", "b", "top"]);
+        assert_eq!(get("a").subtasks, ["y"]);
+        assert_eq!(get("b").subtasks, ["x"]);
+
+        // a's subtasks replaced by [x, y] in that order: x leaves b.
+        let replaced = cache
+            .upsert_linked(&with("a", Some("top"), &["x", "y"]))
+            .unwrap();
+        assert_eq!(ids(replaced), ["b", "x", "top"]);
+        assert_eq!(get("x").parent.as_deref(), Some("a"));
+        assert!(get("b").subtasks.is_empty());
+
+        // Dropping y from a's subtasks takes it out; deleting a frees x.
+        cache
+            .upsert_linked(&with("a", Some("top"), &["x"]))
+            .unwrap();
+        assert_eq!(get("y").parent, None);
+        let gone = cache.remove_linked(&get("a").source).unwrap();
+        assert_eq!(ids(gone), ["top", "x"]);
+        assert_eq!(get("top").subtasks, ["b"]);
+        assert_eq!(get("x").parent, None);
+
+        // A plain status change still tells the tasks above it.
+        let mut y = get("y");
+        y.parent = Some("b".into());
+        cache.upsert(&y).unwrap();
+        cache.upsert(&with("b", Some("top"), &["y"])).unwrap();
+        y.status = Some(TaskStatus::Done);
+        assert_eq!(ids(cache.upsert_linked(&y).unwrap()), ["b", "top"]);
     }
 
     #[test]
