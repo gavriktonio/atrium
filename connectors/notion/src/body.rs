@@ -278,15 +278,18 @@ impl Node {
 }
 
 /// Trims every line, drops empty lines (Markdown would split the block
-/// there) and merges runs of the same style. `one_line` joins lines.
+/// there) and merges runs of the same style. `one_line` joins lines. A
+/// mention or an equation stays a run of its own, even next to an equal one.
 fn normalize(runs: Vec<Run>, one_line: bool) -> Vec<Run> {
-    let mut chars: Vec<(char, Style)> = runs
+    let mut chars: Vec<(char, Style, Option<usize>)> = runs
         .into_iter()
-        .flat_map(|r| {
+        .enumerate()
+        .flat_map(|(n, r)| {
             let style = r.style;
+            let atom = is_atom(&style).then_some(n);
             r.text
                 .chars()
-                .map(move |c| (if c == '\r' { '\n' } else { c }, style.clone()))
+                .map(move |c| (if c == '\r' { '\n' } else { c }, style.clone(), atom))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -297,34 +300,49 @@ fn normalize(runs: Vec<Run>, one_line: bool) -> Vec<Run> {
             }
         }
     }
-    let mut lines: Vec<&[(char, Style)]> = Vec::new();
-    for line in chars.split(|(c, _)| *c == '\n') {
-        let start = line.iter().position(|(c, _)| !c.is_whitespace());
-        let end = line.iter().rposition(|(c, _)| !c.is_whitespace());
+    let mut lines: Vec<&[(char, Style, Option<usize>)]> = Vec::new();
+    for line in chars.split(|(c, _, _)| *c == '\n') {
+        let start = line.iter().position(|(c, _, _)| !c.is_whitespace());
+        let end = line.iter().rposition(|(c, _, _)| !c.is_whitespace());
         if let (Some(s), Some(e)) = (start, end) {
             lines.push(&line[s..=e]);
         }
     }
     let mut out: Vec<Run> = Vec::new();
+    let mut last_atom = None;
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
             push_char(&mut out, '\n', &Style::default());
+            last_atom = None;
         }
-        for (c, style) in line.iter() {
+        for (c, style, atom) in line.iter() {
             let c = if one_line && c.is_whitespace() {
                 ' '
             } else {
                 *c
             };
-            push_char(&mut out, c, style);
+            match out.last_mut() {
+                Some(r) if atom.is_some() && *atom == last_atom => r.text.push(c),
+                _ if atom.is_some() => out.push(Run {
+                    text: c.to_string(),
+                    style: style.clone(),
+                }),
+                _ => push_char(&mut out, c, style),
+            }
+            last_atom = *atom;
         }
     }
     out
 }
 
+/// A run that is one thing in Notion: a mention or an equation.
+fn is_atom(style: &Style) -> bool {
+    style.mention.is_some() || style.equation
+}
+
 fn push_char(out: &mut Vec<Run>, c: char, style: &Style) {
     match out.last_mut() {
-        Some(r) if r.style == *style => r.text.push(c),
+        Some(r) if r.style == *style && !is_atom(style) => r.text.push(c),
         _ => out.push(Run {
             text: c.to_string(),
             style: style.clone(),
@@ -1309,11 +1327,30 @@ fn html_cells(t: &str) -> Option<Vec<Vec<Run>>> {
             ("<th>", "</th>")
         };
         rest = rest.strip_prefix(open)?;
-        let end = unescaped_find(rest, close)?;
+        let end = find_outside_code(rest, close)?;
         cells.push(parse_inline(rest[..end].trim()));
         rest = rest[end + close.len()..].trim_start();
     }
     Some(cells)
+}
+
+/// The first unescaped `pat` in `s` outside code spans.
+fn find_outside_code(s: &str, pat: &str) -> Option<usize> {
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let plain: Vec<char> = chars.iter().map(|(_, c)| *c).collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match plain[i] {
+            '\\' => i += 2,
+            '`' => {
+                let n = plain[i..].iter().take_while(|x| **x == '`').count();
+                i = code_close(&plain, i + n, n).map_or(i + n, |(_, end)| end + n);
+            }
+            _ if s[chars[i].0..].starts_with(pat) => return Some(chars[i].0),
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 /// A table node; rows are padded to the widest.
@@ -1712,8 +1749,9 @@ fn mention_at(s: &str, style: &Style) -> Option<(Run, usize)> {
 }
 
 /// The closing `$` of an inline equation opened at `i`: the opening one
-/// is followed by a non-space, the closing one follows a non-space and is
-/// not followed by a digit (so `$5 and $10` stays text).
+/// is followed by a non-space and the closing one follows a non-space (so
+/// `$5 and $10` stays text). Text that would still read as an equation is
+/// written with `\$`.
 fn math_close(chars: &[char], i: usize) -> Option<usize> {
     let next = *chars.get(i + 1)?;
     if next.is_whitespace() || next == '$' {
@@ -1724,9 +1762,7 @@ fn math_close(chars: &[char], i: usize) -> Option<usize> {
         match chars[j] {
             '\\' => j += 2,
             '$' => {
-                if !chars[j - 1].is_whitespace()
-                    && !chars.get(j + 1).is_some_and(char::is_ascii_digit)
-                {
+                if !chars[j - 1].is_whitespace() {
                     return Some(j);
                 }
                 j += 1;
@@ -1768,7 +1804,7 @@ pub fn parse_inline(text: &str) -> Vec<Run> {
         if c == '<' {
             let rest: String = chars[i..].iter().collect();
             if let Some((run, len)) = mention_at(&rest, &style) {
-                push_str(&mut out, &run.text, &run.style);
+                out.push(run);
                 i += len;
                 continue;
             }
@@ -1804,11 +1840,13 @@ pub fn parse_inline(text: &str) -> Vec<Run> {
             && let Some(end) = math_close(&chars, i)
         {
             let expr: String = chars[i + 1..end].iter().collect();
-            let s = Style {
-                equation: true,
-                ..style.clone()
-            };
-            push_str(&mut out, &expr, &s);
+            out.push(Run {
+                text: expr,
+                style: Style {
+                    equation: true,
+                    ..style.clone()
+                },
+            });
             i = end + 1;
             continue;
         }
@@ -2611,5 +2649,60 @@ mod tests {
             "callout": { "rich_text": [], "icon": { "type": "external", "external": { "url": "https://e.x/i.png" } } }
         }));
         assert!(node_of(&custom, Vec::new()).is_err());
+    }
+
+    #[test]
+    fn review_round_trips() {
+        let run = |text: &str, style: Style| Run {
+            text: text.into(),
+            style,
+        };
+        // Code in a cell of a headerless table keeps its row.
+        let code = Style {
+            code: true,
+            ..Style::default()
+        };
+        let table = table_node(false, false, vec![vec![vec![run("</td>", code)]]]);
+        let md = render(std::slice::from_ref(&table));
+        assert_eq!(parse(&md), vec![table], "{md}");
+        // An equation right before a digit stays an equation.
+        let eq = Style {
+            equation: true,
+            ..Style::default()
+        };
+        let p = Node::new(
+            Kind::Paragraph,
+            vec![run("x", eq.clone()), run("2", Style::default())],
+            Vec::new(),
+        );
+        let md = render(std::slice::from_ref(&p));
+        assert_eq!(parse(&md), vec![p], "{md}");
+        // Equal mentions or equations side by side stay two.
+        let date = Style {
+            mention: Some(Mention::Date {
+                start: "2026-11-11".into(),
+                end: None,
+            }),
+            ..Style::default()
+        };
+        let p = Node::new(
+            Kind::Paragraph,
+            vec![
+                run("2026-11-11", date.clone()),
+                run("2026-11-11", date),
+                run("a", eq.clone()),
+                run("a", eq),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(p.text.len(), 4);
+        let md = render(std::slice::from_ref(&p));
+        assert_eq!(parse(&md), vec![p], "{md}");
+        // Text that looks like money next to digits still reads as text.
+        round_trip("costs $5,$10 total\n");
+        // A backslash before a pipe in a cell keeps the column count.
+        round_trip("| a\\\\\\|b | c |\n| --- | --- |\n");
+        let t = parse("| a\\\\\\|b | c |\n| --- | --- |\n");
+        assert!(matches!(&t[0].children[0].kind, Kind::TableRow { cells } if cells.len() == 2));
     }
 }

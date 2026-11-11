@@ -97,31 +97,66 @@ const mediaLine = (t) => {
 };
 /** @param {string} t */
 const isPipeSep = (t) => t.startsWith("|") && t.includes("-") && /^[|\-: ]+$/.test(t);
+/**
+ * Inline Markdown in pieces: an escape (`\x`), a whole code span, or one
+ * other character, so a splitter never looks inside the first two.
+ * @param {string} s @returns {Generator<{ at: number, text: string, kind: "esc"|"code"|"char" }>}
+ */
+function* pieces(s) {
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "\\" && i + 1 < s.length) {
+      yield { at: i, text: s.slice(i, i + 2), kind: "esc" };
+      i += 2;
+      continue;
+    }
+    if (s[i] === "`") {
+      const n = (s.slice(i).match(/^`+/) ?? [""])[0].length;
+      const close = s.slice(i + n).search(new RegExp(`(?<!\`)\`{${n}}(?!\`)`));
+      const len = close >= 0 ? n + close + n : n;
+      yield { at: i, text: s.slice(i, i + len), kind: close >= 0 ? "code" : "char" };
+      i += len;
+      continue;
+    }
+    yield { at: i, text: s[i], kind: "char" };
+    i++;
+  }
+}
 /** A pipe row's cells, `\|` read as `|`. @param {string} t */
 const pipeCells = (t) => {
+  const s = t.trim().replace(/^\|/, "");
+  /** @type {string[]} */
   const cells = [];
   let cur = "";
-  const s = t.trim();
-  for (let i = s.startsWith("|") ? 1 : 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === "\\" && s[i + 1] === "|") (cur += "|"), i++;
-    else if (c === "\\" && i + 1 < s.length) (cur += c + s[i + 1]), i++;
-    else if (c === "`") {
-      const end = s.indexOf("`", i + 1);
-      const j = end < 0 ? i : end;
-      cur += s.slice(i, j + 1);
-      i = j;
-    } else if (c === "|") cells.push(cur.trim()), (cur = "");
-    else cur += c;
+  for (const p of pieces(s)) {
+    if (p.kind === "char" && p.text === "|") cells.push(cur.trim()), (cur = "");
+    else cur += p.kind === "esc" && p.text === "\\|" ? "|" : p.text;
   }
   if (cur.trim()) cells.push(cur.trim());
   return cells;
 };
-/** @param {string} t */
+/** A `<tr>` line's cells. @param {string} t */
 const htmlCells = (t) => {
   const m = t.match(/^<tr>(.*)<\/tr>$/);
   if (!m) return null;
-  return [...m[1].matchAll(/<t[dh]>((?:\\.|(?!<\/t[dh]>).)*)<\/t[dh]>/g)].map((x) => x[1].trim());
+  let rest = m[1].trim();
+  const cells = [];
+  while (rest) {
+    const open = rest.match(/^<t([dh])>/);
+    if (!open) return null;
+    rest = rest.slice(4);
+    const close = `</t${open[1]}>`;
+    let end = -1;
+    for (const p of pieces(rest)) {
+      if (p.kind === "char" && rest.startsWith(close, p.at)) {
+        end = p.at;
+        break;
+      }
+    }
+    if (end < 0) return null;
+    cells.push(rest.slice(0, end).trim());
+    rest = rest.slice(end + close.length).trimStart();
+  }
+  return cells;
 };
 /** @param {string} t */
 const heading = (t) => {
@@ -366,8 +401,13 @@ const attrValue = (s) => s.replace(/"/g, "%22").replace(/\n/g, " ");
 const oneLine = (s) => s.replace(/\s*\n\s*/g, " ").trim();
 /** @param {string} s */
 const longestRun = (s, c = "`") => Math.max(0, ...(s.match(new RegExp(`\\${c}+`, "g")) ?? []).map((x) => x.length));
-/** A pipe table cell: `|` escaped, except in code. @param {string} s */
-const pipeCell = (s) => oneLine(s).replace(/(`+)[^`]*?\1|(?<!\\)\|/g, (m, tick) => (tick ? m : "\\|"));
+/** A pipe table cell: `|` escaped, except in code and escapes. @param {string} s */
+const pipeCell = (s) => [...pieces(oneLine(s))].map((p) => (p.kind === "char" && p.text === "|" ? "\\|" : p.text)).join("");
+/** A `<table>` cell: a closing cell tag escaped, except in code. @param {string} s */
+const htmlCell = (s) => {
+  const t = oneLine(s);
+  return [...pieces(t)].map((p) => (p.kind === "char" && p.text === "<" && /^<\/t[dh]>/.test(t.slice(p.at)) ? "\\<" : p.text)).join("");
+};
 
 /** @param {Tree[]} trees @returns {string[]} */
 function lines(trees) {
@@ -431,7 +471,7 @@ function lines(trees) {
           out.push(row(rows[0]), `|${" --- |".repeat(rows[0].length)}`, ...rows.slice(1).map(row));
         } else {
           out.push(`<table header-row="${!!b.header}" header-column="${!!b.headerCol}">`);
-          out.push(...rows.map((r) => `<tr>${r.map((c) => `<td>${oneLine(c).replace(/(?<!\\)<\/t([dh])>/g, "\\</t$1>")}</td>`).join("")}</tr>`));
+          out.push(...rows.map((r) => `<tr>${r.map((c) => `<td>${htmlCell(c)}</td>`).join("")}</tr>`));
           out.push("</table>");
         }
         break;
@@ -459,16 +499,13 @@ function lines(trees) {
 }
 
 /** Blocks as the body's Markdown, ending in a newline unless empty.
- * Empty text blocks are left out. @param {Block[]} blocks */
+ * Empty paragraphs (Notion's spacing, never written) and media without a
+ * URL are left out; every other block is kept, even empty.
+ * @param {Block[]} blocks */
 export function serialize(blocks) {
-  const kept = blocks.filter((b) => !(TEXTUAL.has(b.type) && b.type !== "code" && !b.text.trim()) || hasChildAfter(blocks, b));
-  const s = lines(toTree(kept)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const kept = blocks.filter((b) => !(b.type === "p" && !b.text.trim()) && !(isMedia(b.type) && !(b.url ?? "").trim()));
+  const s = lines(toTree(kept)).join("\n").replace(/^\n+|\n+$/g, "");
   return s ? `${s}\n` : "";
-}
-/** @param {Block[]} blocks @param {Block} b */
-function hasChildAfter(blocks, b) {
-  const i = blocks.indexOf(b);
-  return i >= 0 && i + 1 < blocks.length && blocks[i + 1].depth > b.depth && holds(b.type);
 }
 
 /** The Markdown as the hub would write it back, to compare two bodies. @param {string} md */
@@ -501,7 +538,8 @@ export function inlineRuns(text) {
   /** @param {string} s @param {Omit<InlineRun, "text">} [style] */
   const emit = (s, style = st) => {
     const last = out[out.length - 1];
-    if (last && JSON.stringify({ ...last, text: "" }) === JSON.stringify({ ...style, text: "" })) last.text += s;
+    // A mention or an equation is a run of its own.
+    if (last && !style.mention && !style.eq && JSON.stringify({ ...last, text: "" }) === JSON.stringify({ ...style, text: "" })) last.text += s;
     else out.push({ ...style, text: s });
   };
   /** @type {{ end: number, skip: number }|null} */
@@ -553,7 +591,7 @@ export function inlineRuns(text) {
     } else if (rest.startsWith("</span>") && st.color) {
       st = { ...st, color: undefined };
       i += 7;
-    } else if (c === "$" && (m = rest.match(/^\$([^\s$](?:\\.|[^$\\])*?)(?<!\s)\$(?!\d)/))) {
+    } else if (c === "$" && (m = rest.match(/^\$([^\s$](?:\\.|[^$\\])*?)(?<!\s)\$/))) {
       emit(m[1], { ...st, eq: true });
       i += m[0].length;
     } else if (c === "`") {
