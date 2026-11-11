@@ -1,39 +1,50 @@
 # Hand off to T3
 
-Give a task to an agent in T3 from the Atrium app on the Mac: open the
+Give a task to an agent in T3 from the Atrium app, on any device: open the
 task and press **Hand off** (or `H`, or ⌘K → *Hand off to T3…*). Pick
-the agent and the mode, add a note if you like, and **Start in T3**
-(⌘↩). The decision is [ADR 0023](adr/0023-hand-off-to-t3.md), amended by
-[0024](adr/0024-hand-off-amendments.md); handing off to another machine is
-proposed in [0025](adr/0025-hand-off-to-other-machines.md).
+the machine, the agent and the mode, where it works, add a note if you
+like, and **Start** (⌘↩). The decisions are
+[ADR 0023](adr/0023-hand-off-to-t3.md), [0024](adr/0024-hand-off-amendments.md)
+and [0025](adr/0025-hand-off-to-other-machines.md).
 
 | | |
 |---|---|
-| Ways in | **Hand off** in the task pane, `H` on a row or the open task, ⌘K (the desktop only) |
-| Agents | The Start chat models (`chat.models`, [Chat from a capture](chat.md#settings)) |
+| Ways in | **Hand off** in the task pane, `H` on a row or the open task, ⌘K; on every device, the phone included |
+| Machines | Every desktop with the Atrium app and T3; the one you are on by default, on a phone the one used last |
+| Agents | That machine's Start chat models (`chat.models`, [Chat from a capture](chat.md#settings)) |
 | Modes | **Plan first** (the default), Do it, Research |
-| Where | The project's folder from Settings, in a new worktree; otherwise T3's No project |
+| Where | The project's repository, when that machine has it as a T3 project, in a new worktree; otherwise T3's No project |
 | Afterwards | **Open in T3** on the task, on every device |
-| Code | `apps/edge/app/src/handoff.rs`, `apps/edge/client/src/handoff.rs`, `apps/edge/ui/app/handoff.js`, `apps/hub/src/handoffs.rs` |
+| From a shell | `atrium handoff machines`, `atrium handoff start <key> [--machine --model --mode --note --wait]` |
+| Code | `apps/edge/app/src/handoff.rs`, `apps/edge/app/src/machine.rs`, `apps/edge/client/src/handoff.rs`, `apps/edge/ui/app/handoff.js`, `apps/hub/src/handoffs.rs`, `apps/hub/src/service/handoff.rs` |
 
 ```mermaid
 sequenceDiagram
   actor U as You
-  participant E as Atrium app (Mac)
+  participant P as Atrium app (phone or another desktop)
   participant H as Hub
+  participant M as Atrium app on the machine
   participant T as T3 (t3 CLI)
   participant A as Agent
-  U->>E: Hand off: agent, mode, note, ⌘↩
-  E->>H: tasks.get, tasks.body
-  E->>T: t3 thread start <folder> - --worktree main --branch task/<key>-<slug>
+  M->>H: every minute: handoff.machines.report (models, repositories, last used)
+  U->>P: Hand off: machine, agent, mode, where, note
+  P->>H: tasks.handoff.request
+  H-->>M: handoff.changed (pending)
+  M->>H: handoff.jobs.claim
+  M->>H: tasks.get, tasks.body, projects.list
+  M->>T: t3 thread start <folder> - --worktree main --branch task/<key>-<slug>
   T->>A: the first message
-  E->>T: t3 thread show (the thread's link)
-  E->>H: tasks.handoff (thread, link, model, branch)
-  E->>H: tasks.update status in_progress (outbox)
+  M->>T: t3 thread show (the thread's link)
+  M->>H: handoff.jobs.finish (thread) and tasks.update status in_progress
+  H-->>P: handoff.changed (started): a toast
   A->>U: plan and questions in the thread
   A->>U: when merged: "Mark “Fix the gutter” as done?" [Yes] [Not yet]
   A->>H: on Yes: atrium tasks update TAS-42 --status done
 ```
+
+On the machine you are on, the app starts the thread itself, without a
+job, and records it with `tasks.handoff`. It doesn't bring T3 forward;
+the toast says the thread started.
 
 ## What the agent is told
 The first message has the task's key, title, project, priority, due date
@@ -59,30 +70,46 @@ Your note comes last. The app sets the task in progress once, when the
 thread starts, and doesn't change it after that.
 
 ## Settings
-Settings → Capture and keys → **Hand off to T3**: each project's folder
-and base branch. A project with a folder works in that repository, in a
-new worktree on `task/<key>-<slug>` (`task/tas-42-fix-the-gutter`);
-when that branch exists already, the next free `-2`, `-3`. Other tasks,
-and tasks without a project, run in T3's own **No project**
+Settings → Capture and keys → **Hand off to T3**: each project's
+repository and base branch, kept on the hub for every device. A project
+with a repository works in it, in a new worktree on `task/<key>-<slug>`
+(`task/tas-42-fix-the-gutter`; when that branch exists already, the next
+free `-2`, `-3`), on whichever machine has it. The list under it says
+which machines have each repository, and the field suggests the ones
+they offer. From a shell: `atrium projects repo atrium github.com/me/atrium --base main`.
+
+Other tasks, and tasks without a project, run in T3's own **No project**
 (`handoff.no_project`, `~/.t3/scratch` by default), without a worktree.
-The app doesn't bring T3 forward; the popup's toast says the thread
-started, and **Open in T3** on the task opens it. The agents and
-the `t3` command are Start chat's, in the same pane. In `edge.yaml`:
+
+Each machine offers the git repositories one and two levels under
+`handoff.roots` that are T3 projects. A repository is named by its remote,
+lower case, without scheme, user or `.git`: `github.com/me/atrium`,
+`dev.azure.com/org/project/_git/repo`. In `edge.yaml`:
 
 ```yaml
 handoff:
-  targets:
-    - { project: garden,     path: ~/Projects/garden, base: main }
-    - { project: atrium,     path: ~/Projects/atrium,   base: main }
+  roots: [~/Projects]                # Windows: also ~/source/repos, C:/Projects, D:/Projects
   no_project: ~/.t3/scratch
+  targets:                           # optional: a folder for a project on this machine
+    - { project: garden, path: ~/Projects/garden, base: main }
 ```
 
-`project` is the Atrium project id (`atrium projects`). Each folder must
-be a T3 project:
+A `targets` folder wins on its machine, and gives the project its
+repository on the hub once if it has none. Each folder must be a T3
+project:
 
 ```sh
 ~/.t3/bin/t3 project add ~/Projects/atrium --title "Atrium"
 ```
+
+### A new machine
+1. Install T3 Code and the Atrium app, and pair the app
+   ([pairing](components/edge.md#pairing-a-device)); its token needs
+   `tasks:write` for the accounts it hands off for.
+2. Add its repositories to T3 (`t3 project add`).
+3. Install the `atrium` CLI and the skill for its agents
+   ([clients](clients.md)), so they can read the task and mark it done.
+4. Within a minute it shows in the popup and in `atrium handoff machines`.
 
 ## Open in T3
 The hub keeps the thread of each hand-off (`tasks.handoff`), and every
@@ -104,8 +131,16 @@ link. From a shell: `atrium tasks get TAS-42 | jq .thread`.
 - **"Started in T3, but the hub did not record the thread"**: the hub was
   unreachable or refused it. The thread runs; the task has no Open in T3
   button. Hand off again later, or open the thread from T3.
-- **No Hand off button**: it is on the desktop only, and only on tasks in
-  writable accounts.
+- **No Hand off button**: it is only on tasks in writable accounts.
+- **"No machine … is online"**: no Atrium app with T3 reported in the
+  last three minutes. Open the app on a desktop; `atrium handoff
+  machines` shows when each last reported.
+- **A machine is missing a repository**: it offers only folders under
+  `handoff.roots` that are T3 projects, and looks again every ten
+  minutes (or when the app starts).
+- **"… could not start it: …"**: the other machine's `t3` error, or "the
+  machine did not pick it up" after ten minutes (its app isn't running
+  or can't reach the hub).
 
 ## Related
 - [Chat from a capture](chat.md): the models, `t3` and Pi setup

@@ -74,9 +74,11 @@ several endpoints can serve it. See
 ## Hand-off
 
 Giving a task to an agent in T3 from the Atrium app: a new thread, in the
-project's repository on its own branch when it has one. The hub keeps the
-thread as the task's `thread`, so every device can open it. See
-[ADR 0023](adr/0023-hand-off-to-t3.md).
+project's repository on its own branch when it has one, on any machine
+with the app (a *machine*, which reports itself to the hub). Another
+machine gets it as a *job* through the hub. The hub keeps the thread as
+the task's `thread`, so every device can open it. See
+[ADR 0023](adr/0023-hand-off-to-t3.md) and [0025](adr/0025-hand-off-to-other-machines.md).
 
 ## Hermes
 

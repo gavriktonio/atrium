@@ -132,12 +132,15 @@ Calendar merges the month views it shows.
   `meetings:read` (an older pairing) gets the views without calendar
   entries; the Calendar says how to grant the scope
   ([calendars](calendar.md#access)).
-- Hand off (the desktop only: the pane, `H`, ⌘K) gives a task to an
-  agent in T3 (`dash_handoff` in `app/src/handoff.rs`, the message and
-  branch in `client/src/handoff.rs`): it starts a thread with
-  `t3 thread start`, records it with `tasks.handoff` and sets the task in
-  progress. A task with a `thread` shows **Open in T3** on every device
-  ([Hand off to T3](../handoff.md), [ADR 0023](../adr/0023-hand-off-to-t3.md)).
+- Hand off (the pane, `H`, ⌘K, on every device) gives a task to an agent
+  in T3 on a machine (`dash_handoff` in `app/src/handoff.rs`, the message
+  and branch in `client/src/handoff.rs`). On a desktop the app is a
+  machine itself (`app/src/machine.rs`): it reports its models and
+  repositories to the hub every minute, starts its own hand-offs with
+  `t3 thread start`, and runs the jobs other devices ask of it. Another
+  machine gets a job through the hub. A task with a `thread` shows
+  **Open in T3** on every device ([Hand off to T3](../handoff.md),
+  [ADR 0025](../adr/0025-hand-off-to-other-machines.md)).
 - Phones close the event stream in the background; the app reconnects and
   refreshes when it comes back to the front.
 

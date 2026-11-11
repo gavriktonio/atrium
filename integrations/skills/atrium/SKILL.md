@@ -174,8 +174,11 @@ need updating or are out of date:
   <ref>` for which are `writable` and their options before you `--set`
   one, and only use option names listed there.
 - Hand-offs: a task the user handed off to an agent in T3 has a `thread`
-  (its `link` opens the thread). If you are that agent, follow the first
-  message: ask before you mark the task done.
+  (its `link` opens the thread, `machine` says where it runs). If you are
+  that agent, follow the first message: ask before you mark the task
+  done. When the user asks you to hand a task off: `atrium handoff
+  machines`, then `atrium handoff start <key> --machine <label> [--model
+  --mode plan|do|research --note "..." --wait]`.
 - Bodies: to add notes, use `--append`; it never loses anything. Replace a
   body only when `tasks body` says `"editable": true`. Then edit its
   `markdown`, and pass its `version` as `--body-version`. If the hub
