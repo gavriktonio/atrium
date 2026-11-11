@@ -376,6 +376,7 @@ async fn setup() -> Setup {
         hub,
         suggestions: crate::suggestions::Store::new(db.clone()),
         archive: crate::projects::Archive::new(db.clone()),
+        handoffs: crate::handoffs::Handoffs::new(db.clone()),
         registry,
         ai: None,
         knowledge: None,

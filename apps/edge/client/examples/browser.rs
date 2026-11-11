@@ -346,6 +346,7 @@ async fn run(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
             Value::Null
         }
         "dash_pair" => return Err("pairing is not available in the browser".into()),
+        "dash_handoff" => return Err("hand-off needs the app on the desktop".into()),
         other => return Err(format!("no command {other}")),
     })
 }

@@ -14,6 +14,7 @@ import { html, render, useEffect, useLayoutEffect, useMemo, useRef, useState } f
 import { api, events, message } from "./bridge.js";
 import { Calendar, MeetingPane, NewMeeting, weekOf } from "./calendar.js";
 import { addDays, isOpen, short, today as localToday } from "./format.js";
+import { Handoff } from "./handoff.js";
 import { draftOf, Inbox, SuggestionPane } from "./inbox.js";
 import { Menu } from "./menu.js";
 import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js";
@@ -64,6 +65,8 @@ import { Today } from "./today.js";
 /** How long a message with Undo stays, and how long a held write waits. */
 const UNDO_MS = 7000;
 const NOTE_MS = 2600;
+/** Where Hand off works: T3 runs on the desktop. */
+const DESKTOP = ["macos", "windows", "linux"];
 const SCREENS = /** @type {Screen[]} */ (["today", "inbox", "tasks", "calendar", "review", "project", "projects", "settings"]);
 
 /** @template {import("../types/views").ViewData} T @param {View|undefined} v @returns {T|null} */
@@ -137,6 +140,8 @@ function App() {
   const [palette, setPalette] = useState(false);
   const [newTask, setNewTask] = useState(/** @type {Preset|null} */ (null));
   const [newMeeting, setNewMeeting] = useState(/** @type {{ day?: string }|null} */ (null));
+  // The task the Hand off popup is open for (the desktop only).
+  const [handoff, setHandoff] = useState(/** @type {string|null} */ (null));
   const [toast, setToast] = useState(/** @type {Toast|null} */ (null));
   const [note, setNote] = useState(/** @type {{ msg: string, bad?: boolean }|null} */ (null));
   const [drafts, setDrafts] = useState(/** @type {Map<string, TaskDraft>} */ (new Map()));
@@ -676,6 +681,13 @@ function App() {
       setNewTask({ mine: preset?.who ? preset.who === me : listScope === "mine", ...preset });
     },
     newMeeting: (day) => setNewMeeting({ day }),
+    handoff: DESKTOP.includes(info?.os ?? "")
+      ? (t) => {
+          setMenu(null);
+          setPalette(false);
+          setHandoff(t.ref);
+        }
+      : null,
     toast: say,
     act: (msg, undo, o) => {
       act(msg, undo ? () => { undo(); bump((n) => n + 1); } : null, o);
@@ -730,7 +742,7 @@ function App() {
         return;
       }
       // ⌘⌫ deletes the focused row's task, else the open one.
-      if (mod && k === "backspace" && !typing && !menu && !palette && !newTask && !newMeeting) {
+      if (mod && k === "backspace" && !typing && !menu && !palette && !newTask && !newMeeting && !handoff) {
         const r = el.closest?.("[data-row]")?.getAttribute("data-row");
         const t = r?.startsWith("task:") ? m.task(r.slice(5)) : sel?.kind === "task" ? m.task(sel.ref) : undefined;
         if (t) {
@@ -744,11 +756,12 @@ function App() {
         else if (palette) setPalette(false);
         else if (newTask) setNewTask(null);
         else if (newMeeting) setNewMeeting(null);
+        else if (handoff) setHandoff(null);
         else if (typing) el.blur();
         else if (sel) closePane();
         return;
       }
-      if (typing || mod || e.altKey || menu || palette || newTask || newMeeting) return;
+      if (typing || mod || e.altKey || menu || palette || newTask || newMeeting || handoff) return;
       const row = el.closest?.("[data-row]");
       const rowTask = row?.getAttribute("data-row")?.startsWith("task:") ? m.task(/** @type {string} */ (row.getAttribute("data-row")).slice(5)) : undefined;
       const kt = rowTask ?? (sel?.kind === "task" ? m.task(sel.ref) : undefined);
@@ -782,6 +795,9 @@ function App() {
         else if (k === "t") change(kt, { due: today }, "Due today");
         else if (k === "s" && kt.status === "todo") start(kt);
         else rowMenu({ d: "t-due", p: "t-pri", a: "t-who", s: "t-status" }[k] ?? "t-status", kt);
+      } else if (kt && kt.writable && k === "h" && ctx.handoff && !kt.ref.startsWith("new:")) {
+        e.preventDefault();
+        ctx.handoff(kt);
       } else if (k === "/") {
         const q = document.getElementById(route.screen === "project" ? "q-project" : "q-tasks");
         if (q) {
@@ -923,11 +939,16 @@ function App() {
     return f?.ref ?? null;
   }
   const noteEl = note && html`<div class=${`toast note${note.bad ? " bad" : ""}`} role="status"><span>${note.msg}</span></div>`;
+  const handoffTask = handoff ? m.task(handoff) : undefined;
   const overlays = html`
     ${palette && html`<${Palette} ctx=${ctx} meetings=${allMeetings} onClose=${() => setPalette(false)}
       theme=${() => setUi("theme", document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark")}
       rowFor=${(/** @type {string} */ kind) => selTask && setTimeout(() => rowMenu(kind, selTask))} />`}
     ${newTask && html`<${NewTask} ctx=${ctx} preset=${newTask} page=${route.screen === "project" ? route.project : null} onClose=${() => setNewTask(null)} onCreate=${createTask} />`}
+    ${handoffTask && html`<${Handoff} key=${handoffTask.ref} task=${handoffTask} ctx=${ctx} onClose=${() => setHandoff(null)}
+      onStarted=${(/** @type {import("../types/views").HandoffStarted} */ s) => (s.warning
+        ? say(`Started in T3, but ${s.warning}`, true)
+        : say(`Started in T3${s.branch ? ` on ${s.branch}` : ""}: ${short(handoffTask.title, 30)}`))} />`}
     ${newMeeting && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx} day=${newMeeting.day} onClose=${() => setNewMeeting(null)} onAdded=${meetingAdded} />`}
     ${menu && html`<${Menu} key=${`${menu.kind}:${menu.ref ?? ""}`} req=${menu} ctx=${ctx} onClose=${closeMenu} />`}
     ${noteEl}${toastEl}`;

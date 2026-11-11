@@ -39,6 +39,12 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
       ["Move to project…", () => rowFor("t-move")],
     ];
     if (m.project(st.project).people.length) acts.push(["Assign…", () => rowFor("t-who")]);
+    const handoff = ctx.handoff;
+    if (handoff) acts.push(["Hand off to T3…", () => handoff(st)]);
+    if (st.thread) {
+      const link = st.thread.link;
+      acts.push(["Open its T3 thread", () => ctx.open(link)]);
+    }
     acts.push(["Delete the task", () => ctx.remove(st)]);
     for (const [l, run] of acts) if (hit(l)) out.push({ ic: html`<${StatusBox} s=${st.status ?? "todo"} sm />`, l, hint: out.length ? "the same task" : short(st.title, 30), run });
   }

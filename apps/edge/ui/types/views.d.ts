@@ -187,7 +187,26 @@ export type EdgeSettings = {
     models: ChatModel[];
     t3: { command: string; project: string };
   };
+  handoff: { targets: HandoffTarget[] };
 };
+
+/** Where one project's tasks run when handed off (`handoff.targets`). */
+export type HandoffTarget = { project: string; path: string; base: string };
+
+export type HandoffMode = "plan" | "do" | "research";
+
+/** dash_handoff's request (apps/edge/client/src/handoff.rs). */
+export type StartHandoff = {
+  task_ref: string;
+  model: string;
+  mode: HandoffMode;
+  note: string;
+  t3_tools: boolean;
+  project_name?: string | null;
+};
+
+/** dash_handoff's answer. */
+export type HandoffStarted = { link?: string | null; branch?: string | null; warning?: string | null };
 
 /** dash_settings: the settings, where they are kept, and the permissions. */
 export type SettingsInfo = {

@@ -794,6 +794,11 @@ button.cell:disabled:hover { background: none; }
 .sheetbox .sh { margin: 0; }
 .sheetbox .props { grid-template-columns: 78px minmax(0, 1fr); }
 .sheetbox .hint code { font: 11.5px var(--mono); }
+.handoff .hh { display: grid; gap: 3px; min-width: 0; }
+.handoff .hh b { font: 600 19px var(--serif); }
+.handoff .hh .small { display: flex; align-items: center; gap: 6px; }
+.handoff .mdedit { min-height: 64px; font-family: var(--sans); }
+.handoff dd.small { display: block; color: var(--muted); }
 .pop .mhead .l { color: var(--muted); }
 .pop svg { width: 14px; height: 14px; }
 .pop .mi .av i { margin-left: 0; }
@@ -852,6 +857,7 @@ button.cell:disabled:hover { background: none; }
 .models { display: grid; grid-template-columns: minmax(70px, 0.8fr) minmax(90px, 1fr) minmax(120px, 1.6fr) minmax(80px, 0.9fr) auto; gap: 6px 8px; align-items: center; margin: 6px 0 4px; }
 .models .caps { padding: 0 2px; }
 .models .sinput { width: 100%; font-size: 12.5px; }
+.models.targets { grid-template-columns: minmax(110px, 1fr) minmax(160px, 2fr) minmax(70px, 0.6fr) auto; }
 .access { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .access.ok { color: var(--accent); }
 .access.no { color: var(--bad); }

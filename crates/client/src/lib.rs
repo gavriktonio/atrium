@@ -11,11 +11,11 @@ use std::time::Duration;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery,
-    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
-    WriteResult,
+    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HandoffRequest, HubEvent, LlmInput,
+    LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo,
+    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
+    UpdateTaskRequest, WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::TaskDraft;
@@ -248,6 +248,13 @@ impl HubClient {
     ) -> Result<ProjectInfo> {
         let path = format!("/v1/projects/{}", segment(project));
         self.call::<(), _, _>(Method::PATCH, &path, None, Some(req))
+            .await
+    }
+
+    /// `tasks.handoff`: records the agent thread a task was handed off to.
+    pub async fn handoff_task(&self, task_ref: &str, req: &HandoffRequest) -> Result<TaskItem> {
+        let path = format!("/v1/tasks/{}/handoff", segment(task_ref));
+        self.call::<(), _, _>(Method::POST, &path, None, Some(req))
             .await
     }
 

@@ -71,6 +71,13 @@ One embedding model at one size, named `<model>@<dimensions>`
 several endpoints can serve it. See
 [ADR 0008](adr/0008-subscription-fallback-and-portable-embeddings.md).
 
+## Hand-off
+
+Giving a task to an agent in T3 from the Atrium app: a new thread, in the
+project's repository on its own branch when it has one. The hub keeps the
+thread as the task's `thread`, so every device can open it. See
+[ADR 0023](adr/0023-hand-off-to-t3.md).
+
 ## Hermes
 
 The chat agent that also runs on the VPS. Atrium never touches its files;

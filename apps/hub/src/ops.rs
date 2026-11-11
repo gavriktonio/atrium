@@ -17,11 +17,11 @@ use std::sync::OnceLock;
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery,
-    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
-    WriteResult,
+    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HandoffRequest, HubEvent, LlmInput,
+    LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo,
+    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
+    UpdateTaskRequest, WriteResult,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -240,6 +240,18 @@ pub const OPS: &[Op] = &[
             "Change a task's title, status, priority, due date, assignees, project, other properties or page body (through the outbox)",
         ),
         s::<UpdateTaskRequest>,
+    ),
+    body(
+        op(
+            "tasks.handoff",
+            Post,
+            "/v1/tasks/{ref}/handoff",
+            "tasks:write:<account>",
+            Local,
+            Json(s::<TaskItem>),
+            "Record that a task was handed off to an agent thread (a T3 thread started from the Atrium app); it becomes the task's `thread` on every device (Notion is not changed)",
+        ),
+        s::<HandoffRequest>,
     ),
     query(
         op(

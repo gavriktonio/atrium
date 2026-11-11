@@ -157,11 +157,14 @@ def add_task(title, project, due, **kw):
     }
     if "body" in kw:
         BODIES[ref] = kw["body"]
+    if "thread" in kw:
+        TASKS[ref]["thread"] = {"thread_id": "mcp:dev", "link": "https://app.t3.codes/threads/dev/mcp%3Adev",
+                                "model": kw["thread"], "started_at": ago(1), "started_by": "mac"}
     return ref
 
 
 # Personal: no people field, so these are yours unassigned.
-add_task("Write ADR 0013: the Atrium app", "atrium", day(0), status="in_progress", priority="high",
+add_task("Write ADR 0013: the Atrium app", "atrium", day(0), status="in_progress", priority="high", thread="Opus",
          body="Draft is in the repo.\n\n- [x] Context\n- [x] Decision\n- [ ] Consequences\n- [ ] Link it from the index")
 add_task("Try the Android build on the emulator", "atrium", day(2), updated=ago(3),
          body="## Steps\n\n<callout icon=\"💡\">\nThe emulator reaches the hub at <u>10.0.2.2</u>, not "
@@ -839,6 +842,19 @@ class Hub(BaseHTTPRequestHandler):
         if not self.authorized():
             return
         p = urlparse(self.path).path
+        m = re.fullmatch(r"/v1/tasks/(.+)/handoff", p)
+        if m:
+            ref = unquote(m.group(1))
+            t = TASKS.get(ref)
+            if not t:
+                return self.error(404, f"no task {ref}")
+            req = self.body()
+            if not str(req.get("link", "")).startswith("https://"):
+                return self.error(400, "link must be an https:// address")
+            t["thread"] = {"thread_id": req["thread_id"], "link": req["link"], "model": req.get("model"),
+                           "branch": req.get("branch"), "started_at": now(), "started_by": "dev"}
+            task_changed(ref)
+            return self.send_json(t)
         m = re.fullmatch(r"/v1/suggestions/([0-9a-f-]+)/(accept|dismiss)", p)
         if m:
             s = SUGGESTIONS.get(m.group(1))

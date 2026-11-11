@@ -132,12 +132,18 @@ Calendar merges the month views it shows.
   `meetings:read` (an older pairing) gets the views without calendar
   entries; the Calendar says how to grant the scope
   ([calendars](calendar.md#access)).
+- Hand off (the desktop only: the pane, `H`, ⌘K) gives a task to an
+  agent in T3 (`dash_handoff` in `app/src/handoff.rs`, the message and
+  branch in `client/src/handoff.rs`): it starts a thread with
+  `t3 thread start`, records it with `tasks.handoff` and sets the task in
+  progress. A task with a `thread` shows **Open in T3** on every device
+  ([Hand off to T3](../handoff.md), [ADR 0023](../adr/0023-hand-off-to-t3.md)).
 - Phones close the event stream in the background; the app reconnects and
   refreshes when it comes back to the front.
 
 ### The app's settings
 `edge.yaml` (the hotkeys, how much text a capture reads, Start chat, the
-hub address) is read and saved with `dash_settings` and
+hand-off folders, the hub address) is read and saved with `dash_settings` and
 `dash_save_settings`, from Settings → Capture and keys and Connection. A
 save is validated, written, and applied at once: the hotkeys are
 registered again (the old ones come back if a new one is taken) and the

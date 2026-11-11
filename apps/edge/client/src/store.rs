@@ -405,6 +405,7 @@ fn task_placeholder(req: &CreateTaskRequest) -> TaskItem {
         url: None,
         updated_at: Utc::now(),
         properties: Default::default(),
+        thread: None,
     }
 }
 

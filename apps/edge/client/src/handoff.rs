@@ -1,0 +1,391 @@
+//! Hand a task off to an agent in T3 (ADR 0023): `handoff:` in `edge.yaml`
+//! (which T3 project each Atrium project's work runs in), the branch a
+//! code task gets, and the agent's first message. The models and the `t3`
+//! command are the Start chat popup's (`chat:`).
+
+use atrium_core::api::{TaskBody, TaskItem};
+use serde::{Deserialize, Serialize};
+
+use crate::chat::ChatModel;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HandoffSettings {
+    /// Where each project's tasks run. A project without one runs in the
+    /// chats project (`chat.t3.project`), without a worktree.
+    pub targets: Vec<HandoffTarget>,
+}
+
+/// One project's T3 project: a repository, worked on in new worktrees.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffTarget {
+    /// The Atrium project id (`projects.list`).
+    pub project: String,
+    /// The folder of the T3 project; a leading `~/` is the home folder.
+    pub path: String,
+    /// The branch, tag or commit new worktrees start from.
+    #[serde(default = "default_base")]
+    pub base: String,
+}
+
+fn default_base() -> String {
+    "main".into()
+}
+
+impl HandoffSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        for (i, t) in self.targets.iter().enumerate() {
+            if t.project.trim().is_empty() || t.path.trim().is_empty() || t.base.trim().is_empty() {
+                return Err(format!(
+                    "handoff.targets[{i}] needs a project, path and base"
+                ));
+            }
+            if self.targets[..i].iter().any(|o| o.project == t.project) {
+                return Err(format!("handoff.targets: {:?} is listed twice", t.project));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn target(&self, project: Option<&str>) -> Option<&HandoffTarget> {
+        let project = project?;
+        self.targets.iter().find(|t| t.project == project)
+    }
+}
+
+/// What the agent is asked to do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Post a plan and questions, then wait.
+    #[default]
+    Plan,
+    /// Work through to a pull request.
+    Do,
+    /// Find things out; write them into the task body; no code.
+    Research,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Plan, Mode::Do, Mode::Research];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Plan => "Plan first",
+            Mode::Do => "Do it",
+            Mode::Research => "Research",
+        }
+    }
+}
+
+/// What the Hand off popup sends.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StartHandoff {
+    pub task_ref: String,
+    /// A `label` from `chat.models`.
+    pub model: String,
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default)]
+    pub note: String,
+    /// Keep T3's tools layer for a model that has a `lite_provider`.
+    #[serde(default = "yes")]
+    pub t3_tools: bool,
+    /// The project's name as the app shows it, for the first message.
+    #[serde(default)]
+    pub project_name: Option<String>,
+}
+
+/// What the popup shows when a hand-off has started.
+#[derive(Debug, Clone, Serialize)]
+pub struct HandoffStarted {
+    /// Opens the thread.
+    pub link: Option<String>,
+    /// The worktree's branch, when the task has a target.
+    pub branch: Option<String>,
+    /// Started, but something after it failed (recording it on the hub).
+    pub warning: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+const SLUG_CHARS: usize = 40;
+const TITLE_CHARS: usize = 60;
+
+/// `title` as a branch-name part: lower case ASCII words joined by `-`, at
+/// most 40 characters, cut at a word.
+pub fn slug(title: &str) -> String {
+    let mut out = String::new();
+    for word in title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        let word = word.to_ascii_lowercase();
+        let extra = if out.is_empty() { 0 } else { 1 };
+        if out.len() + extra + word.len() > SLUG_CHARS {
+            if out.is_empty() {
+                out.push_str(&word[..SLUG_CHARS]);
+            }
+            break;
+        }
+        if extra == 1 {
+            out.push('-');
+        }
+        out.push_str(&word);
+    }
+    out
+}
+
+/// The branch for a code task: `task/<key>-<slug>` (the ref's last part
+/// without a key), with `-2`, `-3`, … when `previous` (the task's last
+/// hand-off) already used that name.
+pub fn branch(task: &TaskItem, previous: Option<&str>) -> String {
+    let id = task.key.clone().unwrap_or_else(|| {
+        let tail = task.task_ref.rsplit(':').next().unwrap_or_default();
+        tail.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(8)
+            .collect()
+    });
+    let s = slug(&task.title);
+    let mut name = format!("task/{}", id.to_ascii_lowercase());
+    if !s.is_empty() {
+        name = format!("{name}-{s}");
+    }
+    let Some(prev) = previous else {
+        return name;
+    };
+    if prev == name {
+        return format!("{name}-2");
+    }
+    match prev
+        .strip_prefix(&name)
+        .and_then(|r| r.strip_prefix('-'))
+        .and_then(|n| n.parse::<u32>().ok())
+    {
+        Some(n) => format!("{name}-{}", n + 1),
+        None => name,
+    }
+}
+
+/// The thread's title: the task's key and title, shortened.
+pub fn title(task: &TaskItem) -> String {
+    let line = match &task.key {
+        Some(k) => format!("{k} {}", task.title.trim()),
+        None => task.title.trim().to_owned(),
+    };
+    if line.chars().count() <= TITLE_CHARS {
+        return line;
+    }
+    let cut: String = line.chars().take(TITLE_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Where the agent works, as the first message describes it.
+pub struct Workspace<'a> {
+    /// The worktree's branch and its base; none in the chats project.
+    pub branch: Option<(&'a str, &'a str)>,
+}
+
+/// The agent's first message: the task, its body, the mode, how to close
+/// the task, and the user's note.
+pub fn first_message(
+    task: &TaskItem,
+    project: &str,
+    body: Option<&TaskBody>,
+    mode: Mode,
+    at: &Workspace<'_>,
+    note: &str,
+) -> String {
+    let key = task.key.as_deref().unwrap_or(&task.task_ref);
+    let mut out = format!("You are working on {key} \"{}\"", task.title.trim());
+    let mut facts = vec![project.to_owned()];
+    if let Some(p) = task.priority {
+        facts.push(format!("priority {}", serde_plain(&p)));
+    }
+    if let Some(d) = task.due {
+        facts.push(format!("due {d}"));
+    }
+    out.push_str(&format!(" ({}).", facts.join(", ")));
+    if let Some(url) = &task.url {
+        out.push_str(&format!(" Notion: {url}"));
+    }
+    out.push_str("\n\n## Task\n");
+    match body.map(|b| b.markdown.trim()).filter(|m| !m.is_empty()) {
+        Some(md) => out.push_str(&format!("<task_body>\n{md}\n</task_body>\n")),
+        None => out.push_str("The task has no notes.\n"),
+    }
+    out.push_str("\n## How to work\n");
+    out.push_str(match mode {
+        Mode::Plan => {
+            "- Mode: plan first. Read what you need, then post a short plan and the questions you need answered, and wait for my reply before you change anything.\n"
+        }
+        Mode::Do => "- Mode: do it. Work through to a pull request; ask only if you are blocked.\n",
+        Mode::Research => {
+            "- Mode: research. Find out what the task needs and write your findings into the task body (`atrium tasks update ... --append`). Change no code.\n"
+        }
+    });
+    match at.branch {
+        Some((branch, base)) if mode != Mode::Research => out.push_str(&format!(
+            "- You are in a new worktree on branch `{branch}`, from `{base}`. Commit there and open a pull request when the work is ready; don't merge it yourself.\n"
+        )),
+        Some((branch, _)) => out.push_str(&format!(
+            "- You are in a new worktree on branch `{branch}`; you shouldn't need to commit.\n"
+        )),
+        None => {}
+    }
+    out.push_str(
+        "- Ask your questions here in the thread, never in the task body. Once they are settled, append the decisions to the body.\n",
+    );
+    out.push_str(&format!(
+        "- Read or change the task with the `atrium` CLI, by its key: `atrium tasks get {key}`.\n"
+    ));
+    let finished = match mode {
+        Mode::Research => "your findings are in the task body",
+        _ if at.branch.is_some() => "the work is done and its pull request is merged",
+        _ => "the work is done",
+    };
+    out.push_str(&format!(
+        "\n## When it's finished\nWhen {finished}, ask me \"Mark {key} as done?\" with your question tool, with the options Yes and Not yet, so I get buttons. If you have no question tool, ask in plain text and wait. On Yes, run `atrium tasks update {key} --status done`. Don't change the task's status otherwise.\n"
+    ));
+    let note = note.trim();
+    if !note.is_empty() {
+        out.push_str(&format!("\n## Note from me\n{note}\n"));
+    }
+    out
+}
+
+/// A unit enum's serde name (`high`).
+fn serde_plain<T: Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Arguments for `t3 thread start` (message on stdin), in a new worktree
+/// when `worktree` gives its base and branch.
+pub fn t3_start_args(
+    project: &str,
+    model: &ChatModel,
+    t3_tools: bool,
+    title: &str,
+    worktree: Option<(&str, &str)>,
+) -> Vec<String> {
+    let mut args = crate::chat::t3_start_args(project, model, t3_tools, title);
+    if let Some((base, branch)) = worktree {
+        args.extend(["--worktree", base, "--branch", branch].map(String::from));
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atrium_core::model::Priority;
+
+    fn task(key: Option<&str>, title: &str) -> TaskItem {
+        TaskItem {
+            task_ref: "notion:personal:db:415f1078-559c-816d".into(),
+            key: key.map(str::to_owned),
+            title: title.into(),
+            status: None,
+            status_option: None,
+            priority: Some(Priority::High),
+            due: None,
+            project: Some("meal-graph".into()),
+            assignees: vec![],
+            account: "personal".into(),
+            writable: true,
+            url: Some("https://app.notion.com/p/abc".into()),
+            updated_at: "2026-11-11T10:00:00Z".parse().unwrap(),
+            properties: Default::default(),
+            thread: None,
+        }
+    }
+
+    #[test]
+    fn slugs_are_short_lower_case_words() {
+        assert_eq!(
+            slug("Calculate alcohol & water content from other nutrients!"),
+            "calculate-alcohol-water-content-from"
+        );
+        assert_eq!(slug("Été 2026"), "t-2026");
+        assert_eq!(slug("—"), "");
+        assert_eq!(slug(&"x".repeat(60)).len(), SLUG_CHARS);
+    }
+
+    #[test]
+    fn branches_are_named_after_the_key_and_count_up() {
+        let t = task(Some("TAS-200"), "Alcohol and water");
+        assert_eq!(branch(&t, None), "task/tas-200-alcohol-and-water");
+        let first = branch(&t, None);
+        assert_eq!(branch(&t, Some(&first)), format!("{first}-2"));
+        assert_eq!(
+            branch(&t, Some(&format!("{first}-2"))),
+            format!("{first}-3")
+        );
+        assert_eq!(branch(&t, Some("task/other")), first);
+        assert_eq!(branch(&task(None, "Hi"), None), "task/415f1078-hi");
+    }
+
+    #[test]
+    fn targets_are_checked_and_found_by_project() {
+        let s: HandoffSettings =
+            serde_yaml_ng::from_str("targets:\n  - { project: atrium, path: ~/Projects/atrium }\n")
+                .unwrap();
+        assert_eq!(s.target(Some("atrium")).unwrap().base, "main");
+        assert!(s.target(Some("life")).is_none());
+        assert!(s.target(None).is_none());
+        s.validate().unwrap();
+        let mut twice = s.clone();
+        twice.targets.push(twice.targets[0].clone());
+        assert!(twice.validate().unwrap_err().contains("twice"));
+        twice.targets[1].path = " ".into();
+        assert!(twice.validate().is_err());
+    }
+
+    #[test]
+    fn the_first_message_says_how_to_work_and_how_to_finish() {
+        let t = task(Some("TAS-200"), "Alcohol and water");
+        let body: TaskBody = serde_json::from_value(serde_json::json!({
+            "ref": "r", "markdown": "Use NEVO.\n", "editable": true, "version": "v"
+        }))
+        .unwrap();
+        let at = Workspace {
+            branch: Some(("task/tas-200-alcohol-and-water", "main")),
+        };
+        let m = first_message(&t, "Meal Graph", Some(&body), Mode::Plan, &at, " Be brief ");
+        assert!(m.starts_with(
+            "You are working on TAS-200 \"Alcohol and water\" (Meal Graph, priority high). Notion: https://app.notion.com/p/abc"
+        ), "{m}");
+        assert!(m.contains("<task_body>\nUse NEVO.\n</task_body>"));
+        assert!(m.contains("plan first"));
+        assert!(m.contains("branch `task/tas-200-alcohol-and-water`, from `main`"));
+        assert!(m.contains("pull request is merged, ask me \"Mark TAS-200 as done?\""));
+        assert!(m.contains("`atrium tasks update TAS-200 --status done`"));
+        assert!(m.ends_with("## Note from me\nBe brief\n"));
+
+        let chats = Workspace { branch: None };
+        let m = first_message(&t, "Life", None, Mode::Research, &chats, "");
+        assert!(m.contains("The task has no notes."));
+        assert!(m.contains("When your findings are in the task body"));
+        assert!(!m.contains("worktree"));
+        assert!(!m.contains("Note from me"));
+    }
+
+    #[test]
+    fn worktrees_add_their_base_and_branch() {
+        let model = crate::chat::ChatSettings::default().models[0].clone();
+        let args = t3_start_args("/r", &model, true, "T", Some(("main", "task/x")));
+        assert_eq!(
+            &args[args.len() - 4..],
+            ["--worktree", "main", "--branch", "task/x"]
+        );
+        let plain = t3_start_args("/r", &model, true, "T", None);
+        assert!(!plain.contains(&"--worktree".to_owned()));
+    }
+}

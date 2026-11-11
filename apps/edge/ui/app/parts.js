@@ -44,6 +44,7 @@ import { dueCls } from "./model.js";
  *   archive: (project: string, archived: boolean, msg: string) => void,
  *   newTask: (preset?: import("./newtask.js").Preset) => void,
  *   newMeeting: (day?: string) => void,
+ *   handoff: ((t: TaskItem) => void)|null,
  *   toast: (text: string, bad?: boolean) => void,
  *   act: (msg: string, undo: (() => void)|null, opts?: { open?: string, write?: string }) => void,
  *   open: (url: string) => void,

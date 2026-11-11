@@ -611,6 +611,7 @@ pub(crate) mod tests {
             updated_at: "2026-11-09T10:00:00Z".parse().unwrap(),
             status_option: None,
             properties: Default::default(),
+            thread: None,
         }
     }
 

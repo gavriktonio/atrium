@@ -28,11 +28,11 @@ use atrium_ai::jobs::{GuessInput, guess_task_properties};
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
-    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HubEvent, LlmInput, LlmInputRequest,
-    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery,
-    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
-    WriteResult, WriteStatus,
+    DeleteMeetingQuery, DeleteTaskQuery, FormOptions, HandoffRequest, HubEvent, LlmInput,
+    LlmInputRequest, MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, ProjectInfo,
+    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
+    UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::model::{Task, TaskDraft};
@@ -76,6 +76,8 @@ pub struct Api {
     pub suggestions: suggestions::Store,
     /// Projects the user archived (hidden unless asked for).
     pub archive: crate::projects::Archive,
+    /// Agent threads tasks were handed off to (ADR 0023).
+    pub handoffs: crate::handoffs::Handoffs,
     pub registry: Arc<RwLock<Registry>>,
     pub ai: Option<Arc<atrium_ai::Router>>,
     /// Search over the knowledge base (Notion project pages, ...).
@@ -132,6 +134,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "tasks.body" => on(m, get_task_body),
         "tasks.create" => on(m, create_task),
         "tasks.update" => on(m, update_task),
+        "tasks.handoff" => on(m, handoff_task),
         "projects.list" => on(m, list_projects),
         "projects.update" => on(m, update_project),
         "databases.get" => on(m, get_database),
@@ -862,6 +865,18 @@ async fn update_task(
     ))
 }
 
+async fn handoff_task(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(task): Path<String>,
+    req: Result<Json<HandoffRequest>, JsonRejection>,
+) -> ApiResult<TaskItem> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::handoff_task(&api, &caller, &task, req)).await?,
+    ))
+}
+
 async fn list_projects(
     State(api): State<Arc<Api>>,
     caller: Principal,
@@ -1279,6 +1294,7 @@ mod tests {
             hub,
             suggestions: suggestions::Store::new(db.clone()),
             archive: crate::projects::Archive::new(db.clone()),
+            handoffs: crate::handoffs::Handoffs::new(db.clone()),
             registry,
             ai: ai.clone().map(|m| {
                 Arc::new(atrium_ai::Router::new(vec![
@@ -1586,6 +1602,7 @@ mod tests {
             hub: s.api.hub.clone(),
             suggestions: s.api.suggestions.clone(),
             archive: s.api.archive.clone(),
+            handoffs: s.api.handoffs.clone(),
             registry: s.api.registry.clone(),
             ai: None,
             knowledge: None,

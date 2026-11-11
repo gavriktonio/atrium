@@ -14,6 +14,7 @@
 
 pub mod chat;
 mod dashboard;
+pub mod handoff;
 pub mod prefs;
 mod queue;
 mod settings;

@@ -271,6 +271,42 @@ pub struct TaskItem {
     /// results carry them; lists leave them out.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub properties: Map<String, Value>,
+    /// The latest agent thread the task was handed off to (ADR 0023).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<TaskThread>,
+}
+
+/// An agent thread a task was handed off to: a T3 thread started from the
+/// Atrium app, recorded with `tasks.handoff`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct TaskThread {
+    /// The thread's id in T3.
+    pub thread_id: String,
+    /// Opens the thread in T3 on any device (`https://app.t3.codes/threads/…`).
+    pub link: String,
+    /// The model's label in the app (`Opus`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The branch the agent works on, when it has a worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub started_at: DateTime<Utc>,
+    /// The token that recorded it.
+    pub started_by: String,
+}
+
+/// Records that a task was handed off to an agent thread.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HandoffRequest {
+    pub thread_id: String,
+    /// An `https://` link that opens the thread.
+    pub link: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 impl TaskItem {
@@ -290,6 +326,7 @@ impl TaskItem {
             url: t.url.clone(),
             updated_at: t.updated_at,
             properties: t.properties.clone(),
+            thread: None,
         }
     }
 

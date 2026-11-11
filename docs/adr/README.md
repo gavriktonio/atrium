@@ -28,6 +28,7 @@ that explain why.
 | [0019](0019-delete-move-and-app-settings.md) | `tasks.delete` (to Notion's trash) on every surface; moving a task to another project in its database (`project_field`), by dragging in the app; `edge.yaml` and the Accessibility permission in Settings; the status box steps, finished tasks move at once | Accepted, amends 0018 | [Atrium app](../components/edge.md), [Hub](../components/hub.md), [Client and CLI](../components/cli.md) |
 | [0020](0020-archived-projects-on-the-hub.md) | Archived projects live on the hub (`projects.update`); every read leaves them out unless `include_archived` or the project is named; the app archives through the hub and hands over its local archives once | Accepted, amends 0018 | [Hub](../components/hub.md), [Atrium app](../components/edge.md), [Client and CLI](../components/cli.md) |
 | [0021](0021-rich-page-bodies.md) | Page bodies in Notion-flavored Markdown: toggles, callouts, tables, equations, media by URL, underline, colour and mentions are editable; a Notion-style block editor (`/` menu) in the task pane and the New task popup | Accepted, amends 0017 | [Notion](../components/notion.md), [Atrium app](../components/edge.md) |
+| [0023](0023-hand-off-to-t3.md) | Hand a task off to an agent in T3 from the app: model, mode (plan first by default), the project's repository in a new worktree; the app sets it in progress once and the agent asks before marking it done; the thread is kept on the hub (`tasks.handoff`) and opens from every device | Accepted, builds on 0012 and 0014 | [Atrium app](../components/edge.md), [Hub](../components/hub.md) |
 
 ```mermaid
 flowchart LR
@@ -38,6 +39,7 @@ flowchart LR
   a10 --> a12["0012 connection layer,<br/>API as the contract"]
   a9 & a12 --> a13["0013 dashboard in the app"]
   a5 & a9 --> a14["0014 start chat<br/>from a capture"]
+  a14 & a12 --> a23["0023 hand off<br/>tasks to T3"]
   a12 --> a15["0015 task keys"]
   a12 --> a17["0017 rich tasks"]
   a17 -- "amended by" --> a21["0021 rich page bodies,<br/>block editor"]

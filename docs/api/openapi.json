@@ -767,6 +767,35 @@
         ],
         "type": "object"
       },
+      "HandoffRequest": {
+        "description": "Records that a task was handed off to an agent thread.",
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "description": "An `https://` link that opens the thread.",
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread_id",
+          "link"
+        ],
+        "type": "object"
+      },
       "HubEvent": {
         "description": "One message on `GET /v1/events` (the SSE `event:` is [`HubEvent::name`],\n`data:` this as JSON). Events carry ids, not content: fetch what you need.\nA token sees an event with an `account` only if it may read that account.",
         "oneOf": [
@@ -1612,6 +1641,17 @@
               "null"
             ]
           },
+          "thread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskThread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest agent thread the task was handed off to (ADR 0023)."
+          },
           "title": {
             "type": "string"
           },
@@ -2066,6 +2106,17 @@
               "null"
             ]
           },
+          "thread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskThread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest agent thread the task was handed off to (ADR 0023)."
+          },
           "title": {
             "type": "string"
           },
@@ -2191,6 +2242,48 @@
           "cancelled"
         ],
         "type": "string"
+      },
+      "TaskThread": {
+        "description": "An agent thread a task was handed off to: a T3 thread started from the\nAtrium app, recorded with `tasks.handoff`.",
+        "properties": {
+          "branch": {
+            "description": "The branch the agent works on, when it has a worktree.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "description": "Opens the thread in T3 on any device (`https://app.t3.codes/threads/…`).",
+            "type": "string"
+          },
+          "model": {
+            "description": "The model's label in the app (`Opus`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_by": {
+            "description": "The token that recorded it.",
+            "type": "string"
+          },
+          "thread_id": {
+            "description": "The thread's id in T3.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread_id",
+          "link",
+          "started_at",
+          "started_by"
+        ],
+        "type": "object"
       },
       "TaskWarning": {
         "description": "Why [`TaskReview`] flags an open task. Each one is a plain fact about\nthe task's fields.",
@@ -4060,6 +4153,61 @@
         ],
         "x-atrium-effect": "read",
         "x-atrium-scope": "tasks:read"
+      }
+    },
+    "/v1/tasks/{ref}/handoff": {
+      "post": {
+        "description": "Scope: `tasks:write:<account>`. Effect: local.",
+        "operationId": "tasks.handoff",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Record that a task was handed off to an agent thread (a T3 thread started from the Atrium app); it becomes the task's `thread` on every device (Notion is not changed)",
+        "tags": [
+          "tasks"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "tasks:write:<account>"
       }
     },
     "/v1/today": {

@@ -24,6 +24,7 @@
 - [Deploy runbook](deploy.md)
 - [Connecting clients](clients.md)
 - [Chat from a capture](chat.md)
+- [Hand off to T3](handoff.md)
 
 # Decisions
 
@@ -49,6 +50,7 @@
   - [0019 Delete, move and the app's settings](adr/0019-delete-move-and-app-settings.md)
   - [0020 Archived projects on the hub](adr/0020-archived-projects-on-the-hub.md)
   - [0021 Rich page bodies and a block editor](adr/0021-rich-page-bodies.md)
+  - [0023 Hand off tasks to T3](adr/0023-hand-off-to-t3.md)
 - [Open questions](open-questions.md)
 
 # Background

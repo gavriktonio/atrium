@@ -16,6 +16,8 @@ mod debug;
 mod desktop;
 #[cfg(desktop)]
 mod flow;
+#[cfg(desktop)]
+mod handoff;
 mod link;
 #[cfg(desktop)]
 mod probe;
@@ -269,6 +271,7 @@ pub fn run() {
         dashboard::dash_info,
         dashboard::dash_pair,
         dashboard::dash_open_url,
+        handoff::dash_handoff,
     ]);
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![

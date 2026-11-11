@@ -19,6 +19,7 @@ import { Head, ICON, PMark } from "./parts.js";
  * @typedef {import("../types/views").SettingsInfo} SettingsInfo
  * @typedef {import("../types/views").EdgeSettings} EdgeSettings
  * @typedef {import("../types/views").ChatModel} ChatModel
+ * @typedef {import("../types/views").HandoffTarget} HandoffTarget
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {(patch: (s: EdgeSettings) => void, msg: string) => void} SaveSettings
  */
@@ -208,7 +209,7 @@ export function Settings({ ctx, tab, setTab, conn, info, calendars, onRefresh })
       <div class="skeys">${[
         ["⌘K", "Search, jump, run a command"], ["N", "New task"], ["F", "Show only some projects"], ["J / K", "Next and previous row"],
         ["Click the box", "Start, then done (Shift-click steps back)"], ["X", "Mark done"], ["S", "Start, or change the status"], ["D", "Date"], ["T", "Due today"], ["P", "Priority"], ["A", "Assign"],
-        ["M", "Move to another project (or drag it onto one)"], ["⌘⌫", "Delete the task (to Notion's trash)"],
+        ["M", "Move to another project (or drag it onto one)"], ["H", "Hand off to an agent in T3 (on the desktop)"], ["⌘⌫", "Delete the task (to Notion's trash)"],
         ["1 – 5", "Today, Inbox, Tasks, Calendar, Review"], ["⌘Z", "Undo the last action, and the one before"], ["/", "Filter the list by title"],
         ["Right-click", "A row's menu, with these keys"], ["↵ and E", "In the Inbox: create the task, dismiss"], ["⌘R", "Refresh"], ["Esc", "Close"],
       ].map(([k, l]) => html`<div key=${k}><kbd>${k}</kbd><span>${l}</span></div>`)}</div>`,
@@ -375,5 +376,47 @@ function CapturePane({ ctx, info, error, save }) {
         ${models && html`<button class="btn primary" onClick=${saveModels}>Save the models</button><button class="btn quiet" onClick=${() => setModels(null)}>Cancel</button>`}
       </div>
     </div>
+    <${HandoffTargets} ctx=${ctx} s=${s} save=${save} />
     <p class="sp sfile" style="margin-top:14px">Kept in <code>${info.file}</code>.</p>`;
+}
+
+/**
+ * Hand off to T3: which repository each project's tasks run in (ADR 0023).
+ * @param {{ ctx: Ctx, s: EdgeSettings, save: SaveSettings }} p
+ */
+function HandoffTargets({ ctx, s, save }) {
+  const { m } = ctx;
+  const [edit, setEdit] = useState(/** @type {HandoffTarget[]|null} */ (null));
+  const rows = edit ?? s.handoff.targets;
+  /** @param {number} i @param {keyof HandoffTarget} k @param {string} v */
+  const set = (i, k, v) => setEdit(rows.map((x, n) => (n === i ? { ...x, [k]: v } : x)));
+  const used = new Set(rows.map((x) => x.project));
+  const free = m.live.filter((P) => !used.has(P.id));
+  const done = () => {
+    const next = rows
+      .map((x) => ({ project: x.project, path: x.path.trim(), base: x.base.trim() || "main" }))
+      .filter((x) => x.project && x.path);
+    save((d) => (d.handoff = { targets: next }), "Hand-off folders saved");
+    setEdit(null);
+  };
+  return html`<h2 class="sh" style="margin-top:30px">Hand off to T3</h2>
+    <p class="sp">Hand off (<kbd>H</kbd> on a task) starts an agent on the task in T3, with the models above. A project with a folder here runs in that repository, in a new worktree on a branch named after the task. Other projects run in the T3 project above, without a worktree.</p>
+    <div class="srow" style="display:block">
+      <b>Project folders</b><span class="faint small">The folder must be a T3 project (<code>t3 project add &lt;folder&gt;</code>). New worktrees start from the base branch.</span>
+      ${rows.length > 0 && html`<div class="models targets">
+        <span class="caps mh">Project</span><span class="caps mh">Folder</span><span class="caps mh">Base</span><span class="mh"></span>
+        ${rows.map((x, i) => html`
+          <select key=${`p${i}`} class="sinput" aria-label="Project" value=${x.project} onChange=${(/** @type {any} */ e) => set(i, "project", e.currentTarget.value)}>
+            ${!m.live.some((P) => P.id === x.project) && html`<option value=${x.project}>${x.project || "Choose…"}</option>`}
+            ${m.live.filter((P) => P.id === x.project || !used.has(P.id)).map((P) => html`<option key=${P.id} value=${P.id}>${P.name}</option>`)}
+          </select>
+          <input key=${`f${i}`} class="sinput" value=${x.path} aria-label="Folder" placeholder="~/Projects/repo" onInput=${(/** @type {any} */ e) => set(i, "path", e.currentTarget.value)} />
+          <input key=${`b${i}`} class="sinput" value=${x.base} aria-label="Base branch" placeholder="main" onInput=${(/** @type {any} */ e) => set(i, "base", e.currentTarget.value)} />
+          <button key=${`r${i}`} class="mini" onClick=${() => setEdit(rows.filter((_, n) => n !== i))} aria-label=${`Remove ${m.project(x.project).name}`}>Remove</button>`)}
+      </div>`}
+      <div class="actions" style="margin-top:8px">
+        <button class="btn quiet" disabled=${!free.length} onClick=${() => setEdit([...rows, { project: free[0]?.id ?? "", path: "", base: "main" }])}>Add a project</button>
+        ${edit && html`<button class="btn primary" onClick=${done}>Save the folders</button><button class="btn quiet" onClick=${() => setEdit(null)}>Cancel</button>`}
+      </div>
+    </div>`;
 }
