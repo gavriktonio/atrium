@@ -163,7 +163,13 @@ def add_task(title, project, due, **kw):
 # Personal: no people field, so these are yours unassigned.
 add_task("Write ADR 0013: the Atrium app", "atrium", day(0), status="in_progress", priority="high",
          body="Draft is in the repo.\n\n- [x] Context\n- [x] Decision\n- [ ] Consequences\n- [ ] Link it from the index")
-add_task("Try the Android build on the emulator", "atrium", day(2), updated=ago(3))
+add_task("Try the Android build on the emulator", "atrium", day(2), updated=ago(3),
+         body="## Steps\n\n<callout icon=\"💡\">\nThe emulator reaches the hub at <u>10.0.2.2</u>, not "
+              "<span color=\"red\">localhost</span>.\n</callout>\n\n1. Start the fake hub\n2. Run "
+              "`cargo tauri android dev`\n\n<toggle>\nIf the build fails\n\n- [ ] Check the NDK version\n"
+              "- [ ] Clear `gen/android`\n</toggle>\n\n| Device | Result |\n| --- | --- |\n| Pixel 8 | works |\n\n"
+              "$$\nt_{build} \\approx 4\\,\\text{min}\n$$\n\n<bookmark source=\"https://v2.tauri.app\">Tauri docs</bookmark>\n\n"
+              "Due <date start=\"2026-11-13\" />, ask <mention url=\"user://0123456789abcdef0123456789abcdef\">@Priya</mention>.\n")
 add_task("Set up Tailscale on the phone", "atrium", None, priority="low", updated=ago(40))
 add_task("Rotate the hub's backup key", "atrium", None, priority="high", updated=ago(20))
 add_task("Sketch the weekly review screen", "atrium", None, status="in_progress", updated=ago(18))
@@ -204,7 +210,7 @@ add_task("Rename the billing events", "northwind", None, priority="low", assigne
 add_task("Ship the offline banner", "northwind", None, status="done", assignees=["priya"], updated=ago(1))
 add_task("Update the API client", "northwind", None, status="done", assignees=["alex"], updated=ago(0, 5))
 add_task("Plan the pilot interviews", "orbit", day(2), priority="high", assignees=["alex", "jonas"],
-         body="| a | table |\n\nThis body has a table, so it is read-only here.")
+         body="Page: Interview notes\n\nThis body has a sub-page, so it is read-only here.")
 add_task("Clean the survey export", "orbit", day(-1), assignees=["mei"])
 add_task("Compare the two sampling methods", "orbit", None, status="in_progress", assignees=["jonas"], updated=ago(4))
 add_task("Book the lab for December", "orbit", day(8), priority="low", assignees=["alex"])
@@ -459,9 +465,9 @@ def review(q):
 
 def body_of(ref):
     md = BODIES.get(ref, "")
-    editable = "| a |" not in md
+    editable = "Page: " not in md
     return {"ref": ref, "markdown": md, "editable": editable,
-            "reason": None if editable else "the page has a table",
+            "reason": None if editable else "it has a sub-page, which Markdown cannot hold",
             "version": hashlib.sha1(md.encode()).hexdigest()[:12]}
 
 

@@ -1546,7 +1546,7 @@ mod tests {
         assert!(!body.editable);
         assert_eq!(
             body.reason.as_deref(),
-            Some("it has an image, which Markdown cannot hold")
+            Some("it has an uploaded image, which Markdown cannot hold")
         );
         assert_eq!(body.markdown, "Intro\n\n(Image: Diagram)\n");
         let replace = TaskPatch {

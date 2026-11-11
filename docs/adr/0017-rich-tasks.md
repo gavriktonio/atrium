@@ -1,6 +1,9 @@
 # 0017: Rich tasks: source statuses, page bodies and every property
 
 Status: Accepted (2026-11-10). Builds on [0001](0001-systems-of-record.md) and [0012](0012-connection-layer-and-code-mode.md).
+Amended by [0021](0021-rich-page-bodies.md): the body dialect holds
+toggles, callouts, tables, equations, media by URL, underline, colour and
+mentions, and the app edits bodies with a block editor.
 
 ## Context
 A task in Atrium had six canonical fields: title, a five-value status,
