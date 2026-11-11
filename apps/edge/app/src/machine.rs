@@ -26,7 +26,7 @@ use chrono::{DateTime, Utc};
 use tauri::{AppHandle, Manager};
 use tokio::sync::Notify;
 
-use crate::chat::{start_t3, thread_link};
+use crate::chat::{start_t3, thread_shown};
 use crate::dashboard::State;
 
 /// How often the machine reports itself and looks for jobs.
@@ -124,6 +124,7 @@ fn label() -> String {
 }
 
 /// How long since the last keyboard or mouse input, when the OS says.
+#[cfg_attr(windows, allow(unsafe_code))] // two Win32 calls; each block says why it is sound
 fn idle() -> Option<Duration> {
     #[cfg(target_os = "macos")]
     {
@@ -427,7 +428,10 @@ fn scan(roots: &[String], extra: &[String], t3: &str) -> Vec<HandoffPlace> {
     let mut seen = BTreeSet::new();
     let mut places = Vec::new();
     for folder in folders {
-        let path = folder.display().to_string();
+        let mut path = folder.display().to_string();
+        if cfg!(windows) {
+            path = path.replace('/', "\\");
+        }
         if !seen.insert(path.clone()) || !folder.join(".git").exists() {
             continue;
         }
@@ -527,6 +531,10 @@ async fn start(
                 .map(|r| r.base.clone())
                 .or_else(|| target.map(|t| t.base.clone()))
                 .unwrap_or_else(|| "main".into());
+            let f = folder.clone();
+            let base = tauri::async_runtime::spawn_blocking(move || local_base(&f, &base))
+                .await
+                .map_err(|e| e.to_string())?;
             Some((folder, base))
         }
         None => None,
@@ -590,8 +598,22 @@ async fn start(
 
     let mut warnings = Vec::new();
     let (cmd, id) = (command_path.clone(), thread.clone());
-    let link = match tauri::async_runtime::spawn_blocking(move || thread_link(&cmd, &id)).await {
-        Ok(Ok(link)) => Some(link),
+    let link = match tauri::async_runtime::spawn_blocking(move || {
+        // T3 prepares the workspace right after it answers.
+        std::thread::sleep(Duration::from_secs(2));
+        thread_shown(&cmd, &id)
+    })
+    .await
+    {
+        Ok(Ok((link, status))) => {
+            if status.as_deref() == Some("failed") {
+                warnings.push(format!(
+                    "T3 could not prepare the thread on {} (open it to see why)",
+                    label()
+                ));
+            }
+            Some(link)
+        }
         Ok(Err(e)) => {
             warnings.push(e);
             None
@@ -635,6 +657,26 @@ async fn start(
     ))
 }
 
+/// `base` as this repository has it: the branch itself, else
+/// `origin/<base>` (a clone made on another branch has no local `main`).
+/// Blocking.
+fn local_base(folder: &str, base: &str) -> String {
+    let has = |r: &str| {
+        command("git")
+            .args(["-C", folder, "rev-parse", "--verify", "--quiet"])
+            .arg(format!("{r}^{{commit}}"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let remote = format!("origin/{base}");
+    if !has(base) && has(&remote) {
+        remote
+    } else {
+        base.to_owned()
+    }
+}
+
 /// The repository's local `task/…` branches; none when it can't be read
 /// (then `t3` reports a clash).
 fn task_branches(folder: &str) -> Vec<String> {
@@ -664,6 +706,46 @@ mod tests {
     fn paths_compare_without_trailing_slashes() {
         assert!(same_path("/a/b/", "/a/b"));
         assert!(!same_path("/a/b", "/a/c"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_base_branch_falls_back_to_origin() {
+        let dir = std::env::temp_dir().join(format!("atrium-base-{}", uuid::Uuid::new_v4()));
+        let run = |d: &Path, args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(d)
+                .output()
+                .unwrap();
+        };
+        let (origin, clone) = (dir.join("origin"), dir.join("clone"));
+        std::fs::create_dir_all(&origin).unwrap();
+        run(&origin, &["init", "-q", "-b", "main"]);
+        run(
+            &origin,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        );
+        run(&origin, &["branch", "other"]);
+        run(
+            &dir,
+            &["clone", "-q", "--branch", "other", "origin", "clone"],
+        );
+        let c = clone.display().to_string();
+        assert_eq!(local_base(&c, "other"), "other");
+        assert_eq!(local_base(&c, "main"), "origin/main");
+        assert_eq!(local_base(&c, "nope"), "nope");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

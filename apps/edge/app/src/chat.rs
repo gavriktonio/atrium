@@ -142,10 +142,16 @@ struct Shown {
 #[derive(Debug, Deserialize)]
 struct ShownThread {
     link: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
 }
 
-/// The link that opens a thread in T3 (`t3 thread show`). Blocking.
-pub(crate) fn thread_link(command: &str, thread: &str) -> Result<String, String> {
+/// The link that opens a thread in T3 (`t3 thread show`), and its status (`failed` when T3 could not even
+/// prepare its workspace). Blocking.
+pub(crate) fn thread_shown(
+    command: &str,
+    thread: &str,
+) -> Result<(String, Option<String>), String> {
     let out = crate::machine::command(command)
         .args(["thread", "show", thread, "--messages", "0", "--json"])
         .stdin(Stdio::null())
@@ -159,10 +165,12 @@ pub(crate) fn thread_link(command: &str, thread: &str) -> Result<String, String>
     }
     let shown: Shown = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("unexpected answer from t3 thread show: {e}"))?;
+    let status = shown.thread.status;
     shown
         .thread
         .link
         .filter(|l| l.starts_with("https://"))
+        .map(|l| (l, status))
         .ok_or_else(|| "t3 has no link for the thread".into())
 }
 
@@ -296,11 +304,11 @@ mod tests {
             r#"{"thread":{"threadId":"a","link":"https://app.t3.codes/threads/e/a"},"messages":[]}"#,
         );
         assert_eq!(
-            thread_link(&t3, "a").unwrap(),
+            thread_shown(&t3, "a").unwrap().0,
             "https://app.t3.codes/threads/e/a"
         );
         let t3 = fake(r#"{"thread":{"threadId":"a","link":null}}"#);
-        assert!(thread_link(&t3, "a").is_err());
+        assert!(thread_shown(&t3, "a").is_err());
     }
 
     /// A stand-in `t3` that answers with the message it read on stdin.
