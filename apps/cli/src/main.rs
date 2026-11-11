@@ -21,7 +21,7 @@
 //! comes from the first of: the env var named by `--token-env` (default
 //! `ATRIUM_TOKEN`); on macOS, the keychain item `--keychain-service`
 //! (default `atrium-mcp`); the file `--token-file` (default
-//! `~/.config/atrium/token`). The fallbacks are for agents whose shells
+//! `~/.config/atrium/token`, under `%USERPROFILE%` on Windows). The fallbacks are for agents whose shells
 //! drop env vars named like secrets (Codex does). Exit codes: 0 ok, 1 usage or local error, 2 the hub
 //! refused the request (4xx), 3 the hub is unreachable.
 
@@ -944,7 +944,9 @@ fn token(cli: &Cli) -> anyhow::Result<String> {
         return Ok(t);
     }
     let file = cli.token_file.clone().or_else(|| {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/atrium/token"))
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|h| PathBuf::from(h).join(".config/atrium/token"))
     });
     if let Some(t) = file
         .as_ref()
