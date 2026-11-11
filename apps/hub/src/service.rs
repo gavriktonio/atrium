@@ -254,6 +254,14 @@ pub fn visible(api: &Api, p: &Principal, event: &HubEvent) -> bool {
         HubEvent::MeetingsChanged { account, .. } => {
             p.allows(&Scope::MeetingsRead(Some(account.clone())))
         }
+        // Archiving hides tasks and calendar entries alike.
+        HubEvent::ProjectChanged {
+            account: Some(account),
+            ..
+        } => {
+            p.allows(&Scope::TasksRead(Some(account.clone())))
+                || p.allows(&Scope::MeetingsRead(Some(account.clone())))
+        }
         // A finished write is seen by whoever may read its account's tasks
         // or calendar entries (both kinds of write report through it).
         HubEvent::WriteFinished { account, .. } => {

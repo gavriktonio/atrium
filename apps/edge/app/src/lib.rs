@@ -169,15 +169,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(dashboard::EventSink(app.handle().clone())),
     ));
     let prefs: Arc<dyn PrefsStore> = Arc::new(FilePrefs::new(data_dir.join("prefs.json")));
-    // Projects archived on this device before the hub kept archiving: the
-    // hub archives them for every device (queued until it is reachable).
-    match atrium_edge_client::prefs::take_archived(prefs.as_ref()) {
-        Ok(ids) => {
-            for id in ids {
-                let write = dash.archive_project(id, true);
-                let dash = dash.clone();
-                tauri::async_runtime::spawn(async move { dash.send(write).await });
-            }
+    // Projects archived on this device before the hub kept archiving: each
+    // is queued on disk for the hub before it is cleared here.
+    match atrium_edge_client::prefs::take_archived(prefs.as_ref(), |id| {
+        dash.queue_archive(id.clone()).map(|_| ())
+    }) {
+        Ok(0) => {}
+        Ok(_) => {
+            let dash = dash.clone();
+            tauri::async_runtime::spawn(async move { dash.flush().await });
         }
         Err(e) => tracing::warn!(error = %e, "cannot move archived projects to the hub"),
     }

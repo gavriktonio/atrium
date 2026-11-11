@@ -643,6 +643,9 @@ async fn archived_projects_are_hidden_unless_asked_for() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let events = open_events(&s, &reader).await;
+    // A calendar-only token is told too: its entries are hidden.
+    let calendar = s.token("calendar", &["meetings:read:work", "events"]);
+    let calendar_events = open_events(&s, &calendar).await;
     let (status, body) = s
         .call("PATCH", "/v1/projects/harbor", TOKEN, archive.clone())
         .await;
@@ -655,6 +658,8 @@ async fn archived_projects_are_hidden_unless_asked_for() {
     assert_eq!(got[0].0, "project.changed");
     assert_eq!(got[0].1["project"], "harbor");
     assert_eq!(got[0].1["account"], "work");
+    let got = sse_events(calendar_events.into_body(), 1).await;
+    assert_eq!(got[0].0, "project.changed");
 
     // Lists leave it out...
     let (_, body) = s.call("GET", "/v1/projects", &reader, None).await;

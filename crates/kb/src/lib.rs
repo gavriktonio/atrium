@@ -401,15 +401,13 @@ impl Kb {
             }
 
             if let Some((table, bytes)) = &query_vec {
-                let ids = vector_ranked(
-                    conn,
-                    table,
-                    bytes,
-                    project.as_deref(),
-                    &sources,
-                    accounts.as_deref(),
-                    candidates,
-                )?;
+                let only = VectorFilter {
+                    project: project.as_deref(),
+                    excluded: &excluded,
+                    sources: &sources,
+                    accounts: accounts.as_deref(),
+                };
+                let ids = vector_ranked(conn, table, bytes, only, candidates)?;
                 let mut check = conn
                     .prepare(&format!(
                         "SELECT 1 FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
@@ -577,24 +575,38 @@ fn insert_vector(
     Ok(true)
 }
 
+/// Which chunks [`vector_ranked`] may return.
+#[derive(Debug, Clone, Copy, Default)]
+struct VectorFilter<'a> {
+    project: Option<&'a str>,
+    /// Leave out these projects' documents.
+    excluded: &'a [String],
+    sources: &'a [String],
+    accounts: Option<&'a [String]>,
+}
+
 /// Nearest chunks to the query vector, best first, at most `candidates`.
 ///
 /// Filters run inside the KNN, so they apply before the top-k cut and
 /// excluded chunks can never crowd out allowed ones: project and source
 /// through vec0 metadata columns (with several sources there is one KNN per
-/// source and the results are merged by distance), accounts through a
-/// `chunk_id IN (...)` constraint, which vec0 applies while it scans. With
-/// `accounts`, only chunks of documents whose `metadata.account` is listed
-/// match, as in [`Kb::search_scoped`].
+/// source and the results are merged by distance), accounts and excluded
+/// projects through `chunk_id IN (...)` constraints, which vec0 applies
+/// while it scans. With `accounts`, only chunks of documents whose
+/// `metadata.account` is listed match, as in [`Kb::search_scoped`].
 fn vector_ranked(
     conn: &Connection,
     table: &str,
     query: &[u8],
-    project: Option<&str>,
-    sources: &[String],
-    accounts: Option<&[String]>,
+    filter: VectorFilter<'_>,
     candidates: usize,
 ) -> Result<Vec<i64>> {
+    let VectorFilter {
+        project,
+        excluded,
+        sources,
+        accounts,
+    } = filter;
     if accounts.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
     }
@@ -620,6 +632,16 @@ fn vector_ranked(
         if let Some(s) = source {
             sql.push_str(" AND v.source = ?");
             params.push(s.to_string().into());
+        }
+        // Before the `k` limit, so excluded chunks take no candidate slots.
+        if !excluded.is_empty() {
+            sql.push_str(&format!(
+                " AND v.chunk_id IN (SELECT c.id FROM kb_chunks c
+                     JOIN kb_documents d ON d.id = c.document_id
+                     WHERE d.project IS NULL OR d.project NOT IN ({}))",
+                vec!["?"; excluded.len()].join(", ")
+            ));
+            params.extend(excluded.iter().map(|p| p.clone().into()));
         }
         if let Some(accounts) = accounts {
             sql.push_str(&format!(

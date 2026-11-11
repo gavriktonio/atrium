@@ -153,9 +153,10 @@ queued write (`projects.update`) that shows at once, waits while offline
 and has Undo. The Projects view is read with `include_archived=true`, so
 Settings can list archived projects; every other view gets what the hub
 returns, without them, and the screens hide archived projects as well.
-`project.changed` refreshes every view. On start, projects still marked
-archived in `prefs.json` (from before) are archived on the hub once and
-cleared from the file.
+`project.changed` refreshes every view, and reaches tokens that read the
+project's tasks or its calendar entries. On start, projects still marked
+archived in `prefs.json` (from before) are queued for the hub on disk,
+then cleared from the file.
 
 ### Layout
 Three widths from the window's width: the phone under 700 px (tabs, menus

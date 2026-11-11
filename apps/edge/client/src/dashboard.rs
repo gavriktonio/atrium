@@ -325,6 +325,22 @@ impl Dashboard {
         })
     }
 
+    /// Archives a project on the hub through the write queue: on disk
+    /// before this answers, so it survives a quit; [`Dashboard::flush`]
+    /// sends it. For handing over archives kept on the device.
+    pub fn queue_archive(&self, project: String) -> std::io::Result<Uuid> {
+        let id = Uuid::new_v4();
+        let write = Write::UpdateProject {
+            project,
+            change: UpdateProjectRequest {
+                archived: Some(true),
+            },
+        };
+        self.queue.push(&QueuedWrite::new(id, write))?;
+        self.update_connection(|_| {});
+        Ok(id)
+    }
+
     pub fn accept(&self, suggestion: Uuid, draft: TaskDraft) -> Uuid {
         self.begin(Write::Accept { suggestion, draft })
     }

@@ -104,26 +104,31 @@ impl Prefs {
     }
 }
 
-/// The projects archived on this device before the hub kept archiving:
-/// clears them here and answers their ids, to archive on the hub. Nothing
-/// is saved when there are none.
-pub fn take_archived(store: &dyn PrefsStore) -> io::Result<Vec<ProjectId>> {
+/// Hands the projects archived on this device before the hub kept
+/// archiving to `hand_over` (which queues them for the hub), and clears
+/// each one it took. One it refuses stays, for the next start. Answers how
+/// many were handed over; nothing is saved when there were none.
+pub fn take_archived(
+    store: &dyn PrefsStore,
+    mut hand_over: impl FnMut(&ProjectId) -> io::Result<()>,
+) -> io::Result<usize> {
     let mut prefs = store.load();
-    let ids: Vec<ProjectId> = prefs
-        .projects
-        .iter()
-        .filter(|(_, p)| p.archived)
-        .map(|(id, _)| id.clone())
-        .collect();
-    if !ids.is_empty() {
-        for id in &ids {
-            if let Some(p) = prefs.projects.get_mut(id) {
+    let mut taken = 0;
+    for (id, p) in prefs.projects.iter_mut().filter(|(_, p)| p.archived) {
+        match hand_over(id) {
+            Ok(()) => {
                 p.archived = false;
+                taken += 1;
+            }
+            Err(e) => {
+                tracing::warn!(project = %id, error = %e, "cannot hand an archived project to the hub")
             }
         }
+    }
+    if taken > 0 {
         store.save(prefs)?;
     }
-    Ok(ids)
+    Ok(taken)
 }
 
 /// Where the preferences are kept.
@@ -249,12 +254,32 @@ mod tests {
         }))
         .unwrap();
         store.save(prefs).unwrap();
-        assert_eq!(take_archived(&store).unwrap(), ["old", "xr"]);
+        // One cannot be queued: it stays for the next start.
+        let mut seen = Vec::new();
+        let n = take_archived(&store, |id| {
+            seen.push(id.clone());
+            if id == "xr" {
+                Err(io::Error::other("disk full"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!((n, seen), (1, vec!["old".to_owned(), "xr".to_owned()]));
         let left = store.load();
         assert!(!left.projects.contains_key("old"), "nothing else was set");
+        assert!(left.projects["xr"].archived);
+        let mut seen = Vec::new();
+        let n = take_archived(&store, |id| {
+            seen.push(id.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((n, seen), (1, vec!["xr".to_owned()]));
+        let left = store.load();
         assert_eq!(left.projects["xr"].alias.as_deref(), Some("XR"));
         assert!(left.projects.values().all(|p| !p.archived));
-        assert!(take_archived(&store).unwrap().is_empty());
+        assert_eq!(take_archived(&store, |_| Ok(())).unwrap(), 0);
     }
 
     #[test]

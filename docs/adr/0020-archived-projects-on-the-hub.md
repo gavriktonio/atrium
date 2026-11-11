@@ -50,8 +50,9 @@ asked for.
 - Archive and Restore are queued writes (`Write::UpdateProject`): shown
   at once, kept while offline, with Undo. `project.changed` refreshes
   every view on every device.
-- On start, projects still archived in `prefs.json` are archived on the
-  hub once and cleared from the file. Aliases, icons, colours and groups
+- On start, projects still archived in `prefs.json` are queued for the
+  hub (on disk, in the write queue) and only then cleared from the file,
+  so a quit or an unreachable hub loses nothing. Aliases, icons, colours and groups
   stay on the device (ADR 0018).
 
 ## Consequences

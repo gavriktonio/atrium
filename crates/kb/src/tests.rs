@@ -21,6 +21,19 @@ fn doc(id: &str, source: &str, project: Option<&str>, title: &str, body: &str) -
     }
 }
 
+fn filter<'a>(
+    project: Option<&'a str>,
+    sources: &'a [String],
+    accounts: Option<&'a [String]>,
+) -> crate::VectorFilter<'a> {
+    crate::VectorFilter {
+        project,
+        sources,
+        accounts,
+        ..Default::default()
+    }
+}
+
 fn kb() -> (Kb, Arc<MockEmbedder>) {
     let embedder = Arc::new(MockEmbedder::new(64));
     let kb = Kb::open(Db::open_in_memory().unwrap(), Some(embedder.clone())).unwrap();
@@ -104,6 +117,44 @@ async fn vector_only_match_is_found() {
     // must still rank the right document first with one shared word.
     let hits = kb.search(&q("seasonal")).await.unwrap();
     assert_eq!(hits[0].document_id, "notion:harbor/pricing");
+}
+
+#[tokio::test]
+async fn excluded_projects_take_no_vector_candidates() {
+    let (kb, embedder) = kb();
+    // More excluded chunks right on the query than there are candidates.
+    for i in 0..30 {
+        kb.upsert(doc(
+            &format!("old/{i}"),
+            "notion",
+            Some("old"),
+            "Berth",
+            "berth",
+        ))
+        .await
+        .unwrap();
+    }
+    // A word the mock embedder puts where "berth" is, which FTS does not
+    // match: this document is found by its vector only.
+    let near = (0..10_000)
+        .map(|n| format!("zq{n}"))
+        .find(|w| embedder.vector(w) == embedder.vector("berth"))
+        .unwrap();
+    kb.upsert(doc(
+        "live/1",
+        "notion",
+        Some("live"),
+        &near,
+        &format!("{near} shadows"),
+    ))
+    .await
+    .unwrap();
+    let mut query = q("berth");
+    query.limit = 1;
+    query.exclude_projects = vec!["old".into()];
+    let hits = kb.search(&query).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].document_id, "live/1");
 }
 
 #[tokio::test]
@@ -408,7 +459,8 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
         let query = crate::vector_bytes(&embedder.vector("shader cache rollout plan"));
         let table = "kb_vec_1";
         let conn = kb.db().conn().unwrap();
-        let ids = crate::vector_ranked(&conn, table, &query, None, &sources, None, 20).unwrap();
+        let ids =
+            crate::vector_ranked(&conn, table, &query, filter(None, &sources, None), 20).unwrap();
         let docs: Vec<String> = ids
             .iter()
             .map(|id| {
@@ -424,16 +476,24 @@ async fn excluded_sources_cannot_crowd_out_vector_results() {
         assert!(docs.contains(&"email:1".to_string()) && docs.contains(&"notion:1".to_string()));
 
         // Project and source filters together.
-        let ids =
-            crate::vector_ranked(&conn, table, &query, Some("pix"), &sources, None, 20).unwrap();
+        let ids = crate::vector_ranked(
+            &conn,
+            table,
+            &query,
+            filter(Some("pix"), &sources, None),
+            20,
+        )
+        .unwrap();
         assert_eq!(ids.len(), 1);
 
         // A repeated source filter must not fill the pool with duplicates.
         let repeated: Vec<String> = std::iter::repeat_n("email".to_string(), 25)
             .chain(["notion".to_string()])
             .collect();
-        let once = crate::vector_ranked(&conn, table, &query, None, &sources, None, 20).unwrap();
-        let many = crate::vector_ranked(&conn, table, &query, None, &repeated, None, 20).unwrap();
+        let once =
+            crate::vector_ranked(&conn, table, &query, filter(None, &sources, None), 20).unwrap();
+        let many =
+            crate::vector_ranked(&conn, table, &query, filter(None, &repeated, None), 20).unwrap();
         assert_eq!(many, once);
     }
 
@@ -542,8 +602,14 @@ async fn other_accounts_cannot_crowd_out_vector_results() {
     let query = crate::vector_bytes(&embedder.vector("quarterly roadmap review"));
     let conn = kb.db().conn().unwrap();
     let personal = vec!["personal".to_string()];
-    let ids =
-        crate::vector_ranked(&conn, "kb_vec_1", &query, None, &[], Some(&personal), 20).unwrap();
+    let ids = crate::vector_ranked(
+        &conn,
+        "kb_vec_1",
+        &query,
+        filter(None, &[], Some(&personal)),
+        20,
+    )
+    .unwrap();
     let docs: Vec<String> = ids
         .iter()
         .map(|id| {
@@ -557,13 +623,19 @@ async fn other_accounts_cannot_crowd_out_vector_results() {
         .collect();
     assert_eq!(docs, ["personal:1"]);
     // Unfiltered, the work pages fill the pool.
-    let all = crate::vector_ranked(&conn, "kb_vec_1", &query, None, &[], None, 20).unwrap();
+    let all = crate::vector_ranked(&conn, "kb_vec_1", &query, filter(None, &[], None), 20).unwrap();
     assert_eq!(all.len(), 20);
     assert!(!all.contains(&ids[0]));
     let none: Vec<String> = Vec::new();
     assert!(
-        crate::vector_ranked(&conn, "kb_vec_1", &query, None, &[], Some(&none), 20)
-            .unwrap()
-            .is_empty()
+        crate::vector_ranked(
+            &conn,
+            "kb_vec_1",
+            &query,
+            filter(None, &[], Some(&none)),
+            20
+        )
+        .unwrap()
+        .is_empty()
     );
 }
