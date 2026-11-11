@@ -147,7 +147,7 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [ ] Notion Tasks webhook relay → Atrium (adds a narrow public ingress)
 - [x] Toggl → Notion time-tracking sync → Atrium job ([ADR 0026](adr/0026-time-tracking-from-toggl.md), [time tracking](components/time-tracking.md))
 - [ ] `time_entries.*` operations for reads (TAS-229)
-- [ ] Turn off the Hermes versions once Atrium's are verified
+- [x] Turn off the Hermes versions once Atrium's are verified: Toggl jobs paused, the relay's public Caddy route removed (2026-11-11)
 
 ## M8: Email
 - [ ] Personal Gmail connector (history polling; Pub/Sub pull later)
