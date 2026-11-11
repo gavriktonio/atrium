@@ -133,9 +133,42 @@ struct Started {
     thread_id: String,
 }
 
+/// `t3 thread show --json`'s answer, the part read here.
+#[derive(Debug, Deserialize)]
+struct Shown {
+    thread: ShownThread,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShownThread {
+    link: Option<String>,
+}
+
+/// The link that opens a thread in T3 (`t3 thread show`). Blocking.
+pub(crate) fn thread_link(command: &str, thread: &str) -> Result<String, String> {
+    let out = Command::new(command)
+        .args(["thread", "show", thread, "--messages", "0", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {command}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "t3 thread show: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let shown: Shown = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("unexpected answer from t3 thread show: {e}"))?;
+    shown
+        .thread
+        .link
+        .filter(|l| l.starts_with("https://"))
+        .ok_or_else(|| "t3 has no link for the thread".into())
+}
+
 /// Starts a T3 thread and returns its id. Blocking: run it off the main
 /// thread.
-fn start_t3(command: &str, args: &[String], message: &str) -> Result<String, String> {
+pub(crate) fn start_t3(command: &str, args: &[String], message: &str) -> Result<String, String> {
     let mut child = Command::new(command)
         .args(args)
         .stdin(Stdio::piped())
@@ -245,6 +278,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.thread_id, "mcp:c4e7");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_threads_link() {
+        let fake = |json: &str| {
+            let dir = std::env::temp_dir().join(format!("atrium-t3-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("t3");
+            std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' '{json}'\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
+        };
+        let t3 = fake(
+            r#"{"thread":{"threadId":"a","link":"https://app.t3.codes/threads/e/a"},"messages":[]}"#,
+        );
+        assert_eq!(
+            thread_link(&t3, "a").unwrap(),
+            "https://app.t3.codes/threads/e/a"
+        );
+        let t3 = fake(r#"{"thread":{"threadId":"a","link":null}}"#);
+        assert!(thread_link(&t3, "a").is_err());
     }
 
     /// A stand-in `t3` that answers with the message it read on stdin.

@@ -420,6 +420,7 @@ async fn setup() -> Setup {
         hub,
         suggestions: crate::suggestions::Store::new(db.clone()),
         archive: crate::projects::Archive::new(db.clone()),
+        handoffs: crate::handoffs::Handoffs::new(db.clone()),
         registry,
         ai: None,
         knowledge: Some(Arc::new(knowledge)),
@@ -976,6 +977,82 @@ async fn tasks_are_named_by_key_notion_url_or_page_id() {
         body["error"],
         "TAS-2 (\"Pay the rent\") is no longer in Notion"
     );
+}
+
+#[tokio::test]
+async fn a_hand_off_shows_its_thread_on_every_read() {
+    let s = setup().await;
+    number_tasks(&s);
+    let writer = s.token("mac", &["tasks:read:personal", "tasks:write:personal"]);
+    let reader = s.token("pixel", &["tasks:read:personal"]);
+    let link = "https://app.t3.codes/threads/env/mcp%3Aabc";
+    let req = json!({ "thread_id": "mcp:abc", "link": link, "model": "Opus", "branch": "task/tas-1-fix-the-gutter" });
+
+    let (status, _) = s
+        .call(
+            "POST",
+            "/v1/tasks/TAS-1/handoff",
+            &reader,
+            Some(req.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let bad = json!({ "thread_id": "mcp:abc", "link": "javascript:alert(1)" });
+    let (status, _) = s
+        .call("POST", "/v1/tasks/TAS-1/handoff", &writer, Some(bad))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = s
+        .call(
+            "POST",
+            "/v1/tasks/TAS-99/handoff",
+            &writer,
+            Some(req.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, task) = s
+        .call("POST", "/v1/tasks/TAS-1/handoff", &writer, Some(req))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    assert_eq!(task["thread"]["link"], link);
+    assert_eq!(task["thread"]["started_by"], "mac");
+    assert_eq!(
+        s.requests("PATCH", &format!("/v1/pages/{OLD_PAGE}")).await,
+        0,
+        "Notion is not changed"
+    );
+
+    // Another device sees it in lists and reads.
+    let (_, one) = s.call("GET", "/v1/tasks/TAS-1", &reader, None).await;
+    assert_eq!(one["thread"]["model"], "Opus");
+    let (_, list) = s.call("GET", "/v1/tasks", &reader, None).await;
+    let threads: Vec<&Value> = list["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["thread"])
+        .collect();
+    assert_eq!(threads.iter().filter(|t| !t.is_null()).count(), 1);
+
+    // The write scope alone is enough, for recording and for the answer.
+    let write_only = s.token("script", &["tasks:write:personal"]);
+    let third = json!({ "thread_id": "mcp:w", "link": "https://app.t3.codes/threads/env/mcp%3Aw" });
+    let (status, task) = s
+        .call("POST", "/v1/tasks/TAS-1/handoff", &write_only, Some(third))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    assert_eq!(task["thread"]["started_by"], "script");
+
+    // The latest hand-off wins.
+    let again =
+        json!({ "thread_id": "mcp:def", "link": "https://app.t3.codes/threads/env/mcp%3Adef" });
+    s.call("POST", "/v1/tasks/TAS-1/handoff", &writer, Some(again))
+        .await;
+    let (_, one) = s.call("GET", "/v1/tasks/TAS-1", &reader, None).await;
+    assert_eq!(one["thread"]["thread_id"], "mcp:def");
+    assert!(one["thread"].get("model").is_none());
 }
 
 #[tokio::test]

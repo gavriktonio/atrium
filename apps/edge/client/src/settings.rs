@@ -8,6 +8,7 @@ use atrium_core::api::FormOptions;
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatSettings;
+use crate::handoff::HandoffSettings;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -22,6 +23,8 @@ pub struct Settings {
     pub selection_chars: usize,
     /// The "Start chat" popup.
     pub chat: ChatSettings,
+    /// Handing tasks off to T3 (ADR 0023); its models and `t3` are `chat`'s.
+    pub handoff: HandoffSettings,
 }
 
 impl Default for Settings {
@@ -32,6 +35,7 @@ impl Default for Settings {
             context_chars: 1_500,
             selection_chars: 10_000,
             chat: ChatSettings::default(),
+            handoff: HandoffSettings::default(),
         }
     }
 }
@@ -49,6 +53,8 @@ selection_chars: 10000
 #   models: Opus (claudeAgent), Sol (codex), Sonnet (claudeAgent),
 #           Qwen (pi, or piLite without T3's tools: the popup's T3 tools switch)
 #   t3: { command: ~/.t3/bin/t3, project: ~/Atrium/chats }
+# Hand off (H on a task) uses the same models and t3; handoff.targets maps a
+# project to its repository (Settings → Capture and keys → Hand off to T3).
 chat:
   hotkey: Ctrl+Alt+C
 ";
@@ -77,6 +83,7 @@ impl Settings {
             return Err("hotkey is empty".into());
         }
         self.chat.validate()?;
+        self.handoff.validate()?;
         if self.chat.hotkey.trim() == self.hotkey.trim() {
             return Err("chat.hotkey is the same as hotkey".into());
         }

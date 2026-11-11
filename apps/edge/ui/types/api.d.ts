@@ -452,6 +452,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{ref}/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record that a task was handed off to an agent thread (a T3 thread started from the Atrium app); it becomes the task's `thread` on every device (Notion is not changed)
+         * @description Scope: `tasks:write:<account>`. Effect: local.
+         */
+        post: operations["tasks.handoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/today": {
         parameters: {
             query?: never;
@@ -795,6 +815,14 @@ export interface components {
             /** @description Every writable task database, including ones outside a project. */
             targets: components["schemas"]["TargetOption"][];
         };
+        /** @description Records that a task was handed off to an agent thread. */
+        HandoffRequest: {
+            branch?: string | null;
+            /** @description An `https://` link that opens the thread. */
+            link: string;
+            model?: string | null;
+            thread_id: string;
+        };
         /**
          * @description One message on `GET /v1/events` (the SSE `event:` is [`HubEvent::name`],
          *     `data:` this as JSON). Events carry ids, not content: fetch what you need.
@@ -1095,6 +1123,8 @@ export interface components {
              *     its [`DatabaseInfo::statuses`]; `status` is what it means.
              */
             status_option?: string | null;
+            /** @description The latest agent thread the task was handed off to (ADR 0023). */
+            thread?: components["schemas"]["TaskThread"] | null;
             title: string;
             /** Format: date-time */
             updated_at: string;
@@ -1257,6 +1287,8 @@ export interface components {
              *     its [`DatabaseInfo::statuses`]; `status` is what it means.
              */
             status_option?: string | null;
+            /** @description The latest agent thread the task was handed off to (ADR 0023). */
+            thread?: components["schemas"]["TaskThread"] | null;
             title: string;
             /** Format: date-time */
             updated_at: string;
@@ -1306,6 +1338,24 @@ export interface components {
         };
         /** @enum {string} */
         TaskStatus: "todo" | "in_progress" | "blocked" | "done" | "cancelled";
+        /**
+         * @description An agent thread a task was handed off to: a T3 thread started from the
+         *     Atrium app, recorded with `tasks.handoff`.
+         */
+        TaskThread: {
+            /** @description The branch the agent works on, when it has a worktree. */
+            branch?: string | null;
+            /** @description Opens the thread in T3 on any device (`https://app.t3.codes/threads/…`). */
+            link: string;
+            /** @description The model's label in the app (`Opus`). */
+            model?: string | null;
+            /** Format: date-time */
+            started_at: string;
+            /** @description The token that recorded it. */
+            started_by: string;
+            /** @description The thread's id in T3. */
+            thread_id: string;
+        };
         /**
          * @description Why [`TaskReview`] flags an open task. Each one is a plain fact about
          *     the task's fields.
@@ -2441,6 +2491,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskBody"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "tasks.handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskItem"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

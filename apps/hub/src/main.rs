@@ -6,6 +6,7 @@ mod calendar;
 mod checks;
 mod db;
 mod events;
+mod handoffs;
 mod knowledge;
 mod mcp;
 mod meetings;
@@ -130,6 +131,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(knowledge::MIGRATIONS)?;
     db.migrate(meetings::MIGRATIONS)?;
     db.migrate(projects::MIGRATIONS)?;
+    db.migrate(handoffs::MIGRATIONS)?;
     Ok(())
 }
 
@@ -251,6 +253,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         hub: hub.clone(),
         suggestions: suggestions::Store::new(db.clone()),
         archive: projects::Archive::new(db.clone()),
+        handoffs: handoffs::Handoffs::new(db.clone()),
         registry: registry.clone(),
         ai,
         knowledge: knowledge.clone(),

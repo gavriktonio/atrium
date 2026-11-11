@@ -132,6 +132,15 @@ names one. `tasks.today`, `form_options.get` and the capture model's
 project list always leave them out. Reads by ref or id (`tasks.get`,
 `tasks.review`, `databases.get`) find them.
 
+### Hand-offs
+The Atrium app hands a task off to an agent in T3 and records the thread
+here, so every device can open it ([ADR 0023](../adr/0023-hand-off-to-t3.md)).
+`handoffs.rs` keeps each hand-off; `tasks.handoff`
+(`POST /v1/tasks/{ref}/handoff`, `tasks:write` for the task's account)
+records one with the thread's id, an `https://` link, the model and the
+branch, and announces `task.changed`. Every task the hub returns carries
+its latest hand-off as `thread`. Notion is not changed.
+
 ### Task keys
 Each cached task also gets a key, `<prefix>-<n>` (`VOP-42`), which every
 operation that takes a ref also accepts ([ADR 0015](../adr/0015-task-keys.md)).
@@ -223,6 +232,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `notion/0001_idempotency` | Notion idempotency store |
 | `meetings/0001_cache`, `meetings/0002_projection` | meeting cache and the Google projection ([calendars](calendar.md)) |
 | `projects/0001_archived` | archived projects |
+| `handoffs/0001_init` | tasks handed off to T3 threads |
 
 ## CLI
 

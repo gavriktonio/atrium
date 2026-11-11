@@ -18,6 +18,8 @@
  * @typedef {import("../types/views").Prefs} Prefs
  * @typedef {import("../types/views").SettingsInfo} SettingsInfo
  * @typedef {import("../types/views").EdgeSettings} EdgeSettings
+ * @typedef {import("../types/views").StartHandoff} StartHandoff
+ * @typedef {import("../types/views").HandoffStarted} HandoffStarted
  */
 
 // @ts-ignore: injected by Tauri (app.withGlobalTauri).
@@ -80,6 +82,8 @@ export const api = {
   saveSettings: (settings) => call("dash_save_settings", { settings }),
   /** The Accessibility permission; `ask` shows macOS's prompt and System Settings. @param {boolean} ask @returns {Promise<boolean|null>} */
   accessibility: (ask) => call("dash_accessibility", { ask }),
+  /** Hands a task off to an agent in T3 (the desktop only, ADR 0023). @param {StartHandoff} request @returns {Promise<HandoffStarted>} */
+  handoff: (request) => call("dash_handoff", { request }),
 };
 
 export const events = {

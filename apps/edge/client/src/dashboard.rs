@@ -692,6 +692,15 @@ impl Dashboard {
         }
     }
 
+    /// Shows a task as the hub just answered with it (after a hand-off) in
+    /// every view that has it, without waiting for the event.
+    pub fn show_task(&self, item: &TaskItem) {
+        let touched = self.store.replace_task(item);
+        if !touched.is_empty() {
+            self.sink.views_changed(&touched);
+        }
+    }
+
     async fn task_changed(&self, task_ref: &str, database: &str) {
         let Some(client) = self.hub.get() else {
             return;

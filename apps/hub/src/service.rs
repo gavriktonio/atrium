@@ -18,10 +18,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use atrium_core::api::{
-    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HubEvent,
-    PersonLoad, PersonOption, ProjectInfo, ProjectsQuery, ProjectsResponse, ReviewCounts,
+    CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HandoffRequest,
+    HubEvent, PersonLoad, PersonOption, ProjectInfo, ProjectsQuery, ProjectsResponse, ReviewCounts,
     ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TaskWarning, TodayResponse, UpdateProjectRequest,
+    TaskReview, TaskReviewQuery, TaskThread, TaskWarning, TodayResponse, UpdateProjectRequest,
     UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
     task_ref,
 };
@@ -152,16 +152,18 @@ fn item(api: &Api, t: &Task) -> TaskItem {
     TaskItem::new(t, api.hub.is_writable(&t.source.container.account))
 }
 
-/// Tasks as lists return them, each with its key and without their other
-/// properties.
+/// Tasks as lists return them, each with its key and latest thread, and
+/// without their other properties.
 fn items<'a>(api: &Api, tasks: impl IntoIterator<Item = &'a Task>) -> Result<Vec<TaskItem>> {
     let tasks: Vec<&Task> = tasks.into_iter().collect();
     let keys = api.tasks.keys_of(tasks.iter().map(|t| &t.source))?;
+    let mut threads = api.handoffs.latest(tasks.iter().map(|t| &t.source))?;
     Ok(tasks
         .into_iter()
         .map(|t| {
             TaskItem {
                 key: keys.get(&t.source).cloned(),
+                thread: threads.remove(&task_ref(&t.source)),
                 ..item(api, t)
             }
             .brief()
@@ -181,14 +183,18 @@ fn source_error(e: atrium_core::Error) -> Error {
     }
 }
 
-/// `item`'s key, looked up off the async runtime.
+/// `item`'s key and latest thread, looked up off the async runtime.
 async fn with_key(api: &Api, mut item: TaskItem) -> Result<TaskItem> {
     let Some(source) = parse_task_ref(&item.task_ref) else {
         return Ok(item);
     };
-    let tasks = api.tasks.clone();
-    let keys = db::blocking(move || tasks.keys_of([&source])).await?;
+    let (tasks, handoffs) = (api.tasks.clone(), api.handoffs.clone());
+    let (keys, threads) = db::blocking(move || -> anyhow::Result<_> {
+        Ok((tasks.keys_of([&source])?, handoffs.latest([&source])?))
+    })
+    .await?;
     item.key = keys.into_values().next();
+    item.thread = threads.into_values().next();
     Ok(item)
 }
 
@@ -671,13 +677,64 @@ pub fn get_task(api: &Api, p: &Principal, r: &str) -> Result<TaskItem> {
     match api.tasks.get(&source)? {
         Some(t) => {
             let key = api.tasks.keys_of([&t.source])?.into_values().next();
+            let thread = api.handoffs.latest([&t.source])?.into_values().next();
             Ok(TaskItem {
                 key,
+                thread,
                 ..item(api, &t)
             })
         }
         None => Err(Error::NotFound(format!("no task {r}"))),
     }
+}
+
+/// Records that a task was handed off to an agent thread, which becomes
+/// its `thread` on every device (ADR 0023). Needs `tasks:write` for the
+/// task's account; Notion is not changed.
+pub fn handoff_task(api: &Api, p: &Principal, r: &str, req: HandoffRequest) -> Result<TaskItem> {
+    may_write_somewhere(p)?;
+    let source = resolve(&api.tasks, &reachable(api, p), r)?;
+    p.require(&Scope::TasksWrite(Some(source.container.account.clone())))?;
+    let trim = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let thread_id = req.thread_id.trim().to_owned();
+    let link = req.link.trim().to_owned();
+    if thread_id.is_empty() || thread_id.chars().count() > MAX_KEY {
+        return bad(format!("thread_id is empty or over {MAX_KEY} characters"));
+    }
+    if !link.starts_with("https://") || link.chars().count() > MAX_LINK {
+        return bad(format!(
+            "link must be an https:// address of at most {MAX_LINK} characters"
+        ));
+    }
+    let (model, branch) = (trim(req.model), trim(req.branch));
+    if too_long(&model, MAX_KEY) || too_long(&branch, MAX_KEY) {
+        return bad(format!("model and branch are at most {MAX_KEY} characters"));
+    }
+    let Some(task) = api.tasks.get(&source)? else {
+        return Err(Error::NotFound(format!("no task {r}")));
+    };
+    let thread = TaskThread {
+        thread_id,
+        link,
+        model,
+        branch,
+        started_at: Utc::now(),
+        started_by: p.name.clone(),
+    };
+    api.handoffs.add(&source, &thread)?;
+    tracing::info!(task = %task_ref(&source), thread = %thread.thread_id, by = %p.name, "task handed off");
+    api.events.emit(HubEvent::TaskChanged {
+        account: source.container.account.clone(),
+        database: database_ref(&source.container),
+        task: Some(task_ref(&source)),
+    });
+    // Answered like a write: the write scope is enough to see the task.
+    let key = api.tasks.keys_of([&source])?.into_values().next();
+    Ok(TaskItem {
+        key,
+        thread: Some(thread),
+        ..item(api, &task)
+    })
 }
 
 /// A task's page body, read from its source now.

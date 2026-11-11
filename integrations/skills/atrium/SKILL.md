@@ -169,6 +169,9 @@ need updating or are out of date:
 - Other properties: read them with `tasks get`, check `atrium database
   <ref>` for which are `writable` and their options before you `--set`
   one, and only use option names listed there.
+- Hand-offs: a task the user handed off to an agent in T3 has a `thread`
+  (its `link` opens the thread). If you are that agent, follow the first
+  message: ask before you mark the task done.
 - Bodies: to add notes, use `--append`; it never loses anything. Replace a
   body only when `tasks body` says `"editable": true`. Then edit its
   `markdown`, and pass its `version` as `--body-version`. If the hub
