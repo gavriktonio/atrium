@@ -20,11 +20,12 @@ import { Menu } from "./menu.js";
 import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js";
 import { NewTask } from "./newtask.js";
 import { Palette } from "./palette.js";
-import { Empty, HELD, stepOf } from "./parts.js";
+import { Empty, HELD, stepOf, TOUCH } from "./parts.js";
+import { Pull } from "./pull.js";
 import { Project, Projects } from "./project.js";
 import { Review } from "./review.js";
 import { Settings, statusLine } from "./settings.js";
-import { Sidebar, TabBar, TopBar } from "./shell.js";
+import { Fab, Sidebar, TabBar, TopBar } from "./shell.js";
 import { TaskPane } from "./task.js";
 import { newList, Tasks } from "./tasks.js";
 import { Today } from "./today.js";
@@ -167,8 +168,8 @@ function App() {
   const quiet = useRef(0);
   // Review flags cleared with "Still relevant", for this session.
   const relevant = useRef(/** @type {Set<string>} */ (new Set())).current;
-  const live = useRef({ toast, prefs, sel, route, menu });
-  live.current = { toast, prefs, sel, route, menu };
+  const live = useRef({ toast, prefs, sel, route, menu, palette, newTask, newMeeting, handoff });
+  live.current = { toast, prefs, sel, route, menu, palette, newTask, newMeeting, handoff };
 
   const put = (/** @type {View} */ v) => setViews((prev) => ({ ...prev, [v.key]: v }));
   /** @param {string} name */
@@ -377,16 +378,55 @@ function App() {
 
   // ---- Navigation ----
   const narrow = tier === "narrow";
-  /** Phones: each pushed screen is a history entry, so the back button restores the one below. @param {object} state */
+  // Phones: each pushed screen, pane and overlay (menu, sheet, search) is a
+  // history entry, so the back button closes the topmost and restores the
+  // one below. `ov` is how many overlays the current entry was pushed for,
+  // `pane` the depth of the open pane's first entry, and `next` what the
+  // coming popstate is: one of ours to ignore, or a pane closing.
+  const nav = useRef({ ov: 0, pane: 0, next: /** @type {""|"skip"|"restore"} */ ("") });
+  const depthNow = () => window.history.state?.depth ?? 0;
+  /** @param {object} state */
   const push = (state) => {
-    if (narrow) window.history.pushState({ ...state, depth: (window.history.state?.depth ?? 0) + 1 }, "");
+    if (narrow) window.history.pushState({ ...state, depth: depthNow() + 1 }, "");
   };
+  const nOv = narrow ? [menu, palette, newTask, newMeeting, handoff].filter(Boolean).length : 0;
+  useEffect(() => {
+    const n = nav.current;
+    if (nOv > n.ov) {
+      for (let i = n.ov + 1; i <= nOv; i++) window.history.pushState({ ...window.history.state, depth: depthNow() + 1, ov: i }, "");
+    } else if (nOv < n.ov) {
+      // Closed on screen: drop its entries without acting on the popstate.
+      n.next = "skip";
+      window.history.go(nOv - n.ov);
+    }
+    n.ov = nOv;
+  }, [nOv]);
   useEffect(() => {
     const pop = (/** @type {PopStateEvent} */ e) => {
       const s = e.state ?? {};
+      const n = nav.current;
+      const why = n.next;
+      n.next = "";
+      n.ov = s.ov ?? 0;
+      if (why === "skip") return;
+      const L = live.current;
+      /** @type {[unknown, () => void][]} */
+      const open = /** @type {[unknown, () => void][]} */ ([
+        [L.newTask, () => setNewTask(null)],
+        [L.newMeeting, () => setNewMeeting(null)],
+        [L.handoff, () => setHandoff(null)],
+        [L.palette, () => setPalette(false)],
+        [L.menu, () => setMenu(null)],
+      ]).filter(([v]) => v);
+      // The back button closes the topmost overlay first.
+      if (why !== "restore" && open.length > n.ov) {
+        for (const [, close] of open.slice(n.ov)) close();
+        return;
+      }
+      for (const [, close] of open) close();
+      if (!s.sel) n.pane = 0;
       setSel(s.sel ?? null);
       setRoute({ screen: s.screen ?? live.current.route.screen, project: s.project ?? null });
-      setMenu(null);
     };
     addEventListener("popstate", pop);
     return () => removeEventListener("popstate", pop);
@@ -397,21 +437,38 @@ function App() {
       setSel(null);
       return;
     }
-    const depth = narrow ? (window.history.state?.depth ?? 0) : 0;
-    if (depth) window.history.go(-depth);
+    const depth = narrow ? depthNow() : 0;
+    if (depth) {
+      nav.current = { ov: 0, pane: 0, next: "skip" };
+      window.history.go(-depth);
+    }
     setRoute({ screen, project: null });
     setSel(null);
     setMenu(null);
     setFresh([]);
     if (screen === "review") load("review");
   };
-  /** @param {Selected|null} s */
-  const select = (s) => {
+  /**
+   * Opens a pane, or closes it with null. On the phone each pane opened
+   * from another is its own entry, so the back button walks back through
+   * them; `replace` swaps the open one instead (the next suggestion).
+   * @param {Selected|null} s @param {boolean} [replace]
+   */
+  const select = (s, replace = false) => {
     quiet.current = Date.now();
-    if (s && !live.current.sel) push({ ...live.current.route, sel: s });
-    if (!s && narrow && live.current.sel && (window.history.state?.depth ?? 0) > 0) {
-      window.history.back();
-      return;
+    const cur = live.current.sel;
+    if (narrow) {
+      const n = nav.current;
+      if (s && cur && replace) window.history.replaceState({ ...window.history.state, sel: s }, "");
+      else if (s && JSON.stringify(s) !== JSON.stringify(cur)) {
+        push({ ...live.current.route, sel: s });
+        if (!cur) n.pane = depthNow();
+      } else if (!s && cur && n.pane > 0 && n.pane <= depthNow()) {
+        // Back to the entry under the first pane, past any overlays on top.
+        window.history.go(n.pane - 1 - depthNow());
+        nav.current = { ov: 0, pane: 0, next: "restore" };
+        return;
+      }
     }
     setSel(s);
   };
@@ -654,7 +711,7 @@ function App() {
       return;
     }
     const next = nextSuggestion(s.id);
-    if (sel?.kind === "suggestion" && sel.id === s.id) setSel(next);
+    if (sel?.kind === "suggestion" && sel.id === s.id) select(next, true);
     api.accept(s.id, { ...d, title: d.title.trim() }, UNDO_MS).then((id) => {
       act(`Task created in ${m.project(d.project).name}`, () => api.cancel(id).then((ok) => !ok && say("Already sent to the hub: open the task to change it.", true)), { write: id });
     }, (e) => say(message(e), true));
@@ -662,7 +719,7 @@ function App() {
   /** @param {Suggestion} s */
   const dismiss = (s) => {
     const next = nextSuggestion(s.id);
-    if (sel?.kind === "suggestion" && sel.id === s.id) setSel(next);
+    if (sel?.kind === "suggestion" && sel.id === s.id) select(next, true);
     api.dismiss(s.id, UNDO_MS).then((id) => {
       act("Suggestion dismissed", () => api.cancel(id).then((ok) => !ok && say("Too late: the suggestion was dismissed on the hub.", true)), { write: id });
     }, (e) => say(message(e), true));
@@ -942,19 +999,33 @@ function App() {
         ? html`<${SuggestionPane} key=${selSugg.id} s=${selSugg} ctx=${ctx} onClose=${closePane} />`
         : null;
   const paneCls = paneMode === "full" ? "full" : paneMode === "docked" ? "" : paneMode === "cal" ? `drawer cal${paneLeft ? " left" : ""}` : "drawer";
-  // A click outside the pane closes it, after whatever the click did: one
-  // that opened another task or entry, or closed a menu, leaves it be.
+  // A tap outside the pane only closes it: the tap does nothing else. With
+  // a mouse, a click on another row still opens that one instead.
   useEffect(() => {
     if (!pane || paneMode === "full") return;
     const click = (/** @type {MouseEvent} */ e) => {
       const t = /** @type {HTMLElement} */ (e.target);
-      if (!t.isConnected || t.closest(".detail, .pop, .scrim, .veil, .toast, [data-row]")) return;
-      if (live.current.menu || Date.now() - quiet.current < 400) return;
+      if (!t.isConnected || t.closest(".detail, .pop, .scrim, .veil, .toast")) return;
+      if (/** @type {PointerEvent} */ (e).pointerType === "mouse" && t.closest("[data-row]")) return;
+      if (live.current.menu || HELD.eat || Date.now() - quiet.current < 400) return;
+      e.stopPropagation();
+      e.preventDefault();
       closePane();
     };
-    document.addEventListener("click", click);
-    return () => document.removeEventListener("click", click);
+    document.addEventListener("click", click, true);
+    return () => document.removeEventListener("click", click, true);
   }, [!!pane, paneMode]);
+  // The click that ends a press which closed a menu (eatClick) is swallowed;
+  // the next press, or one that turns into a scroll, ends that.
+  useEffect(() => {
+    const reset = () => (HELD.eat = false);
+    addEventListener("pointerdown", reset, true);
+    addEventListener("pointercancel", reset, true);
+    return () => {
+      removeEventListener("pointerdown", reset, true);
+      removeEventListener("pointercancel", reset, true);
+    };
+  }, []);
 
   // ---- The main column ----
   const inboxCount = inboxData ? inboxData.suggestions.filter((s) => !s.action.project || m.inFocus(s.action.project, s.action.target?.account ?? "")).length : todayData?.inbox ?? 0;
@@ -1024,8 +1095,9 @@ function App() {
 
   return html`
     <div class=${`app ${tier}`} onClickCapture=${(/** @type {Event} */ e) => {
-      // Not the click that ends a long press.
-      if (Date.now() - HELD.at < 450) {
+      // Not the click that ends a long press, or a press that closed a menu.
+      if (Date.now() - HELD.at < 450 || HELD.eat) {
+        HELD.eat = false;
         e.stopPropagation();
         e.preventDefault();
       }
@@ -1039,6 +1111,8 @@ function App() {
           : body}
       </main>
       ${pane && html`<aside class=${`detail ${paneCls}`} style=${paneMode === "cal" ? `top:${calTop()}px` : undefined}>${pane}</aside>`}
+      ${TOUCH && !(pane && narrow) && html`<${Pull} refresh=${refresh} />`}
+      ${narrow && !pane && route.screen !== "settings" && html`<${Fab} ctx=${ctx} />`}
       ${narrow && !pane && html`<${TabBar} ctx=${ctx} inbox=${inboxCount} />`}
       ${overlays}
     </div>`;

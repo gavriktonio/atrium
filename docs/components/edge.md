@@ -106,7 +106,9 @@ Calendar merges the month views it shows.
   it gets done and, on a parent task, shows how many subtasks are open. A
   parent row shows "d/n subtasks", a progress bar and "Next: …"; a click
   on the row (or →/←) folds its open subtasks under it, its title opens
-  it, and its icon marks it done once every subtask is. A list never
+  it, and its icon marks it done once every subtask is. On a touch screen
+  a tap on the row opens it like any task, a chevron at the row's end
+  (with the open count) folds it, and "d/n" sits beside the progress bar. A list never
   repeats a subtask whose parent it shows; a subtask alone names its
   parent. The project page lists its parent tasks first ("With
   subtasks"), the board shows a parent as one card, and the pane has Size,
@@ -201,6 +203,31 @@ pane docks from 1180 px (on Today from where two columns still fit) and
 otherwise lies over the list; on Calendar it lies over the grid, on the
 side away from the open day. The look's colours and fonts are in
 `ui/tokens.css`, shared with the capture form and the chat popup.
+
+A tap or click outside a menu, sheet or the pane over the list only
+closes it; it does not also act on what lies underneath (with a mouse, a
+click on another row still opens that row). A tap beside the New task,
+New entry or Hand off sheet leaves it open once something is typed.
+
+On a touch screen (`TOUCH` in `ui/app/parts.js`):
+- Controls that show on hover (Start, Set a date, Assign, a quiet
+  priority) stay hidden; each row has ⋯ for its menu, as does a long
+  press.
+- A swipe right on an open task marks it done; a swipe left opens its
+  date menu.
+- A pull down from the top of a screen reads everything from the hub
+  again (`ui/app/pull.js`).
+
+On the phone:
+- The back button closes the topmost menu, sheet or search first, then
+  the pane. A pane opened from another pane is its own step back.
+- A round New button sits above the tabs (a new entry on Calendar).
+  Search fills the screen from the top. Date menus have "Pick a date…"
+  for the system's date picker. Sheets that take several choices end in
+  Done; tapping a greyed line says why.
+- Bottom sheets and the pane's footer keep clear of the gesture bar. The
+  Android activity lifts the web view above the keyboard, since edge to
+  edge the window no longer resizes for it (`MainActivity.kt`).
 
 ### Pairing a device
 

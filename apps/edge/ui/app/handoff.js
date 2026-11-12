@@ -96,7 +96,7 @@ export function Handoff({ task: t, ctx, onClose, onStarted }) {
       setBusy(false);
     }
   };
-  return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && !busy && onClose()}>
+  return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && !busy && (note.trim() ? ctx.toast("Tap Cancel to discard your note.") : onClose())}>
     <div class="sheetbox handoff" role="dialog" aria-label="Hand off to T3"
       onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
         if (e.key === "Escape") {

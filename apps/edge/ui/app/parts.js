@@ -323,7 +323,9 @@ function CrumbTag({ m, t }) {
  * people open their menus; right-click (or a long press) opens its menu.
  * A parent task folds instead: a click on the row or its icon shows its
  * open subtasks under it (→ and ← too), its title opens it, and its icon
- * marks it done once every subtask is.
+ * marks it done once every subtask is. On a touch screen a tap on the row
+ * opens any task, a parent folds with its own chevron at the end, and a
+ * swipe right marks the task done, a swipe left sets its date.
  * @param {{ t: TaskItem, ctx: Ctx, noProject?: boolean, section?: string, review?: boolean, hideMe?: boolean, depth?: number }} p
  */
 export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 }) {
@@ -350,7 +352,7 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 
       : html`<button class=${`prib${t.priority === "high" ? "" : " quiet"}`} onClick=${menu("t-pri")} disabled=${ro}
           title=${`Priority: ${PRIORITY[t.priority ?? "none"].toLowerCase()} (P)`}><${PriBars} p=${t.priority} /></button>`;
   const hov =
-    open && !ro && !placeholder
+    !TOUCH && open && !ro && !placeholder
       ? html`<span class="rhov">
           ${review && html`<button class="ib" onClick=${own(() => ctx.act(`Still relevant: ${t.title.slice(0, 30)}`, flagOk(ctx, t.ref)))} title="Still relevant: clear the flag for now">${ICON.check}</button>`}
           ${t.status === "todo" && html`<button class="ib" onClick=${own(() => ctx.start(t))} title="Start (S)">${ICON.play}</button>`}
@@ -365,20 +367,33 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 
         ? `${sizeName(t.size)} · ${STATUS[cur]}: ${stepLabel(t.status)} (click)`
         : ready
           ? `${sizeName(t.size)} · all subtasks done: click to mark it done`
-          : `${sizeName(t.size)} · ${done} of ${total} subtasks done: click to ${unfolded ? "fold them" : "show them"}`
+          : `${sizeName(t.size)} · ${done} of ${total} subtasks done${TOUCH ? "" : `: click to ${unfolded ? "fold them" : "show them"}`}`
       : `${sizeName(t.size)} · ${stepLabel(t.status)} (click) · ${stepLabel(t.status, true)} (Shift-click)`;
+  const stillOpen = () => ctx.toast(`${total - done} of ${total} subtasks still open: finish them first.`);
   // A parent cannot be ticked from a list while subtasks are open.
   const iconClick = (/** @type {MouseEvent} */ e) => {
-    if (parent && open && !ready) ctx.fold(t.ref);
+    if (parent && open && !ready) TOUCH ? stillOpen() : ctx.fold(t.ref);
     else if (parent && ready) ctx.finish(t);
     else ctx.tick(t, e.shiftKey);
   };
   const next = open && t.next;
+  const swipe = open && !ro && !placeholder;
+  const touch = rowTouch({
+    hold: () => !placeholder && ctx.menu({ kind: "ctx", at: { x: innerWidth / 2, y: innerHeight - 40 }, ref: t.ref }),
+    right: swipe ? () => (parent && !ready ? stillOpen() : ctx.finish(t)) : null,
+    left: swipe ? () => ctx.menu({ kind: "t-due", at: { x: innerWidth / 2, y: innerHeight / 2 }, ref: t.ref }) : null,
+  });
+  // Touch: one chevron at the end folds a parent, with its open subtasks' count.
+  const foldB =
+    TOUCH &&
+    parent &&
+    html`<button class=${`fold-b${unfolded ? " open" : ""}`} onClick=${own(() => ctx.fold(t.ref))} aria-expanded=${unfolded}
+      aria-label=${`${unfolded ? "Hide" : "Show"} the ${total - done} open subtasks`}>${total - done || ""}${ICON.right}</button>`;
   const row = html`
     <div class=${`row${sel ? " sel" : ""}${open ? "" : " done"}${parent ? " feat" : ""}${depth ? " kid" : ""}${ctx.drag === t.ref ? " dragging" : ""}`}
       style=${`--c:${pcolor(m, t.project)};--d:${depth}`} tabindex="0"
       data-row=${`task:${t.ref}`} role="button" aria-expanded=${parent ? unfolded : undefined} ...${dragTask(ctx, t)}
-      onClick=${() => (parent ? ctx.fold(t.ref) : select())}
+      onClick=${() => (parent && !TOUCH ? ctx.fold(t.ref) : select())}
       onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
         if (e.target !== e.currentTarget || !parent) return;
         if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -392,14 +407,15 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 
         }
       }}
       onContextMenu=${(/** @type {MouseEvent} */ e) => {
-        if (placeholder) return;
         e.preventDefault();
+        // A long press on a touch screen is the row's own timer.
+        if (placeholder || HELD.touch) return;
         ctx.menu({ kind: "ctx", at: { x: e.clientX, y: e.clientY }, ref: t.ref });
       }}
-      ...${longPress(() => !placeholder && ctx.menu({ kind: "ctx", at: { x: innerWidth / 2, y: innerHeight - 40 }, ref: t.ref }))}>
+      ...${touch}>
       <${StatusIcon} t=${t} onClick=${own((e) => iconClick(/** @type {MouseEvent} */ (e)))} disabled=${ro || placeholder} label=${iconLabel} />
       <div class="rmain">
-        ${parent
+        ${parent && !TOUCH
           ? html`<div class="rtitle"><span class="tt" onClick=${own(select)} title="Open the parent task">${t.title || "Untitled"}</span>
               <button class=${`fold${unfolded ? " open" : ""}`} onClick=${own(() => ctx.fold(t.ref))} title=${`${unfolded ? "Fold" : "Show"} the subtasks (→ / ←)`}>
                 ${ICON.right}${done}/${total} subtasks</button></div>`
@@ -411,6 +427,7 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 
           ${cur === "blocked" && section !== "blocked" && open && html`<span class="due over">Blocked</span>`}
           ${option && html`<span>${option}</span>`}
           ${parent && total > 0 && html`<${Minibar} t=${t} />`}
+          ${TOUCH && parent && html`<span class="prog">${done}/${total}</span>`}
           ${next && html`<span class="next">Next: <b>${next.title || "Untitled"}</b></span>`}
           ${ro && html`<span class="rolock" title="Read-only in Atrium">${ICON.lock}</span>`}
         </div>
@@ -420,7 +437,8 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 
         ${hov}
         ${who.length > 0 && html`<button class="avb" onClick=${menu("t-who")} disabled=${ro} title=${`Assigned to ${(t.assignees ?? []).map(m.first).join(", ")} (A)`}><${Avatars} ids=${who} m=${m} /></button>`}
         ${pri}
-        ${ctx.tier === "narrow" && !placeholder && html`<button class="ib more-b" onClick=${menu("ctx")} aria-label="More actions">${ICON.dots}</button>`}
+        ${(ctx.tier === "narrow" || TOUCH) && !placeholder && html`<button class="ib more-b" onClick=${menu("ctx")} aria-label="More actions">${ICON.dots}</button>`}
+        ${foldB}
       </div>
     </div>`;
   if (!unfolded || depth >= MAX_DEPTH) return row;
@@ -462,26 +480,80 @@ export function flagOk(ctx, ref) {
   return () => ctx.relevant.delete(ref);
 }
 
-/** Touch: a long press calls `fn` (the row's menu). @param {() => void} fn */
-export function longPress(fn) {
-  /** @type {ReturnType<typeof setTimeout>|undefined} */
-  let t;
-  const stop = () => clearTimeout(t);
+/** A touch screen without hover: rows open on a tap and swipe (see TaskRow). */
+export const TOUCH = typeof matchMedia === "function" && matchMedia("(hover: none) and (pointer: coarse)").matches;
+
+/** How far a swipe goes before it acts, in px. */
+const SWIPE = 72;
+
+/**
+ * Touch on a row: a long press calls `hold` (the row's menu); a swipe
+ * right calls `right`, a swipe left `left`, when given. The row follows the
+ * finger and says what letting go does (`data-swipe`).
+ * @param {{ hold: () => void, right?: (() => void)|null, left?: (() => void)|null }} p
+ */
+export function rowTouch({ hold, right, left }) {
+  const g = GESTURE;
+  const stop = () => clearTimeout(g.timer);
+  const end = () => {
+    stop();
+    HELD.touch = false;
+    if (g.el) {
+      g.el.style.removeProperty("--sx");
+      delete g.el.dataset.swipe;
+    }
+    g.el = null;
+  };
   return {
-    onTouchStart: () => {
+    onTouchStart: (/** @type {TouchEvent} */ e) => {
       stop();
-      t = setTimeout(() => {
+      HELD.touch = true;
+      Object.assign(g, { el: e.currentTarget, x0: e.touches[0].clientX, y0: e.touches[0].clientY, dx: 0, axis: "" });
+      g.timer = setTimeout(() => {
         HELD.at = Date.now();
-        fn();
+        hold();
       }, 520);
     },
-    onTouchEnd: stop,
-    onTouchMove: stop,
-    onTouchCancel: stop,
+    onTouchMove: (/** @type {TouchEvent} */ e) => {
+      const mx = e.touches[0].clientX - g.x0;
+      const my = e.touches[0].clientY - g.y0;
+      if (!g.axis && Math.abs(mx) + Math.abs(my) > 10) {
+        stop();
+        g.axis = Math.abs(mx) > Math.abs(my) * 1.5 && (mx > 0 ? right : left) ? "x" : "y";
+      }
+      if (g.axis !== "x" || !g.el) return;
+      g.dx = mx > 0 ? (right ? mx : 0) : left ? mx : 0;
+      g.el.style.setProperty("--sx", `${g.dx}px`);
+      g.el.dataset.swipe = g.dx >= SWIPE ? "done" : g.dx <= -SWIPE ? "date" : g.dx > 0 ? "r" : "l";
+    },
+    onTouchEnd: () => {
+      if (g.axis === "x") {
+        HELD.at = Date.now();
+        if (g.dx >= SWIPE) right?.();
+        else if (g.dx <= -SWIPE) left?.();
+      }
+      end();
+    },
+    onTouchCancel: end,
   };
 }
-/** When a long press last fired, so the click that ends it is ignored. */
-export const HELD = { at: 0 };
+/** The one touch gesture under way, kept outside the rows so a re-render does not lose it. */
+const GESTURE = {
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  timer: undefined,
+  /** @type {HTMLElement|null} */
+  el: /** @type {HTMLElement|null} */ (null),
+  x0: 0,
+  y0: 0,
+  dx: 0,
+  axis: "",
+};
+/**
+ * When a long press or swipe last ended, so the click after it is ignored;
+ * whether a finger is down on a row; and `eat`: the next click only ends a
+ * press that closed a menu, so it is swallowed (main.js).
+ */
+export const HELD = { at: 0, touch: false, eat: false };
 
 /**
  * A section heading: a caps label with a count and a rule, folding when

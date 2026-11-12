@@ -656,7 +656,8 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
       <button class="eh" aria-label="Turn into, move or delete" title="Turn into, move or delete" tabindex="-1"
         onClick=${() => setMenu(menu?.id === b.id && menu.mode === "turn" ? null : { id: b.id, mode: "turn", start: 0, q: "", sel: 0 })}>${ICON.dots}</button>
       ${marker}<div class="ebody">${body}</div>
-      ${list.length > 0 && html`<div class="pop emenu" role="listbox" onMouseDown=${(/** @type {Event} */ e) => e.preventDefault()}>
+      ${list.length > 0 && html`<div class="pop emenu" role="listbox" onMouseDown=${(/** @type {Event} */ e) => e.preventDefault()}
+        ref=${(/** @type {HTMLElement|null} */ el) => el?.scrollIntoView({ block: "nearest" })}>
         ${menu?.mode === "slash" && html`<span class="caps">${menu.q ? "Blocks" : "Type to filter"}</span>`}
         ${list.map((it, k) => html`<button key=${it.label} role="option" aria-selected=${k === menu?.sel} class=${`mi${k === menu?.sel ? " cur" : ""}${it.act === "delete" ? " bad" : ""}`}
           onClick=${() => choose(i, it)}><span class="l">${it.label}</span>${it.hint && html`<em>${it.hint}</em>`}</button>`)}

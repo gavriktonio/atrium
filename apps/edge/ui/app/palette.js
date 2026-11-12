@@ -103,9 +103,12 @@ export function Palette({ ctx, meetings, onClose, theme, rowFor }) {
     onClose();
     h.run();
   };
-  return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
+  // The phone: full screen from the top, so the keyboard does not cover the results.
+  const narrow = ctx.tier === "narrow";
+  return html`<div class="veil palv" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
     <div class="pal" role="dialog" aria-label="Search">
-      <div class="pq">${ICON.search}<input ref=${ref} id="pal-q" value=${q} autocomplete="off" placeholder="Search tasks (by title or ID), calendar entries and projects, or type a command"
+      <div class="pq">${narrow ? html`<button class="ib" onClick=${onClose} aria-label="Close search">${ICON.back}</button>` : ICON.search}<input ref=${ref} id="pal-q" value=${q} autocomplete="off" enterkeyhint="search"
+        placeholder=${narrow ? "Search tasks, entries, projects…" : "Search tasks (by title or ID), calendar entries and projects, or type a command"}
         onInput=${(/** @type {any} */ e) => { setQ(e.currentTarget.value); setI(0); }}
         onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
           if (e.key === "ArrowDown") { e.preventDefault(); setI((cur + 1) % Math.max(1, out.length)); }

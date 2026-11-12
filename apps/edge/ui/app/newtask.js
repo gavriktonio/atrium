@@ -8,7 +8,7 @@
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { dueLabel, parseQuick, PRIORITY } from "./format.js";
 import { BodyEditor } from "./notes.js";
-import { Avatars, ICON, PMark, PriBars } from "./parts.js";
+import { Avatars, ICON, PMark, PriBars, TOUCH } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").TaskStatus} TaskStatus
@@ -94,7 +94,9 @@ export function NewTask({ ctx, preset, page, onClose, onCreate }) {
       setBusy(false);
     }
   };
-  return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
+  // A tap beside the sheet closes it, unless that would lose what was typed.
+  const outside = () => (raw.trim() || body.trim() ? ctx.toast("Tap Cancel to discard what you typed.") : onClose());
+  return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && outside()}>
     <div class="sheetbox" role="dialog" aria-label="New task"
       onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
         if (e.key === "Escape") {
@@ -105,7 +107,8 @@ export function NewTask({ ctx, preset, page, onClose, onCreate }) {
           create();
         }
       }}>
-      <input class="ttl" id="nt-title" ref=${ref} placeholder="What needs doing?" value=${raw} autocomplete="off" spellcheck=${false}
+      <input class="ttl" id="nt-title" ref=${ref} placeholder="What needs doing?" value=${raw} autocomplete="off" spellcheck=${TOUCH}
+        autocapitalize="sentences" enterkeyhint="done"
         onInput=${(/** @type {any} */ e) => setRaw(e.currentTarget.value)}
         onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
           if (e.key === "Enter" && !e.isComposing) {

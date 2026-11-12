@@ -662,8 +662,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
   .slabel, .navg { position: relative; }
   .fonly { display: inline-grid; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); margin: 0; opacity: 0; background: var(--side); }
   .plist .nav:hover .fonly, .navg:hover .fonly, .slabel:hover .fonly, .fonly:focus-visible { opacity: 1; }
-  .top .ib.add { background: var(--accent); color: var(--accent-fg); border-radius: 8px; padding: 7px; margin-left: 4px; }
-  .narrow .vbody { padding-bottom: 40px; }
+  .narrow .vbody { padding-bottom: 96px; }
   .scrim { position: absolute; inset: 0; background: rgba(24, 18, 8, 0.4); z-index: 55; }
   .narrow .pop { left: 0 !important; top: auto !important; right: 0; bottom: 0; min-width: 0; max-width: none; max-height: 74%; border-radius: 16px 16px 0 0; border-width: 1px 0 0; padding: 10px 8px 20px; }
   .narrow .pop .mi { min-height: 44px; font-size: 15px; padding: 8px 10px; }
@@ -683,7 +682,6 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
   .dscroll { grid-template-columns: minmax(0, 1fr); }
   /* the phone: every control has a 44 px hit area, messages wrap, no keyboard hints */
   .narrow .ib, .narrow .only { min-width: 44px; min-height: 44px; }
-  .narrow .top .ib.add { min-width: 40px; min-height: 40px; }
   .narrow .pill, .narrow .btn, .narrow .mini, .narrow button.g, .narrow .fchip, .narrow .seg button, .narrow .lnk { min-height: 44px; }
   .narrow .mini, .narrow .lnk { padding: 0 10px; }
   .narrow button.g { padding: 0 12px; }
@@ -910,21 +908,21 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
 .steps h4 .pc { letter-spacing: 0; text-transform: none; font-weight: 500; color: var(--muted); }
 .steps h4 .mini { letter-spacing: 0; text-transform: none; font-weight: 500; }
 .slist { border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.srow { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 2px; padding-left: calc(2px + var(--d, 0) * 22px); border-top: 1px solid var(--line2); background: var(--surface); font-size: 13px; min-height: 32px; }
-.srow:first-child { border-top: 0; }
-.srow:hover { background: var(--hover); }
-.srow .grip { width: 16px; height: 20px; color: var(--faint); opacity: 0; cursor: grab; display: grid; place-items: center; flex: none; }
-.srow:hover .grip { opacity: 1; }
-.srow .grip svg { width: 12px; height: 12px; }
-.srow .stt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: none; padding: 2px 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
-.srow .stt:hover { text-decoration: underline; text-decoration-color: var(--line); }
-.srow.feat .stt { font-weight: 600; }
-.srow.done .stt { text-decoration: line-through; color: var(--muted); }
-.srow.done { background: color-mix(in srgb, var(--fg) 2%, var(--surface)); }
-.srow .tagn { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; flex: none; }
-.srow .nexttag { font-size: 10px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); background: var(--sel); border-radius: 3px; padding: 1px 6px; flex: none; }
-.srow.dragging { opacity: 0.4; }
-.srow.over { box-shadow: inset 0 2px 0 var(--accent); }
+.krow { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 2px; padding-left: calc(2px + var(--d, 0) * 22px); border-top: 1px solid var(--line2); background: var(--surface); font-size: 13px; min-height: 32px; }
+.krow:first-child { border-top: 0; }
+.krow:hover { background: var(--hover); }
+.krow .grip { width: 16px; height: 20px; color: var(--faint); opacity: 0; cursor: grab; display: grid; place-items: center; flex: none; }
+.krow:hover .grip { opacity: 1; }
+.krow .grip svg { width: 12px; height: 12px; }
+.krow .stt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: none; padding: 2px 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.krow .stt:hover { text-decoration: underline; text-decoration-color: var(--line); }
+.krow.feat .stt { font-weight: 600; }
+.krow.done .stt { text-decoration: line-through; color: var(--muted); }
+.krow.done { background: color-mix(in srgb, var(--fg) 2%, var(--surface)); }
+.krow .tagn { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; flex: none; }
+.krow .nexttag { font-size: 10px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); background: var(--sel); border-radius: 3px; padding: 1px 6px; flex: none; }
+.krow.dragging { opacity: 0.4; }
+.krow.over { box-shadow: inset 0 2px 0 var(--accent); }
 .sadd { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 22px; border-top: 1px solid var(--line2); background: var(--bg); }
 .slist > .sadd:first-child { border-top: 0; }
 .sadd svg { width: 13px; height: 13px; color: var(--faint); flex: none; }
@@ -937,8 +935,8 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
 .promote svg { width: 15px; height: 15px; color: var(--accent); margin-top: 1px; flex: none; }
 .promote .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
 .btn.sm { padding: 3px 9px; font-size: 12px; }
-.narrow .srow { min-height: 44px; }
-.narrow .srow .grip { display: none; }
+.narrow .krow { min-height: 44px; }
+.narrow .krow .grip { display: none; }
 /* A parent on the board: one card with its progress and next subtask. */
 .card .ct { display: flex; gap: 7px; align-items: flex-start; }
 .card .ct .ico-b { margin-top: -1px; }
@@ -949,3 +947,78 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
 .tchip .ico-b { width: auto; height: auto; }
 /* Pickers with a search field: taller, and the field stays on top. */
 .pop .pin input { width: 100%; }
+/* ---------- the touch pass: phones and tablets ---------- */
+/* Hover-only controls stay off a touch screen: a tap would leave them showing and squeeze the row. */
+@media (hover: none) {
+  .rhov, .row:hover .rhov, .row.sel .rhov, .row:focus-within .rhov { display: none; }
+  .prib.quiet { display: none; }
+  .ghadd { opacity: 1; }
+  .row:hover:not(.sel), .krow:hover:not(.done), .prow:hover { background: none; }
+  .row:active:not(.sel), .krow:active { background: var(--hover); }
+  .krow .grip { display: none; }
+  /* A row is a tap target, a long press its menu and a sideways swipe an action: not text to select. */
+  .row, .card, .krow, .tabbar, .top, .fab, .gh { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .app { -webkit-tap-highlight-color: transparent; }
+  .row { touch-action: pan-y; transition: transform 0.15s; }
+  .vbody { overflow-x: clip; }
+}
+/* A parent row on a touch screen: one chevron at the end folds it, with its open subtasks' count. */
+.fold-b { border: 0; background: none; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; gap: 1px; min-width: 44px; min-height: 44px; margin: -10px -8px -10px 0; border-radius: 8px;
+  font: 600 12px var(--sans); font-variant-numeric: tabular-nums; flex: none; }
+.fold-b svg { width: 14px; height: 14px; transition: transform 0.12s; }
+.fold-b.open { color: var(--fg); }
+.fold-b.open svg { transform: rotate(90deg); }
+.fold-b:active { background: var(--hover); }
+.rmeta .prog { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* A swipe: the row follows the finger and the strip it uncovers says what letting go does. */
+.row[data-swipe] { transform: translateX(var(--sx)); transition: none; z-index: 1; }
+.row[data-swipe]::after { content: "Done"; position: absolute; top: 0; bottom: 0; width: max(var(--sx), calc(-1 * var(--sx))); display: flex; align-items: center; padding: 0 18px;
+  overflow: hidden; white-space: nowrap; font-weight: 650; color: var(--accent); background: var(--sel); }
+.row[data-swipe="r"]::after, .row[data-swipe="done"]::after { right: 100%; justify-content: flex-end; }
+.row[data-swipe="l"]::after, .row[data-swipe="date"]::after { left: 100%; content: "Set date"; color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--surface)); }
+.row[data-swipe="done"]::after { background: var(--accent); color: var(--accent-fg); }
+.row[data-swipe="date"]::after { background: var(--warn); color: var(--surface); }
+/* Pull to refresh. */
+.ptr { position: absolute; left: 50%; top: calc(env(safe-area-inset-top) + 8px); transform: translate(-50%, calc(var(--py) - 8px)); z-index: 30; display: inline-flex; align-items: center; gap: 6px;
+  background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 16px; padding: 6px 12px; font-size: 12.5px; color: var(--muted); pointer-events: none; }
+.ptr svg { width: 14px; height: 14px; transition: transform 0.12s; }
+.ptr.on { color: var(--accent); }
+.ptr.on svg { transform: rotate(180deg); }
+/* The phone's New button sits above the tab bar; messages sit above it. */
+.narrow .fab { bottom: calc(76px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 16px; }
+.narrow .toast { bottom: calc(144px + env(safe-area-inset-bottom)); }
+.narrow .toast.note { bottom: calc(196px + env(safe-area-inset-bottom)); }
+/* Search on the phone: the whole screen, from the top, so the keyboard leaves the results showing. */
+.narrow .veil.palv { align-items: stretch; }
+.narrow .palv .pal { height: 100%; border-radius: 0; border: 0; display: flex; flex-direction: column; }
+.narrow .palv .pq { padding: max(6px, env(safe-area-inset-top)) 12px 6px 4px; gap: 4px; }
+.narrow .palv .pl { max-height: none; flex: 1; }
+.narrow .palv .mi { min-height: 48px; }
+/* The edges of the phone: the gesture bar under sheets and the pane's footer, the notch on the sides. */
+.app.narrow { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.narrow .pop { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+.narrow .sheetbox { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+.narrow .detail.full .dfoot { padding-bottom: max(9px, env(safe-area-inset-bottom)); }
+/* The phone: what was still under 44 px. */
+.narrow .toast button { min-height: 36px; padding: 0 14px; }
+.narrow .krow > .ico-b { position: relative; }
+.narrow .krow > .ico-b::before { content: ""; position: absolute; inset: -12px -10px; }
+.narrow .krow .stt { align-self: stretch; }
+.narrow .fact button { min-width: 36px; min-height: 36px; place-items: center; }
+.narrow .focus { min-height: 40px; }
+.narrow .sw { width: 44px; height: 26px; border-radius: 13px; }
+.narrow .sw i { width: 22px; height: 22px; }
+.narrow .sw.on i { left: 20px; }
+.narrow .swatches { gap: 12px; flex-wrap: wrap; }
+.narrow .swatches button { width: 34px; height: 34px; }
+.narrow .igrid { grid-template-columns: repeat(6, 44px); }
+.narrow .igrid button { width: 44px; height: 44px; }
+.narrow .person .x { padding: 8px 6px; margin: -8px -6px -8px 0; }
+.narrow .field, .narrow .props select, .narrow .props input, .narrow .sinput { min-height: 40px; font-size: 16px; }
+.narrow .arow { padding-top: 10px; padding-bottom: 10px; }
+.narrow .more { min-height: 44px; }
+.narrow .eh { width: 32px; height: 40px; }
+/* Settings rows wrap on the phone rather than squeeze their controls. */
+.narrow .srow { flex-wrap: wrap; row-gap: 8px; }
+.narrow .srow > .grow { flex: 1 1 200px; }
+.hidden-date { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }

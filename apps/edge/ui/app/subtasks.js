@@ -135,7 +135,7 @@ export function Subtasks({ t, ctx, body, ro, canLink }) {
           },
         }
       : {};
-    return html`<div key=${k.ref} class=${`srow${sub ? " feat" : ""}${closed ? " done" : ""}${drag?.ref === k.ref ? " dragging" : ""}`} style=${`--d:${depth}`} ...${dnd}>
+    return html`<div key=${k.ref} class=${`krow${sub ? " feat" : ""}${closed ? " done" : ""}${drag?.ref === k.ref ? " dragging" : ""}`} style=${`--d:${depth}`} ...${dnd}>
         ${canDrag ? html`<span class="grip" title="Drag to reorder">${ICON.grip}</span>` : html`<span class="grip"></span>`}
         <${StatusIcon} t=${k} sm onClick=${icon} disabled=${kro}
           label=${sub && !closed ? (isReady(k) ? undefined : `${kp.done} of ${kp.total} subtasks done: click to ${expanded ? "fold" : "show"} them`) : undefined} />

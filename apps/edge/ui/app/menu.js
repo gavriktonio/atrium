@@ -9,7 +9,7 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { addDays, dow, isOpen, parseDate, PRIORITY, short, shortDate, STATUS } from "./format.js";
 import { DUE, focusLabel, idsOf } from "./model.js";
-import { Avatars, chainOf, flagOk, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf } from "./parts.js";
+import { Avatars, chainOf, flagOk, HELD, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf, TOUCH } from "./parts.js";
 import { isParent, SIZES, StatusIcon } from "./sizes.js";
 import { addSubtasksTo } from "./subtasks.js";
 
@@ -406,6 +406,23 @@ function IconPicker({ ctx, id }) {
     </div>`;
 }
 
+/** A line that opens the phone's own date picker. @param {{ onPick: (d: string) => void }} p */
+function PickDate({ onPick }) {
+  const ref = useRef(/** @type {HTMLInputElement|null} */ (null));
+  const open = () => {
+    const el = ref.current;
+    if (!el) return;
+    try {
+      el.showPicker();
+    } catch {
+      el.focus();
+    }
+  };
+  return html`<button class="mi" onClick=${open}>${ICON.calendar}<span class="l">Pick a date…</span></button>
+    <input type="date" class="hidden-date" ref=${ref} tabindex="-1" aria-hidden="true"
+      onChange=${(/** @type {any} */ e) => e.currentTarget.value && onPick(e.currentTarget.value)} />`;
+}
+
 /**
  * The open menu.
  * @param {{ req: MenuReq, ctx: Ctx, onClose: () => void }} p
@@ -428,11 +445,14 @@ export function Menu({ req, ctx, onClose }) {
     if (top + el.offsetHeight > innerHeight - 8) top = Math.max(8, Math.min(r.top - el.offsetHeight - 4, innerHeight - el.offsetHeight - 8));
     setPos({ left, top });
   }, [req.kind, req.ref]);
-  // A press outside closes it; one on what opened it is that button's own click (which toggles).
+  // A press outside only closes it: the click it ends is swallowed, so it
+  // does not also hit what lies under the sheet. One on what opened it is
+  // that button's own click (which toggles).
   useEffect(() => {
     const down = (/** @type {PointerEvent} */ e) => {
       const t = /** @type {Node} */ (e.target);
       if (ref.current?.contains(t) || (at instanceof HTMLElement && at.contains(t))) return;
+      HELD.eat = true;
       onClose();
     };
     document.addEventListener("pointerdown", down, true);
@@ -485,7 +505,7 @@ export function Menu({ req, ctx, onClose }) {
     const line = html`<button key=${it.v} class=${`mi${it.cls ? ` ${it.cls}` : ""}${it.off ? " off" : ""}`} role=${built.single ? "menuitemradio" : "menuitemcheckbox"}
         aria-checked=${it.on === "mixed" ? "mixed" : !!it.on} style=${it.ind ? `padding-left:${8 + it.ind * 14}px` : undefined}
         aria-disabled=${it.off ? "true" : undefined} title=${it.off ?? undefined}
-        onClick=${() => !it.off && pick(it)}>
+        onClick=${() => (it.off ? ctx.toast(it.off) : pick(it))}>
       <span class="tick">${tick}</span>${it.ic}<span class="l">${it.l}</span>${it.n !== undefined && it.n !== "" && !(narrow && req.kind === "ctx") ? html`<em>${it.n}</em>` : null}
     </button>`;
     cur.push(it.only ? html`<div class="mrow" key=${`r${it.v}`}>${line}<button class="only" onClick=${it.only} aria-label=${`Show only ${it.title ?? ""}`}>Only</button></div>` : line);
@@ -499,7 +519,7 @@ export function Menu({ req, ctx, onClose }) {
       ${narrow && built.title && html`<div class="shead">${built.title}</div>`}
       ${built.date &&
       html`<div class="pin">
-        <input value=${q} placeholder="Type a date: fri, 21 nov, +3d" aria-label="Type a date" autocomplete="off"
+        <input value=${q} placeholder="Type a date: fri, 21 nov, +3d" aria-label="Type a date" autocomplete="off" enterkeyhint="done"
           onInput=${(/** @type {any} */ e) => setQ(e.currentTarget.value)}
           onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
             if (e.key === "Enter" && got && built.date) {
@@ -510,9 +530,10 @@ export function Menu({ req, ctx, onClose }) {
           }} />
         <span class=${got ? "" : "no"}>${q.trim() ? (got ? `↵ ${shortDate(got)}` : "not a date") : ""}</span>
       </div>`}
+      ${built.date && (narrow || TOUCH) && html`<${PickDate} onPick=${(/** @type {string} */ d) => { built.date?.(d); onClose(); }} />`}
       ${built.find &&
       html`<div class="pin">
-        <input value=${q} placeholder=${built.find} aria-label=${built.find} autocomplete="off"
+        <input value=${q} placeholder=${built.find} aria-label=${built.find} autocomplete="off" enterkeyhint="search"
           onInput=${(/** @type {any} */ e) => setQ(e.currentTarget.value)}
           onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
             const first = built.items.find((it) => "run" in it && !hidden(it) && !it.off);
@@ -525,7 +546,7 @@ export function Menu({ req, ctx, onClose }) {
       ${built.custom}
       ${out}
       ${built.note && html`<span class="pnote">${built.note}</span>`}
-      ${narrow && html`<button class="mi cancel" onClick=${onClose}>Cancel</button>`}
+      ${narrow && html`<button class="mi cancel" onClick=${onClose}>${built.single ? "Cancel" : "Done"}</button>`}
     </div>`;
 }
 

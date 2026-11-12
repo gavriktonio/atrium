@@ -1,7 +1,7 @@
 // @ts-check
 // The shell: the sidebar (screens, then accounts with their groups and
 // projects, then the connection and Settings), the top bar (the project
-// filter, search, New task) and the phone's tab bar. On medium widths the
+// filter, search, New task), and the phone's tab bar with its round New button. On medium widths the
 // sidebar is an icon rail.
 
 import { html } from "../vendor/preact-htm.js";
@@ -99,11 +99,16 @@ export function TopBar({ ctx, onSearch }) {
     <span class="grow"></span>
     ${ctx.offline && html`<span class="offline-tag" title="Changes are kept on this device and sent when the hub is back">Offline</span>`}
     ${narrow
-      ? html`<button class="ib" onClick=${onSearch} title="Search" aria-label="Search">${ICON.search}</button>
-          <button class="ib add" onClick=${() => ctx.newTask()} title="New task" aria-label="New task">${ICON.plus}</button>`
+      ? html`<button class="ib" onClick=${onSearch} title="Search" aria-label="Search">${ICON.search}</button>`
       : html`<button class="find" onClick=${onSearch} title="Search (⌘K)">${ICON.search}<span>Search or jump to…</span><kbd>⌘K</kbd></button>
           <button class="btn primary" onClick=${() => ctx.newTask()}>${ICON.plus}New task <kbd>N</kbd></button>`}
   </div>`;
+}
+
+/** The phone's round button above the tab bar: a new task, or a new entry on Calendar. @param {{ ctx: Ctx }} p */
+export function Fab({ ctx }) {
+  const cal = ctx.screen === "calendar";
+  return html`<button class="fab" onClick=${() => (cal ? ctx.newMeeting() : ctx.newTask())} aria-label=${cal ? "New calendar entry" : "New task"}>${ICON.plus}</button>`;
 }
 
 /** @param {{ ctx: Ctx, inbox: number }} p */

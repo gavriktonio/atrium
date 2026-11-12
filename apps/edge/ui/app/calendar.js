@@ -560,9 +560,9 @@ export function NewMeeting({ calendars, ctx, day, onClose, onAdded }) {
     </div>`;
   }
   return html`
-    <div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
+    <div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && (title.trim() ? ctx.toast("Tap Cancel to discard this entry.") : onClose())}>
       <form class="sheetbox" onSubmit=${submit} onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Escape" && (e.stopPropagation(), onClose())}>
-        <input class="ttl" id="new-meeting-title" ref=${ref} required placeholder="What is it?" value=${title} autocomplete="off"
+        <input class="ttl" id="new-meeting-title" ref=${ref} required placeholder="What is it?" value=${title} autocomplete="off" autocapitalize="sentences" enterkeyhint="done"
           onInput=${(/** @type {any} */ e) => setTitle(e.currentTarget.value)} />
         <dl class="props">
           <dt class="caps">Calendar</dt>
