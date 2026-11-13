@@ -188,7 +188,7 @@ export type EdgeSettings = {
     hotkey: string;
     default_model: string;
     models: ChatModel[];
-    t3: { command: string; project: string };
+    t3: { command: string; project: string; default_model: string };
   };
   handoff: { targets: HandoffTarget[]; no_project: string; roots: string[] };
 };

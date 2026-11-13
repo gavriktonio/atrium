@@ -12,6 +12,7 @@ and [0025](adr/0025-hand-off-to-other-machines.md).
 | Ways in | **Hand off** in the task pane, `H` on a row or the open task, ⌘K; on every device, the phone included |
 | Machines | Every desktop with the Atrium app and T3; the one you are on by default, on a phone the one used last |
 | Agents | That machine's Start chat models (`chat.models`, [Chat from a capture](chat.md#settings)) |
+| Effort | T3's default model (Opus) runs at the effort set in T3, High; [the others](#effort) at their provider's default |
 | Modes | **Plan first** (the default), Do it, Research |
 | Where | The project's repository, when that machine has it as a T3 project, in a new worktree; otherwise T3's No project |
 | Afterwards | **Open in T3** on the task, on every device |
@@ -111,6 +112,21 @@ project:
    ([clients](clients.md)), so they can read the task and mark it done.
 4. Within a minute it shows in the popup and in `atrium handoff machines`.
 
+## Effort
+`t3 thread start` can't choose an effort yet
+([pingdotgg/t3code#29863](https://github.com/pingdotgg/t3code/issues/29863)),
+but a thread started without `--provider` and `--model` gets T3's default
+model with its options, effort included. So a hand-off to the model named
+by `chat.t3.default_model` (Opus by default) leaves both out, and runs at
+the effort set in T3. Hand-offs to other models name theirs and run at
+their provider's default effort.
+
+On each machine, set T3 → Settings → default model to **Opus 5.5, High**.
+A T3 project with its own default model uses that instead (T3 → Settings
+→ Projects → the project → Model). When the thread starts, the app checks
+the model it runs on. If T3's default is another model, the thread runs on
+that one, the toast warns, and the hub records that model.
+
 ## Open in T3
 The hub keeps the thread of each hand-off (`tasks.handoff`), and every
 task it returns carries the latest one as `thread`. The task pane shows
@@ -119,6 +135,10 @@ task it returns carries the latest one as `thread`. The task pane shows
 link. From a shell: `atrium tasks get TAS-42 | jq .thread`.
 
 ## Troubleshooting
+- **"T3's default model on … is …, not Opus"**: T3's default model on that
+  machine is another one. Set it in T3 → Settings, or set
+  `chat.t3.default_model` in `edge.yaml` to the label of the model that is
+  T3's default.
 - **"… does not exist"**: the project's folder is wrong; fix it in
   Settings → Hand off to T3.
 - **A `t3` error about the project**: the folder is not a T3 project

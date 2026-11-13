@@ -62,7 +62,13 @@ chat:
   t3:
     command: ~/.t3/bin/t3
     project: ~/Atrium/chats
+    default_model: Opus        # T3's own default model here (hand-offs, below)
 ```
+
+`t3.default_model` names the model that is T3's own default on this
+machine (T3 → Settings → default model). [Hand-offs](handoff.md#effort)
+start it without naming the provider and model, so the effort set with
+T3's default applies; empty always names the model.
 
 Changes made in Settings apply at once. A hand edit of `edge.yaml` is read
 at start, so quit and reopen the app after one; the next save from

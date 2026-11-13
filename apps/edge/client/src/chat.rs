@@ -52,6 +52,11 @@ pub struct T3Settings {
     pub command: String,
     /// The folder of the T3 project new chats start in.
     pub project: String,
+    /// The `chat.models` label that is T3's own default model on this
+    /// machine. Hand-offs start it without `--provider` and `--model`, so
+    /// T3's default options apply too, its effort among them; empty always
+    /// names the model.
+    pub default_model: String,
 }
 
 impl Default for ChatSettings {
@@ -94,6 +99,7 @@ impl Default for T3Settings {
                 "~/.t3/bin/t3".into()
             },
             project: "~/Atrium/chats".into(),
+            default_model: "Opus".into(),
         }
     }
 }
@@ -130,6 +136,12 @@ impl ChatSettings {
 
     pub fn model(&self, label: &str) -> Option<&ChatModel> {
         self.models.iter().find(|m| m.label == label)
+    }
+
+    /// Whether `model` is T3's default here (`t3.default_model`) and runs
+    /// on its own provider, so T3 can start it with its default options.
+    pub fn is_t3_default(&self, model: &ChatModel, t3_tools: bool) -> bool {
+        self.t3.default_model == model.label && model.provider_for(t3_tools) == model.provider
     }
 
     /// `default_model`, or the first model when it names none of them.
