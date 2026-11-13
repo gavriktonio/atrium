@@ -45,6 +45,11 @@ shape as sub-items, so it maps the same way.
   reopening a task announces `task.changed` for the tasks it blocks, so
   devices see them freed or blocked again. A sync pass already announces
   the whole database.
+- A sync applies the same to every page it fetches. Notion fills in the
+  other side of a dependency without changing that page's edit time, so
+  an incremental pass fetches only the page someone edited: setting
+  `Blocking` on a task would otherwise leave the task it blocks unblocked
+  until the hourly full sync. No extra Notion requests are needed.
 - `tasks.review` counts a task an open task blocks as blocked (whatever
   its status) and flags it `blocked`. A new warning, `unblocked`, flags a
   task whose status is blocked but whose blockers are all finished: it can

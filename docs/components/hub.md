@@ -162,6 +162,11 @@ one `json_each` join in the cache).
 - `Cache::upsert_linked` keeps both sides in step after the hub's own
   write, and finishing or reopening a task announces `task.changed` for
   the tasks it blocks.
+- A sync does the same for every page it fetches (`Cache::apply`). Notion
+  fills in the other side of a dependency without counting it as an edit,
+  so an incremental pass never fetches that task; without this it would
+  keep its old side until the hourly full sync. A hub write made since the
+  pass started wins, as for any synced page.
 - `tasks.review` counts a task an open task blocks as blocked and flags
   it `blocked`; `unblocked` flags a task whose status is blocked though
   everything it waited for is finished.

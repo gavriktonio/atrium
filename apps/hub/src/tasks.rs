@@ -298,20 +298,83 @@ fn row(conn: &Connection, s: &SourceRef) -> anyhow::Result<Option<Task>> {
     Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
 }
 
-/// Changes a cached task in place, as the hub's own write; false when it
-/// is not cached.
+/// Changes a cached task in place, as `writer`; false when it is not
+/// cached, or when a sync's change did not apply (see [`upsert_row`]).
 fn edit(
     conn: &Connection,
     s: &SourceRef,
     seq: i64,
+    writer: Writer,
     f: impl FnOnce(&mut Task),
 ) -> anyhow::Result<bool> {
     let Some(mut t) = row(conn, s)? else {
         return Ok(false);
     };
     f(&mut t);
-    upsert_row(conn, &t, seq, Writer::Hub)?;
-    Ok(true)
+    let wrote = upsert_row(conn, &t, seq, writer)?;
+    Ok(wrote || matches!(writer, Writer::Hub))
+}
+
+/// After `source` changed from `old` to `new` (None when absent), makes
+/// the tasks on the other side of its dependencies agree with it, as
+/// Notion's two-way relation does (ADR 0028): a task it no longer names
+/// lets go of it, one it now names takes it. Notion does not count that
+/// other side as an edit, so a sync never fetches it; the sync applies
+/// this too. Returns the tasks that changed.
+fn link_dependencies(
+    conn: &Connection,
+    source: &SourceRef,
+    old: Option<&Task>,
+    new: Option<&Task>,
+    seq: i64,
+    writer: Writer,
+) -> anyhow::Result<Vec<SourceRef>> {
+    let id = source.external_id.as_str();
+    let at = |id: &str| SourceRef {
+        container: source.container.clone(),
+        external_id: id.to_owned(),
+    };
+    let mut out = Vec::new();
+    let side = |t: Option<&Task>, blocked_by: bool| -> Vec<String> {
+        t.map_or_else(Vec::new, |t| {
+            if blocked_by {
+                t.blocked_by.clone()
+            } else {
+                t.blocking.clone()
+            }
+        })
+    };
+    for blocked_by in [true, false] {
+        let (had, has) = (side(old, blocked_by), side(new, blocked_by));
+        // The side of the other task that names this one.
+        fn other(t: &mut Task, blocked_by: bool) -> &mut Vec<String> {
+            if blocked_by {
+                &mut t.blocking
+            } else {
+                &mut t.blocked_by
+            }
+        }
+        for x in had.iter().filter(|x| !has.contains(x)) {
+            if edit(conn, &at(x), seq, writer, |t| {
+                other(t, blocked_by).retain(|y| y != id)
+            })? && !out.contains(&at(x))
+            {
+                out.push(at(x));
+            }
+        }
+        for x in has.iter().filter(|x| !had.contains(x)) {
+            let added = edit(conn, &at(x), seq, writer, |t| {
+                let o = other(t, blocked_by);
+                if !o.iter().any(|y| y == id) {
+                    o.push(id.to_owned());
+                }
+            })?;
+            if added && !out.contains(&at(x)) {
+                out.push(at(x));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// After the hub wrote a task (`new`, None when deleted), makes its old
@@ -337,12 +400,14 @@ fn relink(
     );
     if was != now {
         if let Some(p) = was
-            && edit(conn, &at(p), seq, |t| t.subtasks.retain(|x| x != id))?
+            && edit(conn, &at(p), seq, Writer::Hub, |t| {
+                t.subtasks.retain(|x| x != id)
+            })?
         {
             out.push(at(p));
         }
         if let Some(p) = now
-            && edit(conn, &at(p), seq, |t| {
+            && edit(conn, &at(p), seq, Writer::Hub, |t| {
                 if !t.subtasks.iter().any(|x| x == id) {
                     t.subtasks.push(id.to_owned());
                 }
@@ -356,7 +421,7 @@ fn relink(
         new.map_or(&[][..], |t| &t.subtasks[..]),
     );
     for s in had.iter().filter(|s| !has.contains(s)) {
-        if edit(conn, &at(s), seq, |t| {
+        if edit(conn, &at(s), seq, Writer::Hub, |t| {
             if t.parent.as_deref() == Some(id) {
                 t.parent = None;
             }
@@ -368,53 +433,21 @@ fn relink(
         // A subtask has one parent: it leaves the one it had.
         if let Some(p) = row(conn, &at(s))?.and_then(|t| t.parent)
             && p != id
-            && edit(conn, &at(&p), seq, |t| t.subtasks.retain(|x| x != s))?
+            && edit(conn, &at(&p), seq, Writer::Hub, |t| {
+                t.subtasks.retain(|x| x != s)
+            })?
         {
             out.push(at(&p));
         }
-        if edit(conn, &at(s), seq, |t| t.parent = Some(id.to_owned()))? {
+        if edit(conn, &at(s), seq, Writer::Hub, |t| {
+            t.parent = Some(id.to_owned())
+        })? {
             out.push(at(s));
         }
     }
-    // Its dependencies, both sides (ADR 0028): a task it no longer names
-    // lets go of it, one it now names takes it.
-    let side = |t: Option<&Task>, blocked_by: bool| -> Vec<String> {
-        t.map_or_else(Vec::new, |t| {
-            if blocked_by {
-                t.blocked_by.clone()
-            } else {
-                t.blocking.clone()
-            }
-        })
-    };
-    for blocked_by in [true, false] {
-        let (had, has) = (side(old, blocked_by), side(new, blocked_by));
-        // The side of the other task that names this one.
-        fn other(t: &mut Task, blocked_by: bool) -> &mut Vec<String> {
-            if blocked_by {
-                &mut t.blocking
-            } else {
-                &mut t.blocked_by
-            }
-        }
-        for x in had.iter().filter(|x| !has.contains(x)) {
-            if edit(conn, &at(x), seq, |t| {
-                other(t, blocked_by).retain(|y| y != id)
-            })? && !out.contains(&at(x))
-            {
-                out.push(at(x));
-            }
-        }
-        for x in has.iter().filter(|x| !had.contains(x)) {
-            let added = edit(conn, &at(x), seq, |t| {
-                let o = other(t, blocked_by);
-                if !o.iter().any(|y| y == id) {
-                    o.push(id.to_owned());
-                }
-            })?;
-            if added && !out.contains(&at(x)) {
-                out.push(at(x));
-            }
+    for x in link_dependencies(conn, source, old, new, seq, Writer::Hub)? {
+        if !out.contains(&x) {
+            out.push(x);
         }
     }
     // Finishing or reopening it blocks or frees the tasks it holds up.
@@ -422,9 +455,9 @@ fn relink(
         t.is_some_and(|t| matches!(t.status, Some(TaskStatus::Done | TaskStatus::Cancelled)))
     };
     if closed(old) != closed(new) {
-        for x in side(new, false) {
-            if !out.contains(&at(&x)) {
-                out.push(at(&x));
+        for x in new.map_or(&[][..], |t| &t.blocking[..]) {
+            if !out.contains(&at(x)) {
+                out.push(at(x));
             }
         }
     }
@@ -725,9 +758,22 @@ impl Cache {
         let tx = conn.transaction()?;
         let seq = next_seq(&tx)?;
         let mut changed = 0;
+        let mut relatives = Vec::new();
         for task in &changes.upserted {
-            changed += usize::from(upsert_row(&tx, task, seq, Writer::Sync(pass_start))?);
+            let old = row(&tx, &task.source)?;
+            let writer = Writer::Sync(pass_start);
+            if upsert_row(&tx, task, seq, writer)? {
+                changed += 1;
+                for x in
+                    link_dependencies(&tx, &task.source, old.as_ref(), Some(task), seq, writer)?
+                {
+                    if !relatives.contains(&x) {
+                        relatives.push(x);
+                    }
+                }
+            }
         }
+        changed += relatives.len();
         for s in &changes.removed {
             changed += tx.execute(
                 "DELETE FROM tasks
@@ -2243,6 +2289,61 @@ pub(crate) mod tests {
         let gone = cache.remove_linked(&get("license").source).unwrap();
         assert_eq!(ids(gone), ["account"]);
         assert!(get("account").blocking.is_empty());
+    }
+
+    #[test]
+    fn a_sync_updates_the_other_side_of_a_dependency() {
+        // Notion fills in the other side of a dependency without counting
+        // it as an edit, so an incremental sync only fetches the page that
+        // was edited.
+        let cache = cache();
+        let c = container("personal", "d1");
+        let (build, mut license) = (task(&c, "build", "Build"), task(&c, "license", "License"));
+        for t in [&build, &license] {
+            cache.upsert(t).unwrap();
+        }
+        let sync = |t: &Task| {
+            cache
+                .apply(
+                    &c,
+                    &changes(vec![t.clone()], vec![], "c"),
+                    cache.mark().unwrap(),
+                )
+                .unwrap()
+        };
+        let get = |id: &str| cache.get(&task(&c, id, "").source).unwrap().unwrap();
+
+        // License now waits for build: build blocks it, both count as changed.
+        license.blocked_by = vec!["build".into()];
+        license.updated_at = "2026-11-02T10:00:00Z".parse().unwrap();
+        assert_eq!(sync(&license), 2);
+        assert_eq!(get("build").blocking, ["license"]);
+        assert_eq!(
+            get("build").updated_at,
+            build.updated_at,
+            "build was not edited"
+        );
+        // Build edited from its own side later agrees already: nothing else changes.
+        assert_eq!(sync(&license), 0);
+
+        // Edited from the other side: build no longer blocks license.
+        let mut b = get("build");
+        b.blocking.clear();
+        b.updated_at = "2026-11-03T10:00:00Z".parse().unwrap();
+        assert_eq!(sync(&b), 2);
+        assert!(get("license").blocked_by.is_empty());
+
+        // A hub write since the pass started wins over the sync's change.
+        let mark = cache.mark().unwrap();
+        let mut l = get("license");
+        l.title = "Get the license".into();
+        cache.upsert_linked(&l).unwrap();
+        b.blocking = vec!["license".into()];
+        b.updated_at = "2026-11-04T10:00:00Z".parse().unwrap();
+        cache
+            .apply(&c, &changes(vec![b], vec![], "c"), mark)
+            .unwrap();
+        assert!(get("license").blocked_by.is_empty());
     }
 
     #[test]
