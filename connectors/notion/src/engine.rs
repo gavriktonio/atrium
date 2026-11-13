@@ -25,6 +25,9 @@
 //!   sides of the database's own relation (Notion's sub-items), read as the
 //!   pages' normalised ids in the relation's order; writing `subtasks` in
 //!   another order reorders them (ADR 0022).
+//! - `blocked_by` and `blocking` are the two sides of the database's
+//!   dependency relation (Notion's `Blocked by` / `Blocking`), read the
+//!   same way; writes set `blocked_by` (ADR 0028).
 
 use atrium_core::api::{PropertyInfo, StatusOption};
 use atrium_core::connector::TaskPatch;
@@ -252,7 +255,7 @@ fn kind_allowed(field: &str, kind: &PropertyKind) -> bool {
                 | K::RichText
                 | K::Formula { .. }
         ),
-        "parent" | "subtasks" => matches!(kind, K::Relation { .. }),
+        "parent" | "subtasks" | "blocked_by" | "blocking" => matches!(kind, K::Relation { .. }),
         "when" | "end" => matches!(kind, K::Date | K::Formula { .. } | K::Rollup),
         "kind" => matches!(
             kind,
@@ -443,6 +446,8 @@ pub struct TaskMapper {
     size: Option<Bound>,
     parent: Option<Bound>,
     subtasks: Option<Bound>,
+    blocked_by: Option<Bound>,
+    blocking: Option<Bound>,
     passthrough: Vec<String>,
     /// Properties left out of `Task::properties` and never written by name
     /// (the Atrium key property).
@@ -472,18 +477,24 @@ impl TaskMapper {
                     prop.kind.type_name()
                 )));
             }
-            // Sub-items relate the database to itself.
+            // Sub-items and dependencies relate the database to itself.
             if let PropertyKind::Relation {
                 data_source_id: Some(other),
                 ..
             } = &prop.kind
-                && matches!(field, "parent" | "subtasks")
                 && !same_id(other, &schema.data_source_id)
             {
-                return Err(Error::Mapping(format!(
-                    "{field}: property {:?} relates to another data source; it has to be the database's own sub-item relation",
-                    fm.property
-                )));
+                let what = match field {
+                    "parent" | "subtasks" => Some("sub-item"),
+                    "blocked_by" | "blocking" => Some("dependency"),
+                    _ => None,
+                };
+                if let Some(what) = what {
+                    return Err(Error::Mapping(format!(
+                        "{field}: property {:?} relates to another data source; it has to be the database's own {what} relation",
+                        fm.property
+                    )));
+                }
             }
             for (source, canon) in &fm.values {
                 let ok = match field {
@@ -526,6 +537,8 @@ impl TaskMapper {
         let size = bind("size", &f.size)?;
         let parent = bind("parent", &f.parent)?;
         let subtasks = bind("subtasks", &f.subtasks)?;
+        let blocked_by = bind("blocked_by", &f.blocked_by)?;
+        let blocking = bind("blocking", &f.blocking)?;
         if title.is_none() {
             // Every data source has exactly one title property.
             title = schema.title_property().map(|p| Bound {
@@ -555,6 +568,8 @@ impl TaskMapper {
             size,
             parent,
             subtasks,
+            blocked_by,
+            blocking,
             passthrough: mapping.passthrough.clone(),
             hidden: Vec::new(),
             warnings,
@@ -578,6 +593,8 @@ impl TaskMapper {
             &self.size,
             &self.parent,
             &self.subtasks,
+            &self.blocked_by,
+            &self.blocking,
         ]
         .into_iter()
         .flatten()
@@ -655,6 +672,16 @@ impl TaskMapper {
     /// writable).
     pub fn writes_subtasks(&self) -> bool {
         self.subtasks.as_ref().is_some_and(|b| b.writable().is_ok())
+    }
+
+    /// Whether tasks here can be blocked by others: both sides of the
+    /// dependency relation are mapped, and `blocked_by` is writable.
+    pub fn writes_dependencies(&self) -> bool {
+        self.blocking.is_some()
+            && self
+                .blocked_by
+                .as_ref()
+                .is_some_and(|b| b.writable().is_ok())
     }
 
     fn account(&self) -> &str {
@@ -783,6 +810,12 @@ impl TaskMapper {
         let subtasks = get(&self.subtasks)
             .map(|(_, v)| relation_ids(v))
             .unwrap_or_default();
+        let blocked_by = get(&self.blocked_by)
+            .map(|(_, v)| relation_ids(v))
+            .unwrap_or_default();
+        let blocking = get(&self.blocking)
+            .map(|(_, v)| relation_ids(v))
+            .unwrap_or_default();
 
         let properties = page
             .properties
@@ -820,6 +853,8 @@ impl TaskMapper {
             size,
             parent,
             subtasks,
+            blocked_by,
+            blocking,
             url: page.url.clone(),
             updated_at: page.last_edited_time,
             created_at: Some(page.created_time),
@@ -901,6 +936,14 @@ impl TaskMapper {
                 std::slice::from_ref(parent),
             )?;
         }
+        if !draft.blocked_by.is_empty() {
+            self.put_relation(
+                &mut props,
+                &self.blocked_by,
+                "blocked_by",
+                &draft.blocked_by,
+            )?;
+        }
         self.put_properties(&mut props, &draft.properties, dir)?;
         Ok(props)
     }
@@ -945,6 +988,9 @@ impl TaskMapper {
         }
         if let Some(subtasks) = &patch.subtasks {
             self.put_relation(&mut props, &self.subtasks, "subtasks", subtasks)?;
+        }
+        if let Some(blockers) = &patch.blocked_by {
+            self.put_relation(&mut props, &self.blocked_by, "blocked_by", blockers)?;
         }
         self.put_properties(&mut props, &patch.properties, dir)?;
         Ok(props)
@@ -1091,7 +1137,7 @@ impl TaskMapper {
         Ok(())
     }
 
-    /// Sets a sub-item relation to these pages, in this order.
+    /// Sets a sub-item or dependency relation to these pages, in this order.
     fn put_relation(
         &self,
         props: &mut Map<String, Value>,
@@ -2460,6 +2506,88 @@ fields:
         })
         .unwrap();
         assert!(e.to_string().contains("not a canonical size"), "{e}");
+    }
+
+    /// The fixture database with its own dependency relation, both sides.
+    fn dependent_mapper() -> TaskMapper {
+        let mut ds: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/data_source_tasks.json")).unwrap();
+        let rel = |id: &str| {
+            json!({ "id": id, "type": "relation", "relation": {
+                "database_id": "db000000-0000-4000-8000-000000000001", "data_source_id": DS,
+                "type": "dual_property", "dual_property": {} } })
+        };
+        let props = ds["properties"].as_object_mut().unwrap();
+        props.insert("Blocked by".into(), rel("bb"));
+        props.insert("Blocking".into(), rel("bk"));
+        let schema = Schema::from_data_source(&serde_json::from_value(ds).unwrap());
+        let mut m = mapping();
+        let extra = Mapping::from_yaml(&format!(
+            "source: notion:{ACCOUNT}/{DS}\nfields:\n  blocked_by: {{ property: Blocked by }}\n  blocking: {{ property: Blocking }}\n"
+        ))
+        .unwrap();
+        m.fields.blocked_by = extra.fields.blocked_by;
+        m.fields.blocking = extra.fields.blocking;
+        TaskMapper::new(container(), &m, schema).unwrap()
+    }
+
+    #[test]
+    fn reads_and_writes_dependencies() {
+        let m = dependent_mapper();
+        let mut p = page();
+        set(
+            &mut p,
+            "Blocked by",
+            json!({ "type": "relation", "relation": [{ "id": KID1.replace('-', "") }], "has_more": false }),
+        );
+        set(
+            &mut p,
+            "Blocking",
+            json!({ "type": "relation", "relation": [{ "id": KID2 }], "has_more": false }),
+        );
+        let t = m.to_task(&p, &directory()).unwrap();
+        assert_eq!(t.blocked_by, [KID1]);
+        assert_eq!(t.blocking, [KID2]);
+        for name in ["Blocked by", "Blocking"] {
+            assert!(!t.properties.contains_key(name), "{name}");
+        }
+
+        let dir = directory();
+        let draft = TaskDraft {
+            title: "Ship".into(),
+            blocked_by: vec![KID1.into()],
+            ..Default::default()
+        };
+        let props = m.draft_properties(&draft, &dir).unwrap();
+        assert_eq!(props["Blocked by"], json!({ "relation": [{ "id": KID1 }] }));
+        let clear = TaskPatch {
+            blocked_by: Some(vec![]),
+            ..Default::default()
+        };
+        let props = m.patch_properties(&clear, &dir).unwrap();
+        assert_eq!(props["Blocked by"], json!({ "relation": [] }));
+        assert!(m.writes_dependencies());
+
+        // Unmapped: refused, not silently dropped.
+        let e = mapper().patch_properties(&clear, &dir).unwrap_err();
+        assert!(e.to_string().contains("blocked_by is not mapped"), "{e}");
+        assert!(!mapper().writes_dependencies());
+        let t = mapper().to_task(&page(), &directory()).unwrap();
+        assert!(t.blocked_by.is_empty() && t.blocking.is_empty());
+    }
+
+    #[test]
+    fn dependencies_must_relate_the_database_to_itself() {
+        let mut m = mapping();
+        m.fields.project = None;
+        m.fields.blocked_by = Mapping::from_yaml(&format!(
+            "source: notion:{ACCOUNT}/{DS}\nfields:\n  blocked_by: {{ property: Project }}\n"
+        ))
+        .unwrap()
+        .fields
+        .blocked_by;
+        let e = TaskMapper::new(container(), &m, fixture_schema()).unwrap_err();
+        assert!(e.to_string().contains("dependency relation"), "{e}");
     }
 
     #[test]

@@ -17,7 +17,7 @@
 //! | `POST /v1/suggestions/{id}/dismiss` | | [`Suggestion`] |
 //! | `POST /v1/debug/llm-input` | [`LlmInputRequest`] | [`LlmInput`] |
 //! | `GET /v1/today` | | [`TodayResponse`] |
-//! | `GET /v1/tasks?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&size=&parent=&top_level=&limit=` | | [`TaskList`] |
+//! | `GET /v1/tasks?account=&project=&assignee=&due_on_or_before=&due_on_or_after=&include_done=&text=&size=&parent=&top_level=&blocked=&limit=` | | [`TaskList`] |
 //! | `GET /v1/tasks/review?project=&stale_days=&idle_days=&done_days=` | | [`TaskReview`] |
 //! | `GET /v1/tasks/{ref}` | | [`TaskItem`] |
 //! | `GET /v1/tasks/{ref}/body` | | [`TaskBody`] |
@@ -277,6 +277,17 @@ pub struct TaskItem {
     /// a subtask with subtasks gives its own next one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<TaskLink>,
+    /// The tasks that have to be finished before this one (ADR 0028),
+    /// done ones included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<TaskLink>,
+    /// The tasks this one holds up, done ones included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocking: Vec<TaskLink>,
+    /// Whether a task it is blocked by is still open. Its status says
+    /// nothing about this: `blocked` is the status someone set by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blocked: bool,
     pub account: AccountId,
     /// Whether the hub may write to the task's account.
     pub writable: bool,
@@ -294,7 +305,8 @@ pub struct TaskItem {
     pub thread: Option<TaskThread>,
 }
 
-/// Another task a task names: its parent, a subtask, its next subtask.
+/// Another task a task names: its parent, a subtask, its next subtask, a
+/// task it is blocked by or blocking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskLink {
@@ -556,6 +568,9 @@ impl TaskItem {
             subtasks: Vec::new(),
             progress: None,
             next: None,
+            blocked_by: Vec::new(),
+            blocking: Vec::new(),
+            blocked: false,
             account: t.source.container.account.clone(),
             writable,
             url: t.url.clone(),
@@ -673,6 +688,9 @@ pub struct TaskListQuery {
     pub parent: Option<String>,
     /// Only tasks that are not a subtask of another.
     pub top_level: bool,
+    /// `true`: only tasks a still open task blocks (ADR 0028); `false`:
+    /// only tasks nothing open blocks.
+    pub blocked: Option<bool>,
     /// Default 50, at most 200.
     pub limit: Option<usize>,
 }
@@ -722,8 +740,11 @@ pub enum TaskWarning {
     IdlePriority,
     /// In progress, and no edit for `idle_days` or more.
     IdleInProgress,
-    /// Status `blocked`.
+    /// Status `blocked`, or a task it is blocked by is still open.
     Blocked,
+    /// Status `blocked`, and every task it is blocked by is finished: it
+    /// can probably start (ADR 0028).
+    Unblocked,
 }
 
 /// An open task with the warnings that apply to it.
@@ -810,6 +831,11 @@ pub struct DatabaseInfo {
     /// sub-item relation. Subtasks stay in their parent's database.
     #[serde(default)]
     pub subtask_field: bool,
+    /// Whether tasks here can be blocked by others (`blocked_by`): the
+    /// database is writable and maps both sides of its dependency
+    /// relation. A task's blockers are in its own database (ADR 0028).
+    #[serde(default)]
+    pub dependency_field: bool,
     /// Who can be assigned a task here (writable databases only).
     #[serde(default)]
     pub people: Vec<PersonId>,
@@ -916,6 +942,9 @@ pub struct CreateTaskRequest {
     /// its subtasks. Subtasks live in their parent's database: without
     /// `database` and `project`, it goes there, in the parent's project.
     pub parent: Option<String>,
+    /// The tasks (keys or refs in its database) that have to be finished
+    /// first. Only where the database has `dependency_field`.
+    pub blocked_by: Vec<String>,
     /// Page body (Markdown).
     pub body: Option<String>,
     /// Where the task came from (a PR, an issue, a document).
@@ -963,6 +992,10 @@ pub struct UpdateTaskRequest {
     /// same database): reorders them, or adds and removes some. A task
     /// added here leaves its old parent.
     pub subtasks: Option<Vec<String>>,
+    /// Replaces the tasks blocking it with these (keys or refs in the same
+    /// database); an empty list removes them all. A task cannot block
+    /// itself, and blockers cannot loop.
+    pub blocked_by: Option<Vec<String>>,
     /// Other properties by name, as `tasks.get` shows them; `null` clears
     /// one. See `databases.get` for which are writable.
     pub properties: Map<String, Value>,

@@ -928,6 +928,26 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
 .sadd svg { width: 13px; height: 13px; color: var(--faint); flex: none; }
 .sadd input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; font: inherit; font-size: 13px; color: var(--fg); }
 .sadd input::placeholder { color: var(--faint); }
+/* Dependencies (ADR 0028): rows say what blocks them; the pane lists both sides. */
+.rmeta .blk { color: var(--bad); overflow: hidden; text-overflow: ellipsis; min-width: 0; cursor: pointer; }
+.rmeta .blk b { font-weight: 600; }
+.rmeta .blk:hover b { text-decoration: underline; }
+.rmeta .blks { color: var(--muted); font-variant-numeric: tabular-nums; }
+.deps { margin: 18px 0 0; }
+.deps h4 { margin: 12px 0 6px; display: flex; align-items: center; gap: 10px; font-size: 10.5px; }
+.deps h4:first-child { margin-top: 0; }
+.deps h4 .pc { letter-spacing: 0; text-transform: none; font-weight: 500; color: var(--muted); }
+.deps h4 .pc.bad { color: var(--bad); }
+.deps h4 .mini { letter-spacing: 0; text-transform: none; font-weight: 500; }
+.deps .none { margin: 0; }
+.dep { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; min-height: 28px; }
+.dep .lnk { flex: 1; min-width: 0; text-align: left; }
+.dep .lnk.doneish { text-decoration: line-through; color: var(--muted); }
+.dep .x { border: 0; background: none; padding: 0 4px; color: var(--muted); font-size: 15px; line-height: 1; }
+.dep .x:hover:not(:disabled) { color: var(--fg); }
+.dep .x:disabled { opacity: 0.4; cursor: default; }
+.narrow .dep .x { padding: 8px; margin: -8px -4px; }
+.card .cf.rmeta { white-space: normal; }
 .sadd kbd { font-size: 10.5px; color: var(--faint); }
 .mdempty.subadd { margin-top: 16px; display: flex; align-items: center; gap: 8px; }
 .mdempty.subadd svg { width: 14px; height: 14px; }

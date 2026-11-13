@@ -14,6 +14,10 @@ fields:
   size:     { property: "Size", values: { "Quick": quick, "Session": session, "Feature": feature } }
   parent:   { property: "Parent item" }
   subtasks: { property: "Sub-items" }
+  # Optional (ADR 0028): Notion's dependencies (the database's other
+  # self-relation, both sides).
+  blocked_by: { property: "Blocked by" }
+  blocking:   { property: "Blocking" }
 passthrough: ["Sprint", "Estimate"]
 # Optional: the prefix of this database's task keys (VOP-42). 1-6 letters;
 # derived from the database's name when absent (ADR 0015).

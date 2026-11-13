@@ -64,6 +64,7 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [x] Incremental sync into the canonical store (local task cache, every 60 s, hourly full pass for removals); outbox + audit log for writes
 - [x] CLI: `atrium-hub tasks today|list|sync`, `atrium-hub notion create-task`
 - [x] Task sizes and sub-items ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)): `size`, `parent` and `subtasks` mapping fields, read and written (subtask order through the relation; unverified that Notion keeps it)
+- [x] Task dependencies ([ADR 0028](adr/0028-task-dependencies.md)): `blocked_by` and `blocking` mapping fields (Notion's dependency relation), `blocked` worked out on the hub, loops refused, `unblocked` in reviews
 - [x] Rich tasks ([ADR 0017](adr/0017-rich-tasks.md)): every status option, every other property (read and write by name, `databases.get`), page bodies as Markdown (`tasks.body`, replace block by block, append)
 - [ ] Rich tasks, later: filter `tasks.list` by status option or property; edit read-only bodies' supported blocks around the others; relations shown by title
 
@@ -142,6 +143,7 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Hand off a task to an agent in T3 (model, plan first by default, the project's repository in a new worktree), the thread kept on the hub and opened from every device ([ADR 0023](adr/0023-hand-off-to-t3.md), [guide](handoff.md))
 - [x] Hand off from any device to any machine with the app, through the hub; projects name a repository, machines report theirs ([ADR 0025](adr/0025-hand-off-to-other-machines.md))
 - [x] Task sizes and subtasks ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)): one status icon (shape = size, fill = progress), parent tasks folding their subtasks in every list, the board and the pane, progress and next subtask from the hub, reorder by dragging, to-dos into subtasks
+- [x] Task dependencies ([ADR 0028](adr/0028-task-dependencies.md)): rows say what blocks them, the pane lists both sides, blocked tasks in Today, Review and the lists' Blocked filter, finishing a task says what it frees
 - [ ] Project settings (aliases, icons, groups) stored on the hub, so every device shares them; checklist counts on list rows; each database's statuses as board columns; what "Still relevant" stores; snooze; a "Not sent · Retry" state from the outbox
 - [ ] Windows build of the app
 - [ ] Later: Android share target and widget, push notifications (needs an ADR)

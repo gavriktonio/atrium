@@ -22,7 +22,8 @@ edited, with entries over about five weeks. "Archive the old statements
 Tasks have sizes and sub-items (ADR 0022): parent tasks with nested
 subtasks, one whose subtasks are all done, a Feature without subtasks, and
 the Orbit and hiring databases without either (no `size_field`,
-`subtask_field`).
+`subtask_field`). Some tasks are blocked by others (ADR 0028), in the same
+databases: one by an open task, one marked blocked whose blocker is done.
 
     --queued     task writes answer "queued" and finish a few seconds later
                  (write.finished), to see the "Saving" mark
@@ -139,6 +140,8 @@ BODIES = {}
 # Sub-items: a task's subtasks in order, and its parent (both by ref).
 KIDS = {}
 PARENT = {}
+# Dependencies: the refs each task is blocked by, in order.
+BLOCKERS = {}
 CREATED = {}  # idempotency key -> ref, so a retried create makes no second task
 
 
@@ -241,10 +244,27 @@ def link(ref):
     return out
 
 
+def blocking(ref):
+    """The tasks blocked by `ref` (the other side of BLOCKERS)."""
+    return [r for r, bs in BLOCKERS.items() if ref in bs]
+
+
+def waits(t):
+    """Whether a task it is blocked by is still open."""
+    return any(b in TASKS and not closed(TASKS[b]) for b in BLOCKERS.get(t["ref"], []))
+
+
 def shown(t):
-    """A task as the hub answers with it: with its parent, subtasks, progress and next one."""
+    """A task as the hub answers with it: with its parent, subtasks, progress and next one,
+    and the tasks it is blocked by and blocking."""
     out = dict(t)
     ref = t["ref"]
+    if BLOCKERS.get(ref):
+        out["blocked_by"] = [link(b) for b in BLOCKERS[ref]]
+        if waits(t):
+            out["blocked"] = True
+    if blocking(ref):
+        out["blocking"] = [link(b) for b in blocking(ref)]
     if ref in PARENT:
         out["parent"] = link(PARENT[ref])
     if KIDS.get(ref):
@@ -359,7 +379,12 @@ release = add_task("Ship release 2.4", "northwind", day(6), status="in_progress"
                    assignees=["alex", "mei"])
 add_task("Freeze the strings", "northwind", None, status="done", size="quick", parent=release, assignees=["mei"])
 attach(next(t["ref"] for t in TASKS.values() if t["title"] == "Write release notes for 2.4"), release)
-add_task("Smoke-test on Android", "northwind", day(5), size="session", parent=release, assignees=["priya"])
+smoke = add_task("Smoke-test on Android", "northwind", day(5), size="session", parent=release, assignees=["priya"])
+# Dependencies (ADR 0028): blocked by an open task, and marked blocked though its blocker is done.
+by_title = lambda title: next(t["ref"] for t in TASKS.values() if t["title"] == title)
+BLOCKERS[by_title("Replay the queue in order")] = [by_title("Notice the network coming back")]
+BLOCKERS[by_title("Test with flight mode")] = [by_title("Cache the last views")]
+BLOCKERS[smoke] = [by_title("Fix login redirect on Android"), by_title("Freeze the strings")]
 
 
 def capture_origin(text, app, before="", after=""):
@@ -526,6 +551,7 @@ def projects(include_archived=True):
              "writable": p[4], "project_field": p[4] and p[0] in MOVABLE,
              "people": p[5] if p[4] else [], "key_prefix": PREFIX[p[0]],
              "size_field": p[4] and p[0] in SIZED, "subtask_field": p[4] and p[0] in SIZED,
+             "dependency_field": p[4] and p[0] in SIZED,
              "statuses": statuses(p[0])}
             for p in shown
         ],
@@ -553,6 +579,8 @@ def database(ref):
              "options": [{"name": n, "color": "default"} for n in ("Quick", "Session", "Feature")]},
             {"name": "Parent item", "type": "relation", "field": "parent", "writable": p[4]},
             {"name": "Sub-items", "type": "relation", "field": "subtasks", "writable": p[4]},
+            {"name": "Blocked by", "type": "relation", "field": "blocked_by", "writable": p[4]},
+            {"name": "Blocking", "type": "relation", "field": "blocking", "writable": p[4]},
         ]
     if p[0] in ("northwind", "orbit"):
         props += [
@@ -593,6 +621,8 @@ def list_tasks(q):
         out = [t for t in out if t.get("size") == get("size")]
     if get("top_level") == "true":
         out = [t for t in out if t["ref"] not in PARENT]
+    if get("blocked") in ("true", "false"):
+        out = [t for t in out if waits(t) == (get("blocked") == "true")]
     if get("parent"):
         p = by_ref_or_key(get("parent"))
         order = KIDS.get(p["ref"], []) if p else []
@@ -631,8 +661,10 @@ def review(q):
             w.append("idle_priority")
         if t["status"] == "in_progress" and e >= idle:
             w.append("idle_in_progress")
-        if t["status"] == "blocked":
+        if t["status"] == "blocked" or waits(t):
             w.append("blocked")
+        if t["status"] == "blocked" and BLOCKERS.get(t["ref"]) and not waits(t):
+            w.append("unblocked")
         if w:
             flagged.append({**listed(t), "warnings": w})
     people = {}
@@ -643,7 +675,7 @@ def review(q):
             p["in_progress"] += t["status"] == "in_progress"
     done = sorted((t for t in mine if not open_task(t) and edited_days(t) < done_days),
                   key=lambda t: t["updated_at"], reverse=True)
-    count = lambda s: sum(1 for t in opened if t["status"] == s)
+    count = lambda s: sum(1 for t in opened if ("blocked" if waits(t) else t["status"]) == s)
     return {
         "project": project, "date": day(0), "stale_days": stale, "idle_days": idle, "done_days": done_days,
         "counts": {"open": len(opened), "todo": count("todo"), "in_progress": count("in_progress"),
@@ -1022,10 +1054,30 @@ class Hub(BaseHTTPRequestHandler):
         self.send_json({"status": "sent", "task": shown(t), "outbox_id": len(TASKS) + 100})
 
     def check_links(self, t, change):
-        """A size, parent or subtasks change the hub would refuse: (status, message), or None."""
-        wants = [k for k in ("size", "parent", "subtasks") if k in change]
+        """A size, parent, subtasks or blockers change the hub would refuse: (status, message), or None."""
+        wants = [k for k in ("size", "parent", "subtasks", "blocked_by") if k in change]
         if not wants:
             return None
+        if change.get("blocked_by") is not None:
+            if t["project"] not in SIZED:
+                return (409, "tasks in this database cannot be blocked by others: its mapping does not map blocked_by and blocking")
+            for r in change["blocked_by"]:
+                o = by_ref_or_key(r)
+                if not o:
+                    return (404, f"no task {r}")
+                if o["ref"].rsplit(":", 1)[0] != t["ref"].rsplit(":", 1)[0]:
+                    return (400, f"{r} is in another database: a task can only be blocked by tasks in its own database")
+                # Following o's blockers back must never reach t.
+                seen, todo = set(), [o["ref"]]
+                while todo:
+                    x = todo.pop()
+                    if x == t["ref"]:
+                        return (400, f"{r} is this task or waits for it: blockers cannot loop")
+                    if x not in seen:
+                        seen.add(x)
+                        todo += BLOCKERS.get(x, [])
+            if wants == ["blocked_by"]:
+                return None
         if t["project"] not in SIZED:
             return (409, "tasks in this database have no size or subtasks: its mapping does not map them")
         if change.get("size") not in (None, "quick", "session", "feature"):
@@ -1067,8 +1119,14 @@ class Hub(BaseHTTPRequestHandler):
         if change.get("append_body"):
             BODIES[t["ref"]] = (BODIES.get(t["ref"], "").rstrip() + "\n\n" + change["append_body"]).strip()
         ref = t["ref"]
-        # Who else changes with it: its old and new parents and the tasks above, its old and new subtasks.
-        relatives = set(above(ref)) | set(KIDS.get(ref, []))
+        # Who else changes with it: its old and new parents and the tasks above, its old and new subtasks,
+        # its old and new blockers, and the tasks it blocks when it is finished or reopened.
+        relatives = set(above(ref)) | set(KIDS.get(ref, [])) | set(BLOCKERS.get(ref, []))
+        if change.get("status") or change.get("status_option"):
+            relatives |= set(blocking(ref))
+        if change.get("blocked_by") is not None:
+            BLOCKERS[ref] = list(dict.fromkeys(by_ref_or_key(r)["ref"] for r in change["blocked_by"]))
+            relatives |= set(BLOCKERS[ref])
         if "size" in change:
             if change["size"]:
                 t["size"] = change["size"]
@@ -1170,6 +1228,8 @@ class Hub(BaseHTTPRequestHandler):
                            priority=req.get("priority"), assignees=req.get("assignees") or [],
                            option=req.get("status_option"), size=req.get("size"),
                            parent=parent and parent["ref"])
+            if req.get("blocked_by"):
+                BLOCKERS[ref] = [by_ref_or_key(r)["ref"] for r in req["blocked_by"] if by_ref_or_key(r)]
             if req.get("idempotency_key"):
                 CREATED[req["idempotency_key"]] = ref
             if req.get("body"):

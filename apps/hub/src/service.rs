@@ -14,7 +14,7 @@
 //! through [`db::blocking`]. The async ones do that for their own database
 //! work.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use atrium_core::api::{
@@ -34,6 +34,7 @@ use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
 use atrium_store::outbox::Enqueued;
 use chrono::{NaiveDate, Utc};
 use chrono_tz::Tz;
+use dependencies::Dependencies;
 use family::Family;
 use uuid::Uuid;
 
@@ -46,6 +47,7 @@ use crate::suggestions::GuessMeta;
 use crate::tasks::{Cache, KeyPrefix, SyncStatus, TaskFilter, valid_prefix};
 use crate::tokens::{Forbidden, Principal, Scope};
 
+pub mod dependencies;
 pub mod family;
 pub mod handoff;
 pub mod meetings;
@@ -158,34 +160,48 @@ fn item(api: &Api, t: &Task) -> TaskItem {
     TaskItem::new(t, api.hub.is_writable(&t.source.container.account))
 }
 
-/// `item` with its parent, subtasks, progress and next subtask.
-fn with_family(item: TaskItem, f: Family) -> TaskItem {
+/// A task's links to other tasks: its family and its dependencies.
+type Links = (Family, Dependencies);
+
+/// The links of each of `tasks`, in order.
+fn links_of(cache: &Cache, tasks: &[&Task]) -> anyhow::Result<Vec<Links>> {
+    let families = family::of(cache, tasks)?;
+    let dependencies = dependencies::of(cache, tasks)?;
+    Ok(families.into_iter().zip(dependencies).collect())
+}
+
+/// `item` with its parent, subtasks, progress and next subtask, and the
+/// tasks it is blocked by and blocking.
+fn with_links(item: TaskItem, (f, d): Links) -> TaskItem {
     TaskItem {
         parent: f.parent,
         subtasks: f.subtasks,
         progress: f.progress,
         next: f.next,
+        blocked_by: d.blocked_by,
+        blocking: d.blocking,
+        blocked: d.blocked,
         ..item
     }
 }
 
 /// Tasks as lists return them, each with its key, latest thread and
-/// family, and without their other properties.
+/// links, and without their other properties.
 fn items<'a>(api: &Api, tasks: impl IntoIterator<Item = &'a Task>) -> Result<Vec<TaskItem>> {
     let tasks: Vec<&Task> = tasks.into_iter().collect();
     let keys = api.tasks.keys_of(tasks.iter().map(|t| &t.source))?;
     let mut threads = api.handoffs.latest(tasks.iter().map(|t| &t.source))?;
-    let families = family::of(&api.tasks, &tasks)?;
+    let links = links_of(&api.tasks, &tasks)?;
     Ok(tasks
         .into_iter()
-        .zip(families)
-        .map(|(t, f)| {
+        .zip(links)
+        .map(|(t, l)| {
             let item = TaskItem {
                 key: keys.get(&t.source).cloned(),
                 thread: threads.remove(&task_ref(&t.source)),
                 ..item(api, t)
             };
-            with_family(item, f).brief()
+            with_links(item, l).brief()
         })
         .collect())
 }
@@ -202,28 +218,28 @@ fn source_error(e: atrium_core::Error) -> Error {
     }
 }
 
-/// `item`'s key, latest thread and family, looked up off the async runtime.
+/// `item`'s key, latest thread and links, looked up off the async runtime.
 async fn with_key(api: &Api, mut item: TaskItem) -> Result<TaskItem> {
     let Some(source) = parse_task_ref(&item.task_ref) else {
         return Ok(item);
     };
     let (tasks, handoffs) = (api.tasks.clone(), api.handoffs.clone());
-    let (keys, threads, family) = db::blocking(move || -> anyhow::Result<_> {
-        let family = match tasks.get(&source)? {
-            Some(t) => family::of(&tasks, &[&t])?.pop(),
+    let (keys, threads, links) = db::blocking(move || -> anyhow::Result<_> {
+        let links = match tasks.get(&source)? {
+            Some(t) => links_of(&tasks, &[&t])?.pop(),
             None => None,
         };
         Ok((
             tasks.keys_of([&source])?,
             handoffs.latest([&source])?,
-            family,
+            links,
         ))
     })
     .await?;
     item.key = keys.into_values().next();
     item.thread = threads.into_values().next();
-    Ok(match family {
-        Some(f) => with_family(item, f),
+    Ok(match links {
+        Some(l) => with_links(item, l),
         None => item,
     })
 }
@@ -385,6 +401,7 @@ pub fn list_tasks(api: &Api, p: &Principal, q: TaskListQuery) -> Result<TaskList
         size: q.size,
         parent: parent.as_ref().map(|p| p.source.clone()),
         top_level: q.top_level,
+        blocked: q.blocked,
         limit: Some(limit + 1),
         ..TaskFilter::default()
     };
@@ -448,7 +465,15 @@ pub fn review_tasks(api: &Api, p: &Principal, q: TaskReviewQuery) -> Result<Task
         idle_days,
         done_days,
     };
-    let r = review_of(&tasks, date, api.timezone, &no_assignee_field, limits);
+    let waiting = dependencies::waiting(&api.tasks, &tasks)?;
+    let r = review_of(
+        &tasks,
+        date,
+        api.timezone,
+        &no_assignee_field,
+        &waiting,
+        limits,
+    );
     let flagged_items = items(api, r.flagged.iter().map(|(t, _)| *t))?;
     Ok(TaskReview {
         project,
@@ -487,11 +512,14 @@ struct Review<'a> {
 
 /// Reviews one project's `tasks` (done ones included) on `date`. A task's
 /// age is the number of calendar days in `tz` since its last edit.
+/// `waiting` says, for tasks with known blockers, whether one is still
+/// open (see [`dependencies::waiting`]).
 fn review_of<'a>(
     tasks: &'a [Task],
     date: NaiveDate,
     tz: Tz,
     no_assignee_field: &[ContainerRef],
+    waiting: &HashMap<SourceRef, bool>,
     limits: ReviewLimits,
 ) -> Review<'a> {
     let age = |t: &Task| {
@@ -515,7 +543,9 @@ fn review_of<'a>(
         }
         let c = &mut r.counts;
         c.open += 1;
+        let waits = waiting.get(&t.source).copied();
         match t.status {
+            _ if waits == Some(true) => c.blocked += 1,
             Some(TaskStatus::Todo) => c.todo += 1,
             Some(TaskStatus::InProgress) => c.in_progress += 1,
             Some(TaskStatus::Blocked) => c.blocked += 1,
@@ -557,8 +587,11 @@ fn review_of<'a>(
         if idle && t.status == Some(TaskStatus::InProgress) {
             warnings.push(TaskWarning::IdleInProgress);
         }
-        if t.status == Some(TaskStatus::Blocked) {
+        if t.status == Some(TaskStatus::Blocked) || waits == Some(true) {
             warnings.push(TaskWarning::Blocked);
+        }
+        if t.status == Some(TaskStatus::Blocked) && waits == Some(false) {
+            warnings.push(TaskWarning::Unblocked);
         }
         if !warnings.is_empty() {
             r.flagged.push((t, warnings));
@@ -726,13 +759,13 @@ pub fn get_task(api: &Api, p: &Principal, r: &str) -> Result<TaskItem> {
         Some(t) => {
             let key = api.tasks.keys_of([&t.source])?.into_values().next();
             let thread = api.handoffs.latest([&t.source])?.into_values().next();
-            let family = family::of(&api.tasks, &[&t])?.pop().unwrap_or_default();
+            let links = links_of(&api.tasks, &[&t])?.pop().unwrap_or_default();
             let item = TaskItem {
                 key,
                 thread,
                 ..item(api, &t)
             };
-            Ok(with_family(item, family))
+            Ok(with_links(item, links))
         }
         None => Err(Error::NotFound(format!("no task {r}"))),
     }
@@ -862,6 +895,7 @@ pub fn list_projects(api: &Api, p: &Principal, q: ProjectsQuery) -> Result<Proje
         project_field: writable && t.project_field,
         size_field: writable && t.size_field,
         subtask_field: writable && t.subtask_field,
+        dependency_field: writable && t.dependency_field,
         people: if writable {
             t.people.clone()
         } else {
@@ -1259,6 +1293,14 @@ pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Re
     if req.size.is_some() || parent.is_some() {
         check_links(&reg, &target, req.size.is_some(), parent.is_some())?;
     }
+    let blocked_by = if req.blocked_by.is_empty() {
+        Vec::new()
+    } else {
+        check_dependencies(&reg, &target)?;
+        let (tasks, accounts, c) = (api.tasks.clone(), reachable(api, p), target.clone());
+        let list = req.blocked_by;
+        db::blocking(move || blockers(&tasks, &accounts, &c, None, &list)).await?
+    };
     let account = target.account.clone();
     p.require(&Scope::TasksWrite(Some(account.clone())))?;
     let status_option = req
@@ -1286,6 +1328,7 @@ pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Re
         assignees: req.assignees,
         size: req.size,
         parent: parent.map(|p| p.source.external_id),
+        blocked_by,
         body: req.body,
         source_link: req.source_link,
         properties: req.properties,
@@ -1357,6 +1400,19 @@ pub async fn update_task(
             links,
         )?;
     }
+    if req.blocked_by.is_some() {
+        check_dependencies(&api.registry(), &source.container)?;
+    }
+    let blocked_by = match req.blocked_by {
+        Some(list) => {
+            let (tasks, accounts, me) = (api.tasks.clone(), reachable(api, p), source.clone());
+            Some(
+                db::blocking(move || blockers(&tasks, &accounts, &me.container, Some(&me), &list))
+                    .await?,
+            )
+        }
+        None => None,
+    };
     let (tasks, accounts, me) = (api.tasks.clone(), reachable(api, p), source.clone());
     let (parent, subtasks) = (req.parent, req.subtasks);
     let (parent, subtasks) = db::blocking(move || -> Result<_> {
@@ -1435,11 +1491,12 @@ pub async fn update_task(
         && req.size.is_none()
         && parent.is_none()
         && subtasks.is_none()
+        && blocked_by.is_none()
         && req.properties.is_empty()
         && body.is_none()
     {
         return bad(
-            "nothing to change: give title, status, status_option, priority, due, clear_due, assignees, project, size, parent, subtasks, properties, body or append_body",
+            "nothing to change: give title, status, status_option, priority, due, clear_due, assignees, project, size, parent, subtasks, blocked_by, properties, body or append_body",
         );
     }
     let (tasks, c) = (api.tasks.clone(), source.container.clone());
@@ -1478,6 +1535,7 @@ pub async fn update_task(
         size: req.size,
         parent,
         subtasks,
+        blocked_by,
     };
     write(api, p, &account, "task.update", &w, &key).await
 }
@@ -1504,6 +1562,57 @@ fn check_links(reg: &Registry, container: &ContainerRef, size: bool, links: bool
         )));
     }
     Ok(())
+}
+
+/// Whether tasks in `container` can be blocked by others (ADR 0028).
+fn check_dependencies(reg: &Registry, container: &ContainerRef) -> Result<()> {
+    let Some(target) = reg.target(container) else {
+        return bad("the task's database is not a writable, mapped task database");
+    };
+    if !target.dependency_field {
+        return Err(Error::Conflict(format!(
+            "tasks in {} cannot be blocked by others: its mapping does not map blocked_by and blocking",
+            target.name
+        )));
+    }
+    Ok(())
+}
+
+/// The page ids of the tasks `list` names as blockers of `me` (None for a
+/// task not created yet), in order and once each. They have to be in
+/// `container`, and none may be `me` or wait for it.
+fn blockers(
+    tasks: &Cache,
+    accounts: &[String],
+    container: &ContainerRef,
+    me: Option<&SourceRef>,
+    list: &[String],
+) -> Result<Vec<String>> {
+    if list.len() > MAX_SUBTASKS {
+        return bad(format!("at most {MAX_SUBTASKS} tasks it is blocked by"));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for r in list {
+        let s = resolve(tasks, accounts, r)?;
+        if s.container != *container {
+            return bad(format!(
+                "{} is in another database: a task can only be blocked by tasks in its own database",
+                r.trim()
+            ));
+        }
+        if let Some(me) = me
+            && dependencies::would_loop(tasks, me, &s)?
+        {
+            return bad(format!(
+                "{} is this task or waits for it: blockers cannot loop",
+                r.trim()
+            ));
+        }
+        if !out.contains(&s.external_id) {
+            out.push(s.external_id);
+        }
+    }
+    Ok(out)
 }
 
 /// The task `r` names, which has to be in `container`: subtasks stay in

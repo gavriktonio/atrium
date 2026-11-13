@@ -36,8 +36,8 @@ use atrium_client::{ClientError, HubClient, segment};
 use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DeleteTaskQuery,
     HandoffJobRequest, HandoffJobState, HandoffMode, MeetingListQuery, ProjectsQuery, TaskItem,
-    TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest, UpdateProjectRequest,
-    UpdateTaskRequest,
+    TaskLink, TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest,
+    UpdateProjectRequest, UpdateTaskRequest,
 };
 use atrium_core::model::{EventKind, Priority, TaskSize, TaskStatus};
 use atrium_core::suggestion::SuggestionStatus;
@@ -182,7 +182,7 @@ enum TasksCommand {
     Create(CreateArgs),
     /// Change a task's title, status, priority, due date, people, project,
     /// other properties or page body.
-    Update(UpdateArgs),
+    Update(Box<UpdateArgs>),
     /// Delete a task (Notion: to the trash, where it can be restored).
     Delete {
         /// The task's key (`VOP-42`), ref, Notion URL or page id.
@@ -231,6 +231,12 @@ struct ListArgs {
     /// Only tasks that are not a subtask of another.
     #[arg(long)]
     top_level: bool,
+    /// Only tasks a still open task blocks.
+    #[arg(long, conflicts_with = "ready")]
+    blocked: bool,
+    /// Only tasks nothing open blocks.
+    #[arg(long)]
+    ready: bool,
     /// How many (default 50, at most 200).
     #[arg(long)]
     limit: Option<usize>,
@@ -320,6 +326,10 @@ struct CreateArgs {
     /// parent's database and project.
     #[arg(long)]
     parent: Option<String>,
+    /// Tasks (keys or refs in the same database, comma-separated) that have
+    /// to be finished first; where the database has `dependency_field`.
+    #[arg(long, value_delimiter = ',', num_args = 1..)]
+    blocked_by: Vec<String>,
     #[command(flatten)]
     props: PropArgs,
 }
@@ -413,6 +423,19 @@ struct UpdateArgs {
     /// every subtask that should stay.
     #[arg(long, value_delimiter = ',', num_args = 1..)]
     subtasks: Option<Vec<String>>,
+    /// Replace the tasks blocking it with these keys or refs
+    /// (comma-separated, same database).
+    #[arg(long, value_delimiter = ',', num_args = 1.., conflicts_with_all = ["no_blockers", "add_blocker", "remove_blocker"])]
+    blocked_by: Option<Vec<String>>,
+    /// Add a task it is blocked by (a key or ref; repeatable).
+    #[arg(long, conflicts_with = "no_blockers")]
+    add_blocker: Vec<String>,
+    /// Stop it being blocked by this task (a key or ref; repeatable).
+    #[arg(long, conflicts_with = "no_blockers")]
+    remove_blocker: Vec<String>,
+    /// Remove every task it is blocked by.
+    #[arg(long)]
+    no_blockers: bool,
     #[command(flatten)]
     props: PropArgs,
     /// Replace the page body with this Markdown (see `atrium tasks body`).
@@ -815,9 +838,30 @@ fn task_table(tasks: &[TaskItem], ids: &[String], notes: &[String]) -> String {
     lines.join("\n")
 }
 
+/// A task's blockers after adding and removing some (keys or refs): the
+/// list `blocked_by` replaces them with.
+fn edit_blockers(current: &[TaskLink], add: &[String], remove: &[String]) -> Vec<String> {
+    let names = |l: &TaskLink, r: &str| {
+        let r = r.trim();
+        l.task_ref == r || l.key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(r))
+    };
+    let mut out: Vec<String> = current
+        .iter()
+        .filter(|l| !remove.iter().any(|r| names(l, r)))
+        .map(|l| l.task_ref.clone())
+        .collect();
+    for r in add {
+        if !current.iter().any(|l| names(l, r)) && !out.iter().any(|o| o == r.trim()) {
+            out.push(r.trim().to_owned());
+        }
+    }
+    out
+}
+
 /// A header and one tab-separated line per task. A project column appears
-/// when the tasks span several projects, `size`, `parent` and `subtasks`
-/// (done/all) when any task has one; `extra` adds a named column before
+/// when the tasks span several projects, `size`, `parent`, `subtasks`
+/// (done/all) and `blocked_by` (the open blockers' keys) when any task has
+/// one; `extra` adds a named column before
 /// the title. The Notion link comes last, so agents can link the tasks
 /// they name.
 fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])>) -> Vec<String> {
@@ -826,6 +870,7 @@ fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])
     let with_size = tasks.iter().any(|t| t.size.is_some());
     let with_parent = tasks.iter().any(|t| t.parent.is_some());
     let with_subtasks = tasks.iter().any(|t| t.progress.is_some());
+    let with_blockers = tasks.iter().any(|t| t.blocked);
     let mut head = vec!["id", "status", "priority", "due", "assignees", "updated"];
     if with_project {
         head.push("project");
@@ -838,6 +883,9 @@ fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])
     }
     if with_subtasks {
         head.push("subtasks");
+    }
+    if with_blockers {
+        head.push("blocked_by");
     }
     if let Some((name, _)) = extra {
         head.push(name);
@@ -871,6 +919,15 @@ fn task_rows(tasks: &[TaskItem], ids: &[String], extra: Option<(&str, &[String])
                     .map(|p| format!("{}/{}", p.done, p.total))
                     .unwrap_or_default(),
             ));
+        }
+        if with_blockers {
+            let open: Vec<&str> = t
+                .blocked_by
+                .iter()
+                .filter(|l| !matches!(l.status, Some(TaskStatus::Done | TaskStatus::Cancelled)))
+                .map(|l| l.key.as_deref().unwrap_or(&l.task_ref))
+                .collect();
+            row.push(cell(&open.join(",")));
         }
         if let Some((_, values)) = extra {
             row.push(cell(values.get(i).map_or("", String::as_str)));
@@ -1066,6 +1123,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 size: a.size,
                 parent: a.parent,
                 top_level: a.top_level,
+                blocked: if a.blocked {
+                    Some(true)
+                } else if a.ready {
+                    Some(false)
+                } else {
+                    None
+                },
                 limit: a.limit,
             };
             let list = hub.list_tasks(&q).await?;
@@ -1135,6 +1199,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 assignees: d.assignees,
                 size: a.size,
                 parent: a.parent,
+                blocked_by: a.blocked_by,
                 body,
                 source_link: d.source_link,
                 properties,
@@ -1143,6 +1208,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             out.print(&hub.create_task(&req).await?)?;
         }
         Command::Tasks(TasksCommand::Update(a)) => {
+            let a = *a;
             let body = match (&a.body, &a.body_file) {
                 (Some(b), _) => Some(b.clone()),
                 (None, Some(f)) => Some(read_file(f)?),
@@ -1152,6 +1218,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 (Some(b), _) => Some(b.clone()),
                 (None, Some(f)) => Some(read_file(f)?),
                 (None, None) => None,
+            };
+            let blocked_by = if a.no_blockers {
+                Some(Vec::new())
+            } else if a.add_blocker.is_empty() && a.remove_blocker.is_empty() {
+                a.blocked_by
+            } else {
+                let current = hub.get_task(&a.task_ref).await?.blocked_by;
+                Some(edit_blockers(&current, &a.add_blocker, &a.remove_blocker))
             };
             let req = UpdateTaskRequest {
                 title: a.title,
@@ -1173,6 +1247,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     a.parent.map(Some)
                 },
                 subtasks: a.subtasks,
+                blocked_by,
                 properties: a.props.properties()?,
                 body,
                 body_version: a.body_version,
@@ -1678,6 +1753,40 @@ mod tests {
         );
         assert!(table.contains("\tquick\t-\t1/3\tPack\t"), "{table}");
         assert!(table.contains("\t-\tTAS-1\t-\tCharger"), "{table}");
+
+        let waiting = [task(
+            "l1",
+            "License",
+            json!({"key": "TAS-5", "blocked": true, "blocked_by": [
+                {"ref": "notion:work:db:b1", "key": "TAS-3", "title": "Build", "status": "in_progress"},
+                {"ref": "notion:work:db:b2", "key": "TAS-4", "title": "Account", "status": "done"}]}),
+        )];
+        let table = task_table(&waiting, &table_ids(&waiting), &[]);
+        assert!(table.contains("\tblocked_by\ttitle\t"), "{table}");
+        assert!(table.contains("\tTAS-3\tLicense\t"), "{table}");
+    }
+
+    #[test]
+    fn blockers_are_added_and_removed_by_key_or_ref() {
+        let link = |r: &str, k: &str| TaskLink {
+            task_ref: r.into(),
+            key: Some(k.into()),
+            title: String::new(),
+            status: None,
+            size: None,
+            due: None,
+            progress: None,
+        };
+        let current = [
+            link("notion:p:db:a", "TAS-1"),
+            link("notion:p:db:b", "TAS-2"),
+        ];
+        let out = edit_blockers(
+            &current,
+            &["tas-2".into(), "TAS-9".into()],
+            &["notion:p:db:a".into()],
+        );
+        assert_eq!(out, ["notion:p:db:b", "TAS-9"]);
     }
 
     #[test]

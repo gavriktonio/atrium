@@ -9,6 +9,7 @@ import { html } from "../vendor/preact-htm.js";
 import { daysFrom, dueLabel, isOpen, isoDate, lw, PRIORITY, STATUS, short, taskHit } from "./format.js";
 import { DUE, dueBucket, dueCls, SORT } from "./model.js";
 import { Avatars, dragTask, dropOn, GroupHead, Head, ICON, None, optionShown, pcolor, PMark, PriBars, rootsOf, ScopeSeg, TaskRow } from "./parts.js";
+import { BlockTags, isBlocked } from "./blockers.js";
 import { isParent, isReady, Minibar, progressOf, StatusIcon } from "./sizes.js";
 
 /**
@@ -47,7 +48,8 @@ export function filtered(ctx, L, base, withDone = false) {
     } else if (!m.scopeOk(t, L.scope)) return false;
     if (L.s.size) {
       const s = ctx.cur(t);
-      if (!L.s.has(s) && !(s === "cancelled" && L.s.has("done"))) return false;
+      // Blocked takes the tasks an open task blocks, whatever their status.
+      if (!L.s.has(s) && !(s === "cancelled" && L.s.has("done")) && !(L.s.has("blocked") && isBlocked(t))) return false;
     } else if (!withDone && !isOpen(t.status) && !kept) return false;
     if (L.d14 && !isOpen(t.status) && !editedWithin(t, 14)) return false;
     if (L.p.size && !L.p.has(t.priority ?? "none")) return false;
@@ -121,7 +123,7 @@ function groupsOf(ctx, ts, by) {
           ? { order: [m.me ?? "", ...others, "-"], key: (t) => (m.isMine(t) ? m.me ?? "" : (t.assignees ?? [])[0] ?? "-"), label: (k) => (k === "-" ? "Unassigned" : `${m.person(k)}${k === m.me ? " (me)" : ""}`) }
           : by === "due"
             ? { order: ["overdue", "today", "week", "later", "none"], key: (t) => dueBucket(t, m.today), label: (k) => DUE[/** @type {keyof typeof DUE} */ (k)] }
-            : { order: ["in_progress", "blocked", "todo", "done", "cancelled"], key: (t) => ctx.cur(t), label: (k) => STATUS[/** @type {TaskStatus} */ (k)] };
+            : { order: ["in_progress", "blocked", "todo", "done", "cancelled"], key: (t) => (isBlocked(t) ? "blocked" : ctx.cur(t)), label: (k) => STATUS[/** @type {TaskStatus} */ (k)] };
   return def.order.map((k) => ({ k, label: def.label(k), items: ts.filter((t) => def.key(t) === k) })).filter((g) => g.items.length);
 }
 
@@ -240,6 +242,7 @@ export function Board({ ctx, list: key, tasks, project }) {
               <div class="ct"><${StatusIcon} t=${t} sm onClick=${icon} disabled=${!t.writable} /><span>${t.title || "Untitled"}</span></div>
               ${parent && total > 0 && html`<div class="cprog"><${Minibar} t=${t} />${done}/${total}</div>`}
               ${parent && open && t.next && html`<div class="cf"><span class="next">Next: ${t.next.title || "Untitled"}</span></div>`}
+              ${t.blocked && open && html`<div class="cf rmeta"><${BlockTags} t=${t} ctx=${ctx} /></div>`}
               <div class="cf">
                 ${!project && m.focus.size !== 1 && html`<span class="pj">${m.project(t.project).name}</span>`}
                 ${t.due && html`<span class=${`due ${dueCls(t, m.today)}`}>${dueLabel(t.due, m.today)}</span>`}

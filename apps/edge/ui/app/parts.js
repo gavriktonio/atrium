@@ -7,6 +7,7 @@
 import { html } from "../vendor/preact-htm.js";
 import { dueLabel, initials, isOpen, PRIORITY, STATUS } from "./format.js";
 import { dueCls } from "./model.js";
+import { BlockTags } from "./blockers.js";
 import { isParent, isReady, Minibar, progressOf, sizeName, StatusIcon } from "./sizes.js";
 
 /**
@@ -424,7 +425,8 @@ export function TaskRow({ t, ctx, noProject, section, review, hideMe, depth = 0 
           ${showProject && html`<span class="pj">${P.name}</span>`}
           ${!depth && t.parent && html`<${CrumbTag} m=${m} t=${t} />`}
           ${t.due && html`<button class=${`due ${dueCls(t, m.today)}`} onClick=${menu("t-due")} disabled=${ro} title="Change the date (D)">${dueLabel(t.due, m.today)}</button>`}
-          ${cur === "blocked" && section !== "blocked" && open && html`<span class="due over">Blocked</span>`}
+          ${cur === "blocked" && section !== "blocked" && open && !t.blocked && html`<span class="due over">Blocked</span>`}
+          <${BlockTags} t=${t} ctx=${ctx} />
           ${option && html`<span>${option}</span>`}
           ${parent && total > 0 && html`<${Minibar} t=${t} />`}
           ${TOUCH && parent && html`<span class="prog">${done}/${total}</span>`}

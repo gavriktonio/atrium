@@ -29,6 +29,12 @@ The connector-independent types in `crates/core/src/model.rs`: `Task`,
 `source`, the raw payload and `extra` fields.
 See [Architecture](architecture.md#canonical-model).
 
+## Blocked
+
+An open task that cannot go ahead: its status says so (set by hand), or a
+task it is [blocked by](#dependency) is still open (worked out by the hub,
+`blocked` on a task read; [ADR 0028](adr/0028-task-dependencies.md)).
+
 ## Capability
 
 What a connector can do (`tasks.read`, `tasks.write`, `events.read`, ...),
@@ -46,6 +52,12 @@ See [Edge app](components/edge.md).
 Notion API 2025-09-03 term: a database contains one or more data
 sources, and queries go to a data source. Each mapped data source has a
 mapping file. See [Notion connector](components/notion.md).
+
+## Dependency
+
+One task has to be finished before another: Notion's `Blocked by` /
+`Blocking` relation, in one database. A task is [blocked](#blocked) while
+a task it is blocked by is open ([ADR 0028](adr/0028-task-dependencies.md)).
 
 ## Discovery
 

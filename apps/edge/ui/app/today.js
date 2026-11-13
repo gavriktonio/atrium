@@ -7,6 +7,7 @@
 import { html } from "../vendor/preact-htm.js";
 import { DayList, meetingsOn, isBack, Timeline, visible } from "./calendar.js";
 import { addDays, clock, daysFrom, dom, dow, dur, isOpen, longDate, lw, MO, pl, rank, word, WDL } from "./format.js";
+import { isBlocked } from "./blockers.js";
 import { SORT } from "./model.js";
 import { GroupHead, Head, None, ScopeSeg, Section, TaskRow } from "./parts.js";
 
@@ -46,8 +47,8 @@ export function Today({ ctx, scope, setScope, meetings, later, inbox, loaded, st
   const week = open.filter((t) => t.due && t.due > today && t.due <= addDays(today, 7)).sort(SORT.due);
   const dated = new Set([...overdue, ...dueToday, ...week]);
   const inprog = open.filter((t) => cur(t) === "in_progress" && !dated.has(t)).sort(SORT.pri);
-  const next = open.filter((t) => cur(t) === "todo" && !t.due && rank(t.priority) <= 1).sort(SORT.pri);
-  const blocked = open.filter((t) => cur(t) === "blocked" && !dated.has(t));
+  const next = open.filter((t) => cur(t) === "todo" && !t.blocked && !t.due && rank(t.priority) <= 1).sort(SORT.pri);
+  const blocked = open.filter((t) => isBlocked(t) && !dated.has(t));
   const done = ts
     .filter((t) => !isOpen(t.status) && (ctx.kept.has(t.ref) || isToday(t.updated_at)))
     .sort(SORT.upd);
@@ -55,7 +56,7 @@ export function Today({ ctx, scope, setScope, meetings, later, inbox, loaded, st
   const nDue = dueToday.filter((t) => isOpen(t.status)).length;
   const nOver = overdue.filter((t) => isOpen(t.status)).length;
   const allIn = open.filter((t) => t.status === "in_progress").length;
-  const allBlocked = open.filter((t) => t.status === "blocked").length;
+  const allBlocked = open.filter(isBlocked).length;
   const list = visible(ctx, meetings);
   const day = meetingsOn(list, today);
   const timed = day.filter((x) => !x.all_day);

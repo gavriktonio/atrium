@@ -1,6 +1,7 @@
 // @ts-check
 // One task: title, status, priority, date, people and project, its size
-// and parent task, then its subtasks (ADR 0022), its database's other
+// and parent task, then its subtasks (ADR 0022) and the tasks it is blocked
+// by and blocking (ADR 0028), its database's other
 // properties and its page body (ADR 0017, 0021), read from the hub when
 // the pane opens. Each change is its own write with an Undo,
 // shown at once and marked until the hub confirms.
@@ -14,6 +15,7 @@ import { normalize } from "./blocks.js";
 import { BodyEditor, checklist, Markdown } from "./notes.js";
 import { Avatars, chainOf, flagOk, ICON, PendingTag, PMark, PriBars } from "./parts.js";
 import { sizeName, StatusIcon } from "./sizes.js";
+import { Dependencies } from "./blockers.js";
 import { Subtasks } from "./subtasks.js";
 
 /**
@@ -33,6 +35,7 @@ const PEOPLE = ["people", "created_by", "last_edited_by"];
 export const WTXT = {
   overdue: "overdue",
   blocked: "blocked",
+  unblocked: "everything it waited for is done",
   idle_in_progress: "in progress but not edited in 14 days",
   idle_priority: "high priority but not edited in 14 days",
   unassigned: "nobody is on it",
@@ -126,6 +129,7 @@ export function TaskPane({ task: t, ctx, onClose }) {
         <${Properties} task=${t} details=${details} ro=${ro} ctx=${ctx} />
       </dl>
       <${Subtasks} key=${`subs:${t.ref}`} t=${t} ctx=${ctx} body=${details?.body} ro=${ro || t.ref.startsWith("new:")} canLink=${!!db?.subtask_field} />
+      <${Dependencies} key=${`deps:${t.ref}`} t=${t} ctx=${ctx} ro=${ro || t.ref.startsWith("new:")} can=${!!db?.dependency_field} />
       <${Notes} key=${t.ref} task=${t} details=${details} ro=${ro} ctx=${ctx} />
     </div>
     <div class="dfoot"><span>Edited ${ago(t.updated_at)}</span><span class="grow">Notion · ${t.account}</span>

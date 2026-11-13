@@ -12,6 +12,7 @@ import { DUE, focusLabel, idsOf } from "./model.js";
 import { Avatars, chainOf, flagOk, HELD, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf, TOUCH } from "./parts.js";
 import { isParent, SIZES, StatusIcon } from "./sizes.js";
 import { addSubtasksTo } from "./subtasks.js";
+import { addBlocker, clearBlockers, downstream } from "./blockers.js";
 
 /**
  * @typedef {import("./parts.js").Ctx} Ctx
@@ -100,6 +101,14 @@ export function build(req, ctx) {
           items.push({ head: "Subtasks" }, { v: "t-parent", l: "Make a subtask of…", run: () => ctx.menu({ ...req, kind: "t-parent" }) });
           if (!isParent(t)) items.push({ v: "split", l: "Add subtasks", run: () => addSubtasksTo(ctx, t) });
           if (t.parent) items.push({ v: "out", l: "Move out of its parent", run: () => ctx.change(t, { parent: null }, `Moved out of ${short(t.parent?.title ?? "its parent", 30)}`) });
+        }
+        if (db?.dependency_field && !t.ref.startsWith("new:")) {
+          items.push(
+            { head: "Dependencies" },
+            { v: "t-blocker", l: "Blocked by…", run: () => ctx.menu({ ...req, kind: "t-blocker" }) },
+            { v: "t-blocks", l: "Blocks…", run: () => ctx.menu({ ...req, kind: "t-blocks" }) },
+          );
+          if ((t.blocked_by ?? []).length) items.push({ v: "unblock", l: "Not blocked by anything", run: () => clearBlockers(ctx, t) });
         }
       }
       if (t.url) items.push({ v: "notion", l: "Open in Notion", run: () => t.url && ctx.open(t.url) });
@@ -219,6 +228,54 @@ export function build(req, ctx) {
       }));
       if (t.parent) items.push({ v: "-", l: "No parent", ic: ICON.out, run: () => ctx.change(t, { parent: null }, `Moved out of ${short(t.parent?.title ?? "its parent", 30)}`) });
       return { items, single: true, title: t.title, find: "Find a task", note: cands.length ? "A subtask stays in its parent's Notion database." : "No other open task in this database." };
+    }
+    case "t-blocker": {
+      if (!t) return { items: [] };
+      // In its own database (Notion's dependencies), never one that waits for it.
+      const after = downstream(m, t);
+      const mine = new Set((t.blocked_by ?? []).map((l) => l.ref));
+      const near = (/** @type {TaskItem} */ x) => x.project === t.project;
+      const cands = m.every
+        .filter((x) => dbOfRef(x) === dbOfRef(t) && isOpen(x.status) && !after.has(x.ref) && !mine.has(x.ref) && !x.ref.startsWith("new:"))
+        .sort((a, b) => Number(near(b)) - Number(near(a)) || a.title.localeCompare(b.title));
+      return {
+        single: true, title: t.title, find: "Find a task",
+        items: cands.map((x) => ({
+          v: x.ref, l: pickLabel(m, x), find: pickLabel(m, x), ic: html`<${StatusIcon} t=${x} sm />`,
+          n: x.project !== t.project ? m.project(x.project).name : undefined,
+          run: () => addBlocker(ctx, t, x),
+        })),
+        note: cands.length ? "It waits until that task is done. Both stay in their Notion database." : "No other open task in this database.",
+      };
+    }
+    case "t-blocks": {
+      if (!t) return { items: [] };
+      // Tasks that would wait for this one: not itself, nor one it waits for.
+      const before = new Set([t.ref]);
+      /** @param {TaskItem} x @param {number} d */
+      const walk = (x, d) => {
+        for (const l of x.blocked_by ?? []) {
+          if (before.has(l.ref) || d > 30) continue;
+          before.add(l.ref);
+          const k = m.task(l.ref);
+          if (k) walk(k, d + 1);
+        }
+      };
+      walk(t, 0);
+      const holds = new Set((t.blocking ?? []).map((l) => l.ref));
+      const near = (/** @type {TaskItem} */ x) => x.project === t.project;
+      const cands = m.every
+        .filter((x) => dbOfRef(x) === dbOfRef(t) && isOpen(x.status) && x.writable && !before.has(x.ref) && !holds.has(x.ref) && !x.ref.startsWith("new:"))
+        .sort((a, b) => Number(near(b)) - Number(near(a)) || a.title.localeCompare(b.title));
+      return {
+        single: true, title: t.title, find: "Find a task",
+        items: cands.map((x) => ({
+          v: x.ref, l: pickLabel(m, x), find: pickLabel(m, x), ic: html`<${StatusIcon} t=${x} sm />`,
+          n: x.project !== t.project ? m.project(x.project).name : undefined,
+          run: () => addBlocker(ctx, x, t),
+        })),
+        note: cands.length ? "That task waits until this one is done." : "No other open task in this database.",
+      };
     }
     case "t-adopt": {
       if (!t) return { items: [] };

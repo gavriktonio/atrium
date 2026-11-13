@@ -207,7 +207,8 @@ pub fn draft_mapping(account: &str, schema: &Schema) -> String {
         None => out.push_str("  # assignee: no people property found\n"),
     }
 
-    // Size and sub-items (ADR 0022): only when the database has them.
+    // Size, sub-items (ADR 0022) and dependencies (ADR 0028): only when
+    // the database has them.
     if let Some(p) = find(
         schema,
         &taken,
@@ -226,16 +227,22 @@ pub fn draft_mapping(account: &str, schema: &Schema) -> String {
             && !taken.contains(&p.name.as_str())
     };
     let mut own_relations: Vec<&PropertySchema> = schema.properties.iter().filter(own).collect();
-    for (field, word) in [("parent", "parent"), ("subtasks", "sub")] {
-        if let Some(i) = own_relations
-            .iter()
-            .position(|p| p.name.to_lowercase().contains(word))
-        {
+    let pairs: [(&str, &[&str]); 4] = [
+        ("parent", &["parent"]),
+        ("subtasks", &["sub"]),
+        ("blocked_by", &["blocked by", "depends on", "waiting on"]),
+        ("blocking", &["blocking", "blocks", "precursor"]),
+    ];
+    for (field, words) in pairs {
+        if let Some(i) = own_relations.iter().position(|p| {
+            let n = p.name.to_lowercase();
+            words.iter().any(|w| n.contains(w))
+        }) {
             let p = own_relations.remove(i);
             let _ = writeln!(
                 out,
                 "  {field}:{} {{ property: {} }}",
-                " ".repeat(8 - field.len()),
+                " ".repeat(8usize.saturating_sub(field.len())),
                 q(&p.name)
             );
             taken.push(&p.name);
@@ -514,6 +521,39 @@ passthrough: ["Estimate", "Late", "Sprint", "Ticket"]
         };
         let mapper = TaskMapper::new(c, &m, schema).unwrap();
         assert!(mapper.writes_parent() && mapper.writes_subtasks());
+    }
+
+    #[test]
+    fn drafts_dependencies() {
+        let mut raw: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/data_source_tasks.json")).unwrap();
+        let ds = raw["id"].clone();
+        let props = raw["properties"].as_object_mut().unwrap();
+        for (id, name) in [("de", "Depends on"), ("pr", "Precursor to")] {
+            props.insert(
+                name.into(),
+                serde_json::json!({ "id": id, "type": "relation", "relation": {
+                "data_source_id": ds, "type": "dual_property", "dual_property": {} } }),
+            );
+        }
+        let schema = Schema::from_data_source(&serde_json::from_value(raw).unwrap());
+        let yaml = draft_mapping("work", &schema);
+        assert!(
+            yaml.contains(r#"  blocked_by: { property: "Depends on" }"#),
+            "{yaml}"
+        );
+        assert!(
+            yaml.contains(r#"  blocking: { property: "Precursor to" }"#),
+            "{yaml}"
+        );
+        let m = Mapping::from_yaml(&yaml).unwrap();
+        let c = ContainerRef {
+            connector: "notion".into(),
+            account: "work".into(),
+            container_id: schema.data_source_id.clone(),
+        };
+        let mapper = TaskMapper::new(c, &m, schema).unwrap();
+        assert!(mapper.writes_dependencies() && !mapper.writes_parent());
     }
 
     #[test]

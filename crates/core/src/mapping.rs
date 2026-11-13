@@ -49,7 +49,8 @@ impl Entity {
 }
 
 /// The fields a mapping may set. Tasks use `title`, `status`, `priority`,
-/// `due`, `project`, `assignee`, `size`, `parent` and `subtasks`; events use `title`, `when`, `end`,
+/// `due`, `project`, `assignee`, `size`, `parent`, `subtasks`, `blocked_by` and `blocking`; events
+/// use `title`, `when`, `end`,
 /// `kind`, `project`, `attendees` and `location`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +68,12 @@ pub struct FieldMappings {
     pub parent: Option<FieldMapping>,
     /// Tasks: the other side of it, the subtasks in order (`Sub-items`).
     pub subtasks: Option<FieldMapping>,
+    /// Tasks: the self-relation to the tasks that have to be finished
+    /// first (Notion's dependencies: `Blocked by`, or `Depends on`).
+    pub blocked_by: Option<FieldMapping>,
+    /// Tasks: the other side of it, the tasks this one holds up
+    /// (`Blocking`, or `Precursor to`).
+    pub blocking: Option<FieldMapping>,
     /// Events: the date or date range (a range's end is the event's end).
     pub when: Option<FieldMapping>,
     /// Events: a separate end date, for sources that keep it apart.
@@ -115,6 +122,8 @@ mod tests {
         assert_eq!(m.fields.size.unwrap().values["Session"], "session");
         assert_eq!(m.fields.parent.unwrap().property, "Parent item");
         assert_eq!(m.fields.subtasks.unwrap().property, "Sub-items");
+        assert_eq!(m.fields.blocked_by.unwrap().property, "Blocked by");
+        assert_eq!(m.fields.blocking.unwrap().property, "Blocking");
     }
 
     #[test]

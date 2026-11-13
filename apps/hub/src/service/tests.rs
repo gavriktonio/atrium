@@ -2,6 +2,7 @@
 //! end to end through the router, against a mocked Notion with a writable
 //! `personal` account and a read-only `work` account. Invented data only.
 
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -76,6 +77,8 @@ fn task(c: &ContainerRef, id: &str, title: &str, due: Option<NaiveDate>) -> Task
         size: None,
         parent: None,
         subtasks: vec![],
+        blocked_by: vec![],
+        blocking: vec![],
         url: None,
         updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
         created_at: None,
@@ -367,6 +370,7 @@ async fn setup() -> Setup {
             project_field: true,
             size_field: true,
             subtask_field: true,
+            dependency_field: true,
         }],
         read_only: vec![Target {
             container: work.clone(),
@@ -378,6 +382,7 @@ async fn setup() -> Setup {
             project_field: false,
             size_field: false,
             subtask_field: false,
+            dependency_field: false,
         }],
         discovered: vec![],
         refreshed_at: Some(Utc::now()),
@@ -1325,6 +1330,130 @@ async fn subtask_changes_are_checked_before_they_are_queued() {
     assert!(res.to_string().contains("parent's database"), "{res}");
 }
 
+/// "Get the license" (d1) waits for "Build the app" (d2, open) and "Open
+/// the account" (d3, done); "Ship it" (d4) waits for the license.
+fn license_chain(s: &Setup) -> [String; 4] {
+    let c = &s.personal;
+    let mut d1 = task(c, "d1", "Get the license", None);
+    d1.blocked_by = vec!["d2".into(), "d3".into()];
+    d1.blocking = vec!["d4".into()];
+    let mut d2 = task(c, "d2", "Build the app", None);
+    d2.blocking = vec!["d1".into()];
+    let mut d3 = task(c, "d3", "Open the account", None);
+    d3.blocking = vec!["d1".into()];
+    d3.status = Some(TaskStatus::Done);
+    let mut d4 = task(c, "d4", "Ship it", None);
+    d4.blocked_by = vec!["d1".into()];
+    for t in [&d1, &d2, &d3, &d4] {
+        s.api.tasks.upsert(t).unwrap();
+    }
+    ["d1", "d2", "d3", "d4"].map(|id| {
+        task_ref(&SourceRef {
+            container: c.clone(),
+            external_id: id.into(),
+        })
+    })
+}
+
+#[tokio::test]
+async fn tasks_list_what_blocks_them() {
+    let s = setup().await;
+    let [d1, d2, _, d4] = license_chain(&s);
+    let t = s.token("atrium-app", &["tasks:read"]);
+    let (_, one) = s.call("GET", &format!("/v1/tasks/{d1}"), &t, None).await;
+    assert_eq!(one["blocked"], true, "{one}");
+    assert_eq!(one["blocked_by"][0]["title"], "Build the app", "{one}");
+    assert_eq!(one["blocked_by"][1]["status"], "done", "{one}");
+    assert_eq!(one["blocking"][0]["title"], "Ship it", "{one}");
+    let (_, two) = s.call("GET", &format!("/v1/tasks/{d2}"), &t, None).await;
+    assert!(two.get("blocked").is_none(), "{two}");
+    assert_eq!(two["blocking"][0]["title"], "Get the license", "{two}");
+
+    let (sr, tr) = (&s, &t);
+    let list = |q: &str| {
+        let q = q.to_owned();
+        async move {
+            let (status, body) = sr.call("GET", &format!("/v1/tasks?{q}"), tr, None).await;
+            assert_eq!(status, StatusCode::OK, "{q}: {body}");
+            let mut v: Vec<String> = body["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["title"].as_str().unwrap().to_owned())
+                .collect();
+            v.sort();
+            v
+        }
+    };
+    assert_eq!(
+        list("blocked=true&limit=200").await,
+        ["Get the license", "Ship it"]
+    );
+    let ready = list("blocked=false&limit=200").await;
+    assert!(
+        ready.contains(&"Build the app".to_owned()) && !ready.contains(&"Ship it".to_owned()),
+        "{ready:?}"
+    );
+    let (_, ship) = s.call("GET", &format!("/v1/tasks/{d4}"), &t, None).await;
+    assert_eq!(ship["blocked"], true, "{ship}");
+
+    let (_, body) = s.call("GET", "/v1/projects", &t, None).await;
+    let db = body["databases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["ref"] == database_ref(&s.personal))
+        .unwrap()
+        .clone();
+    assert_eq!(db["dependency_field"], true);
+}
+
+#[tokio::test]
+async fn blockers_are_checked_before_they_are_queued() {
+    let s = setup().await;
+    let [d1, d2, _, d4] = license_chain(&s);
+    let t = s.token("atrium-app", &["tasks:read", "tasks:write:personal"]);
+    let (sr, tr) = (&s, &t);
+    let patch = |r: &str, body: Value| {
+        let uri = format!("/v1/tasks/{r}");
+        async move { sr.call("PATCH", &uri, tr, Some(body)).await }
+    };
+    let bad = [
+        (d1.clone(), json!({ "blocked_by": [d1] }), "cannot loop"),
+        // d2 blocked by d4: d4 waits for d1, which waits for d2.
+        (d2.clone(), json!({ "blocked_by": [d4] }), "cannot loop"),
+        (d1.clone(), json!({ "blocked_by": [s.work_ref()] }), ""),
+    ];
+    for (r, body, why) in bad {
+        let (status, res) = patch(&r, body.clone()).await;
+        assert!(status.is_client_error(), "{body}: {status} {res}");
+        assert!(res.to_string().contains(why), "{body}: {res}");
+    }
+    let (status, res) = s
+        .call(
+            "PATCH",
+            &format!("/v1/tasks/{}", s.work_ref()),
+            TOKEN,
+            Some(json!({ "blocked_by": [] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "read-only account: {res}");
+    let (status, res) = s
+        .call(
+            "POST",
+            "/v1/tasks",
+            &t,
+            Some(json!({ "title": "Pay the fee", "database": database_ref(&s.personal), "blocked_by": [s.work_ref()] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
+    assert!(res.to_string().contains("own database"), "{res}");
+    assert!(
+        s.api.hub.outbox().counts().unwrap().is_empty(),
+        "nothing was queued"
+    );
+}
+
 #[tokio::test]
 async fn tasks_are_deleted_to_the_trash_through_the_outbox() {
     let s = setup().await;
@@ -1441,8 +1570,41 @@ mod review {
         "2026-11-10".parse().unwrap()
     }
 
+    #[test]
+    fn reviews_count_tasks_waiting_on_open_blockers_as_blocked() {
+        let tasks = vec![
+            at("Waits", "2026-11-09T10:00:00Z", |t| {
+                t.status = Some(TaskStatus::Todo);
+            }),
+            at("Freed", "2026-11-09T10:00:00Z", |t| {
+                t.status = Some(TaskStatus::Blocked);
+            }),
+        ];
+        let waiting: HashMap<SourceRef, bool> = [
+            (tasks[0].source.clone(), true),
+            (tasks[1].source.clone(), false),
+        ]
+        .into();
+        let r = review_of(&tasks, date(), Tz::UTC, &[], &waiting, LIMITS);
+        // Waits by its blocker, Freed by its status.
+        assert_eq!((r.counts.blocked, r.counts.todo), (2, 0));
+        let warnings = |title: &str| {
+            r.flagged
+                .iter()
+                .find(|(t, _)| t.title == title)
+                .map(|(_, w)| w.clone())
+                .unwrap_or_default()
+        };
+        assert!(warnings("Waits").contains(&atrium_core::api::TaskWarning::Blocked));
+        let freed = warnings("Freed");
+        assert!(
+            freed.contains(&atrium_core::api::TaskWarning::Blocked)
+                && freed.contains(&atrium_core::api::TaskWarning::Unblocked)
+        );
+    }
+
     fn warnings(tasks: &[Task], tz: Tz) -> Vec<(String, Vec<String>)> {
-        review_of(tasks, date(), tz, &[], LIMITS)
+        review_of(tasks, date(), tz, &[], &HashMap::new(), LIMITS)
             .flagged
             .into_iter()
             .map(|(t, w)| {
@@ -1490,7 +1652,7 @@ mod review {
                 ("stale 30".to_owned(), vec!["stale".to_owned()]),
             ]
         );
-        let r = review_of(&tasks, date(), Tz::UTC, &[], LIMITS);
+        let r = review_of(&tasks, date(), Tz::UTC, &[], &HashMap::new(), LIMITS);
         let done: Vec<&str> = r.done.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(done, ["done 14"]);
     }
@@ -1501,10 +1663,17 @@ mod review {
         let mut tasks = vec![at("nobody", "2026-11-09T12:00:00Z", |t| {
             t.assignees.clear()
         })];
-        let r = review_of(&tasks, date(), Tz::UTC, std::slice::from_ref(&c), LIMITS);
+        let r = review_of(
+            &tasks,
+            date(),
+            Tz::UTC,
+            std::slice::from_ref(&c),
+            &HashMap::new(),
+            LIMITS,
+        );
         assert!(r.flagged.is_empty());
         assert_eq!(r.counts.unassigned, 0);
-        let r = review_of(&tasks, date(), Tz::UTC, &[], LIMITS);
+        let r = review_of(&tasks, date(), Tz::UTC, &[], &HashMap::new(), LIMITS);
         assert_eq!(r.counts.unassigned, 1);
 
         tasks.extend((0..51).map(|i| {
@@ -1512,7 +1681,7 @@ mod review {
                 t.status = Some(TaskStatus::Done)
             })
         }));
-        let r = review_of(&tasks, date(), Tz::UTC, &[], LIMITS);
+        let r = review_of(&tasks, date(), Tz::UTC, &[], &HashMap::new(), LIMITS);
         assert_eq!((r.done.len(), r.done_truncated), (50, true));
     }
 }

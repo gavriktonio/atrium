@@ -24,7 +24,9 @@ use anyhow::{Context, bail};
 use atrium_core::api::{PropertyInfo, StatusOption};
 use atrium_core::config::Config;
 use atrium_core::connector::{Cursor, TaskChanges};
-use atrium_core::model::{AccountId, ContainerRef, PersonId, ProjectId, SourceRef, Task, TaskSize};
+use atrium_core::model::{
+    AccountId, ContainerRef, PersonId, ProjectId, SourceRef, Task, TaskSize, TaskStatus,
+};
 use atrium_store::{Db, Migration};
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use clap::Subcommand;
@@ -217,6 +219,9 @@ pub struct TaskFilter {
     pub parent: Option<SourceRef>,
     /// Only tasks without a parent.
     pub top_level: bool,
+    /// `Some(true)`: only tasks a still open task blocks; `Some(false)`:
+    /// only tasks nothing open blocks (ADR 0028).
+    pub blocked: Option<bool>,
     pub limit: Option<usize>,
 }
 
@@ -369,6 +374,58 @@ fn relink(
         }
         if edit(conn, &at(s), seq, |t| t.parent = Some(id.to_owned()))? {
             out.push(at(s));
+        }
+    }
+    // Its dependencies, both sides (ADR 0028): a task it no longer names
+    // lets go of it, one it now names takes it.
+    let side = |t: Option<&Task>, blocked_by: bool| -> Vec<String> {
+        t.map_or_else(Vec::new, |t| {
+            if blocked_by {
+                t.blocked_by.clone()
+            } else {
+                t.blocking.clone()
+            }
+        })
+    };
+    for blocked_by in [true, false] {
+        let (had, has) = (side(old, blocked_by), side(new, blocked_by));
+        // The side of the other task that names this one.
+        fn other(t: &mut Task, blocked_by: bool) -> &mut Vec<String> {
+            if blocked_by {
+                &mut t.blocking
+            } else {
+                &mut t.blocked_by
+            }
+        }
+        for x in had.iter().filter(|x| !has.contains(x)) {
+            if edit(conn, &at(x), seq, |t| {
+                other(t, blocked_by).retain(|y| y != id)
+            })? && !out.contains(&at(x))
+            {
+                out.push(at(x));
+            }
+        }
+        for x in has.iter().filter(|x| !had.contains(x)) {
+            let added = edit(conn, &at(x), seq, |t| {
+                let o = other(t, blocked_by);
+                if !o.iter().any(|y| y == id) {
+                    o.push(id.to_owned());
+                }
+            })?;
+            if added && !out.contains(&at(x)) {
+                out.push(at(x));
+            }
+        }
+    }
+    // Finishing or reopening it blocks or frees the tasks it holds up.
+    let closed = |t: Option<&Task>| {
+        t.is_some_and(|t| matches!(t.status, Some(TaskStatus::Done | TaskStatus::Cancelled)))
+    };
+    if closed(old) != closed(new) {
+        for x in side(new, false) {
+            if !out.contains(&at(&x)) {
+                out.push(at(&x));
+            }
         }
     }
     // Every task above it counts its progress anew.
@@ -831,6 +888,18 @@ impl Cache {
         }
         if filter.top_level {
             w.push("json_extract(t.task, '$.parent') IS NULL", []);
+        }
+        if let Some(blocked) = filter.blocked {
+            // A blocker is in the task's own database.
+            let open_blocker = "EXISTS (SELECT 1 FROM json_each(t.task, '$.blocked_by') j
+                 JOIN tasks b ON b.connector = t.connector AND b.account = t.account
+                  AND b.container_id = t.container_id AND b.external_id = j.value
+                 WHERE b.status IS NULL OR b.status NOT IN ('done', 'cancelled'))";
+            if blocked {
+                w.push(open_blocker, []);
+            } else {
+                w.push(&format!("NOT {open_blocker}"), []);
+            }
         }
         if let Some(text) = filter.text.as_deref().map(str::trim)
             && !text.is_empty()
@@ -1536,6 +1605,8 @@ pub(crate) mod tests {
             size: None,
             parent: None,
             subtasks: vec![],
+            blocked_by: vec![],
+            blocking: vec![],
             url: None,
             updated_at: "2026-11-01T10:00:00Z".parse().unwrap(),
             created_at: None,
@@ -2129,6 +2200,80 @@ pub(crate) mod tests {
         cache.upsert(&with("b", Some("top"), &["y"])).unwrap();
         y.status = Some(TaskStatus::Done);
         assert_eq!(ids(cache.upsert_linked(&y).unwrap()), ["b", "top"]);
+    }
+
+    #[test]
+    fn hub_writes_keep_both_sides_of_a_dependency() {
+        let cache = cache();
+        let c = container("personal", "d1");
+        let with = |id: &str, by: &[&str], blocks: &[&str]| {
+            let mut t = task(&c, id, id);
+            t.blocked_by = by.iter().map(|k| (*k).to_owned()).collect();
+            t.blocking = blocks.iter().map(|k| (*k).to_owned()).collect();
+            t
+        };
+        // license waits for build.
+        for t in [
+            with("license", &["build"], &[]),
+            with("build", &[], &["license"]),
+            with("account", &[], &[]),
+        ] {
+            cache.upsert(&t).unwrap();
+        }
+        let get = |id: &str| cache.get(&task(&c, id, "").source).unwrap().unwrap();
+        let ids = |r: Vec<SourceRef>| r.into_iter().map(|s| s.external_id).collect::<Vec<_>>();
+
+        // license now waits for account instead: build lets go, account takes it.
+        let changed = cache
+            .upsert_linked(&with("license", &["account"], &[]))
+            .unwrap();
+        assert_eq!(ids(changed), ["build", "account"]);
+        assert!(get("build").blocking.is_empty());
+        assert_eq!(get("account").blocking, ["license"]);
+
+        // Finishing account frees license: devices read it again.
+        let mut account = get("account");
+        account.status = Some(TaskStatus::Done);
+        assert_eq!(ids(cache.upsert_linked(&account).unwrap()), ["license"]);
+        // An edit that leaves it done tells nobody.
+        account.title = "Open the account".into();
+        assert!(cache.upsert_linked(&account).unwrap().is_empty());
+
+        // Deleting license takes it out of account's blocking.
+        let gone = cache.remove_linked(&get("license").source).unwrap();
+        assert_eq!(ids(gone), ["account"]);
+        assert!(get("account").blocking.is_empty());
+    }
+
+    #[test]
+    fn filters_by_open_blockers() {
+        let cache = cache();
+        let c = container("personal", "d1");
+        let mut license = task(&c, "license", "License");
+        license.blocked_by = vec!["build".into()];
+        let build = task(&c, "build", "Build");
+        let mut done = task(&c, "done", "Done");
+        done.status = Some(TaskStatus::Done);
+        let mut free = task(&c, "free", "Free");
+        free.blocked_by = vec!["done".into()];
+        for t in [&license, &build, &done, &free] {
+            cache.upsert(t).unwrap();
+        }
+        let titles = |blocked: bool| {
+            let mut v: Vec<String> = cache
+                .query(&TaskFilter {
+                    blocked: Some(blocked),
+                    ..TaskFilter::default()
+                })
+                .unwrap()
+                .into_iter()
+                .map(|t| t.title)
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(titles(true), ["License"]);
+        assert_eq!(titles(false), ["Build", "Free"]);
     }
 
     #[test]

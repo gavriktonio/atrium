@@ -15,6 +15,7 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateTaskRequest, MeetingItem, TaskItem, TaskLink, UpdateMeetingRequest,
     parse_database_ref,
 };
+use atrium_core::model::TaskStatus;
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -411,7 +412,21 @@ fn task_placeholder(req: &CreateTaskRequest) -> TaskItem {
         subtasks: Vec::new(),
         progress: None,
         next: None,
+        blocked_by: req
+            .blocked_by
+            .iter()
+            .map(|r| link(r, &HashMap::new()))
+            .collect(),
+        blocking: Vec::new(),
+        // Whether the blockers are open comes with the hub's answer.
+        blocked: !req.blocked_by.is_empty(),
     }
+}
+
+/// Whether a blocker link still blocks, as far as this device knows: one
+/// it has not read yet counts as open.
+fn blocks(l: &TaskLink) -> bool {
+    !matches!(l.status, Some(TaskStatus::Done | TaskStatus::Cancelled))
 }
 
 /// A task another one names, until the hub answers with the full link.
@@ -531,15 +546,23 @@ fn change_meeting(m: &mut MeetingItem, c: &UpdateMeetingRequest) {
 fn apply(data: &mut ViewData, write: &Write) {
     match write {
         Write::UpdateTask { task_ref, change } => {
-            // The titles of the tasks it names, as far as this view knows them.
-            let titles: HashMap<String, String> =
-                if change.parent.is_some() || change.subtasks.is_some() {
-                    data.tasks()
-                        .into_iter()
-                        .map(|t| (t.task_ref.clone(), t.title.clone()))
-                        .collect()
+            // The titles and statuses of the tasks it names, as far as this
+            // view knows them.
+            let names =
+                change.parent.is_some() || change.subtasks.is_some() || change.blocked_by.is_some();
+            let (titles, statuses): (HashMap<String, String>, HashMap<String, TaskStatus>) =
+                if names {
+                    let ts = data.tasks();
+                    (
+                        ts.iter()
+                            .map(|t| (t.task_ref.clone(), t.title.clone()))
+                            .collect(),
+                        ts.iter()
+                            .filter_map(|t| t.status.clone().map(|s| (t.task_ref.clone(), s)))
+                            .collect(),
+                    )
                 } else {
-                    HashMap::new()
+                    (HashMap::new(), HashMap::new())
                 };
             for t in data
                 .tasks_mut()
@@ -590,6 +613,33 @@ fn apply(data: &mut ViewData, write: &Write) {
                             None => link(r, &titles),
                         })
                         .collect();
+                }
+                if let Some(list) = &change.blocked_by {
+                    let mut had = std::mem::take(&mut t.blocked_by);
+                    t.blocked_by = list
+                        .iter()
+                        .map(|r| match had.iter().position(|l| &l.task_ref == r) {
+                            Some(i) => had.remove(i),
+                            None => TaskLink {
+                                status: statuses.get(r).cloned(),
+                                ..link(r, &titles)
+                            },
+                        })
+                        .collect();
+                    t.blocked = t.blocked_by.iter().any(blocks);
+                }
+            }
+            // Finishing or reopening it frees or blocks the tasks it holds up.
+            if let Some(s) = &change.status {
+                for t in data.tasks_mut() {
+                    let mut named = false;
+                    for l in t.blocked_by.iter_mut().filter(|l| &l.task_ref == task_ref) {
+                        l.status = Some(s.clone());
+                        named = true;
+                    }
+                    if named {
+                        t.blocked = t.blocked_by.iter().any(blocks);
+                    }
                 }
             }
         }
@@ -657,7 +707,6 @@ mod tests {
     use crate::views::tests::task;
     use crate::views::{InboxView, TodayView};
     use atrium_core::api::UpdateTaskRequest;
-    use atrium_core::model::TaskStatus;
 
     fn today(tasks: Vec<TaskItem>) -> ViewData {
         ViewData::Today(TodayView {
@@ -994,6 +1043,52 @@ mod tests {
         let c = ts.iter().find(|t| t.task_ref == "c").unwrap();
         assert_eq!(c.parent.as_ref().map(|l| l.title.as_str()), Some("p"));
         assert_eq!(c.size, Some(atrium_core::model::TaskSize::Quick));
+    }
+
+    #[test]
+    fn blockers_and_their_status_show_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.put(
+            &ViewKey::Today,
+            today(vec![task("license", None, None), task("build", None, None)]),
+        );
+        let pend = |r: &str, change: UpdateTaskRequest| Pending {
+            id: Uuid::new_v4(),
+            write: Write::UpdateTask {
+                task_ref: r.into(),
+                change,
+            },
+            state: PendingState::Sending,
+            outbox_id: None,
+        };
+        store.add_pending(pend(
+            "license",
+            UpdateTaskRequest {
+                blocked_by: Some(vec!["build".into()]),
+                ..Default::default()
+            },
+        ));
+        let license = |store: &Store| {
+            tasks_of(&store.view(&ViewKey::Today))
+                .into_iter()
+                .find(|t| t.task_ref == "license")
+                .unwrap()
+        };
+        let l = license(&store);
+        assert!(l.blocked);
+        assert_eq!(l.blocked_by[0].title, "build");
+        assert_eq!(l.blocked_by[0].status, Some(TaskStatus::Todo));
+
+        // Ticking the build frees the license.
+        store.add_pending(pend(
+            "build",
+            UpdateTaskRequest {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
+        ));
+        assert!(!license(&store).blocked);
     }
 
     #[test]

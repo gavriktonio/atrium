@@ -80,6 +80,9 @@ pub struct TaskPatch {
     /// Replaces the subtasks, in this order (`external_id`s in the same
     /// container): reorders them, adds or removes some.
     pub subtasks: Option<Vec<String>>,
+    /// Replaces the tasks blocking it (`external_id`s in the same
+    /// container); an empty list removes them all.
+    pub blocked_by: Option<Vec<String>>,
     /// Other properties by name (as in [`crate::model::Task::properties`]);
     /// `null` clears one.
     pub properties: serde_json::Map<String, serde_json::Value>,

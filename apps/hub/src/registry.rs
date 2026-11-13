@@ -94,6 +94,10 @@ pub struct Target {
     /// here can be given a parent and subtasks.
     #[serde(default)]
     pub subtask_field: bool,
+    /// Its mapping writes both sides of the dependency relation, so tasks
+    /// here can be blocked by others (ADR 0028).
+    #[serde(default)]
+    pub dependency_field: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -373,6 +377,7 @@ impl Registry {
                             project_field: mapper.writes_project(),
                             size_field: mapper.writes_size(),
                             subtask_field: mapper.writes_parent() && mapper.writes_subtasks(),
+                            dependency_field: mapper.writes_dependencies(),
                         };
                         if *writable {
                             mappers.push((container, mapper));
@@ -696,6 +701,7 @@ mod tests {
             project_field: false,
             size_field: false,
             subtask_field: false,
+            dependency_field: false,
         };
         let project = |id: &str, targets: Vec<ContainerRef>| Project {
             id: id.into(),
@@ -909,6 +915,7 @@ mod tests {
                 project_field: false,
                 size_field: false,
                 subtask_field: false,
+                dependency_field: false,
             }],
             ..Registry::default()
         };

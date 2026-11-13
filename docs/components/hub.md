@@ -114,7 +114,9 @@ and the checks on task writes. One read does wait for Notion:
 list from the cached fields alone. It flags open tasks that are
 `overdue`, `stale` (no edit for 30 days), `unassigned` (only in databases
 whose mapping has an assignee field), `idle_priority` (urgent or high, no
-edit for 14 days), `idle_in_progress` (no edit for 14 days) or `blocked`.
+edit for 14 days), `idle_in_progress` (no edit for 14 days), `blocked`
+(by its status, or by an open task it is blocked by) or `unblocked` (see
+[Dependencies](#dependencies)).
 It also counts open tasks by status and those without a due date, lists
 each person's open tasks, and lists tasks done or cancelled in the last
 14 days. The day limits are query parameters (`stale_days`, `idle_days`,
@@ -144,6 +146,25 @@ order) and `top_level`.
   the new one lists it last, a replaced subtask loses its parent), and
   the hub announces `task.changed` for each task that changed and every
   task above, so devices read their progress again.
+
+### Dependencies
+Notion's dependency relation maps to `blocked_by` and `blocking`
+([ADR 0028](../adr/0028-task-dependencies.md)). `service/dependencies.rs`
+gives every task read its `blocked_by` and `blocking` links (done ones
+included) and `blocked`: true while a task it is blocked by is open. The
+status is never changed. `tasks.list` takes `blocked` (`true` or `false`,
+one `json_each` join in the cache).
+
+- `tasks.create` and `tasks.update` take `blocked_by` (the whole list).
+  A blocker in another database, the task itself, or one that waits for
+  the task through its own blockers is refused before anything is queued;
+  so is a database without `dependency_field`.
+- `Cache::upsert_linked` keeps both sides in step after the hub's own
+  write, and finishing or reopening a task announces `task.changed` for
+  the tasks it blocks.
+- `tasks.review` counts a task an open task blocks as blocked and flags
+  it `blocked`; `unblocked` flags a task whose status is blocked though
+  everything it waited for is finished.
 
 ### Archived projects
 A project the user archived is hidden, never changed in Notion

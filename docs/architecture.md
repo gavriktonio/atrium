@@ -118,6 +118,8 @@ fields:
   size:     { property: "Size" }           # optional: quick, session, feature (ADR 0022)
   parent:   { property: "Parent item" }    # optional: the sub-item relation,
   subtasks: { property: "Sub-items" }      #   both sides, in Notion's order
+  blocked_by: { property: "Blocked by" }   # optional: the dependency relation,
+  blocking:   { property: "Blocking" }     #   both sides (ADR 0028)
 passthrough: ["Sprint", "Estimate"]  # shown in UI, not normalised
 ```
 
