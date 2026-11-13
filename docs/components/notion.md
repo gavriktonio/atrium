@@ -60,6 +60,12 @@ flowchart LR
   the order written is assumed, not verified
   ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)). `draft-mapping`
   adds the three lines when a database has them.
+- **Dependencies.** The optional `blocked_by` and `blocking` fields map
+  both sides of the database's own dependency relation (`Blocked by` /
+  `Blocking`, or `Depends on` / `Precursor to`); a relation to another
+  data source is refused. Writes set `blocked_by` only; Notion keeps the
+  other side ([ADR 0028](../adr/0028-task-dependencies.md)).
+  `draft-mapping` proposes them from those names.
 - **Bodies** are read and written as Markdown (`body.rs`); see
   [Page bodies](#page-bodies).
 - **Calendars** get `entity: events` mappings with `when`, `kind`,

@@ -90,6 +90,14 @@ pub struct Task {
     /// source's order (Notion's `Sub-items`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtasks: Vec<String>,
+    /// The `external_id`s of the tasks that have to be finished before this
+    /// one, in the same container (a self-relation, Notion's `Blocked by`;
+    /// ADR 0028).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
+    /// The other side of it: the tasks this one holds up (`Blocking`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocking: Vec<String>,
     pub url: Option<String>,
     pub updated_at: DateTime<Utc>,
     /// When the task was created in its source; orders the hub's task keys.
@@ -127,6 +135,9 @@ pub struct TaskDraft {
     /// The parent task's `external_id` in the target container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The `external_id`s of the tasks blocking it, in the target container.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<String>,
     /// Page body (Markdown), e.g. the captured text and a back-link.
     pub body: Option<String>,
     pub source_link: Option<String>,

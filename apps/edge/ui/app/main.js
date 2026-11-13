@@ -20,6 +20,7 @@ import { Menu } from "./menu.js";
 import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js";
 import { NewTask } from "./newtask.js";
 import { Palette } from "./palette.js";
+import { freedBy } from "./blockers.js";
 import { Empty, HELD, stepOf, TOUCH } from "./parts.js";
 import { Pull } from "./pull.js";
 import { Project, Projects } from "./project.js";
@@ -587,11 +588,14 @@ function App() {
    * @param {TaskItem} t @param {import("../types/views").TaskStatus} to @param {string} msg
    */
   const setStatus = (t, to, msg) => {
+    // Finishing it frees the tasks that only waited for it (ADR 0028).
+    const freed = to === "done" ? freedBy(m, t) : [];
+    if (freed.length) msg = `${msg} · unblocks ${freed.length === 1 ? `“${short(freed[0].title, 22)}”` : `${freed.length} tasks`}`;
     const was = t.status_option ? { status_option: t.status_option } : { status: t.status ?? "todo" };
     if (to === "done") kept.current.set(t.ref, { was: t.status ?? "todo", option: t.status_option ?? null, task: { ...t, status: "done", status_option: null, updated_at: new Date().toISOString() }, day: today });
     else kept.current.delete(t.ref);
     bump((n) => n + 1);
-    change(t, { status: to }, msg, was, to === "done" ? lastOf(t) : undefined);
+    change(t, { status: to }, msg, was, to === "done" ? lastOf(t) ?? startFreed(freed) : undefined);
     const entry = history.current[history.current.length - 1];
     if (entry?.msg === msg) {
       const undo = entry.undo;
@@ -612,6 +616,15 @@ function App() {
     const others = (p.subtasks ?? []).filter((l) => l.ref !== t.ref);
     if (!others.every((l) => !isOpen((m.task(l.ref) ?? l).status ?? "todo"))) return undefined;
     return { label: `Mark “${short(p.title, 22)}” done`, run: () => finish(p) };
+  };
+  /**
+   * The one task finishing another freed, offered to start.
+   * @param {TaskItem[]} freed @returns {ToastAction|undefined}
+   */
+  const startFreed = (freed) => {
+    const f = freed.length === 1 ? freed[0] : undefined;
+    if (!f || !f.writable || f.status === "in_progress") return undefined;
+    return { label: `Start “${short(f.title, 22)}”`, run: () => start(f) };
   };
   /** The status box: To do → In progress → Done; Shift steps back. @param {TaskItem} t @param {boolean} [back] */
   const tick = (t, back = false) => {

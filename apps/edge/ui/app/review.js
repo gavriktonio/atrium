@@ -1,5 +1,6 @@
 // @ts-check
-// Review (tasks.review for every project): open tasks that are blocked,
+// Review (tasks.review for every project): open tasks that are blocked or
+// were and can now start,
 // quiet while in progress, high priority but untouched, without anyone on
 // them, or stale; then what was finished in the last 14 days. "Still
 // relevant" clears a flag for this session (the hub cannot keep it yet).
@@ -19,6 +20,7 @@ import { Head, ICON, None, rootsOf, ScopeSeg, TaskRow } from "./parts.js";
 /** @type {[TaskWarning, string, string][]} */
 export const BUCKETS = [
   ["blocked", "Blocked", "Waiting on something. Is it still?"],
+  ["unblocked", "Unblocked", "Marked blocked, but every task it waited for is done. Start it?"],
   ["idle_in_progress", "In progress, but quiet", "Marked in progress and not edited in 14 days."],
   ["idle_priority", "High priority, untouched", "Urgent or high, and not edited in 14 days."],
   ["unassigned", "Nobody on it", "Open, with no assignee, in a database that has one."],
@@ -43,7 +45,7 @@ export function Review({ ctx, data, scope, setScope }) {
   const jumpTo = (id) => document.getElementById(id)?.scrollIntoView({ block: "start", behavior: "smooth" });
   return html`<${Head} title="Review" lede=${lede} tools=${html`<${ScopeSeg} value=${scope} onChange=${setScope} />`} />
     <div class="vbody" data-sc="review">
-      <div class="strip even" style="--n:5">
+      <div class="strip even" style=${`--n:${BUCKETS.length}`}>
         ${BUCKETS.map(([b, label]) => html`<button key=${b} class="cell" onClick=${() => jumpTo(`rv-${b}`)} title="Go to this list">
           <span class="caps">${label}</span><span class="num">${of(b).length}</span></button>`)}
       </div>

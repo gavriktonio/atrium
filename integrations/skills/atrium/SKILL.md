@@ -34,7 +34,7 @@ atrium projects --include-archived             # also the projects the user arch
 atrium projects archive <id>                   # only when the user asks: hides it on every device (restore <id> undoes it)
 atrium database <ref>                          # a database's properties: type, writable or not, options
 atrium tasks list --project <id> --format table [--limit 200 --assignee me --text ... --include-done --account work]
-atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked; recently done
+atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked, unblocked; recently done
 atrium tasks get <key>                         # e.g. VOP-42 (a ref, Notion URL or page id also works); with status_option and other properties
 atrium tasks body <key> [--markdown]           # the page body (notes, checklists) as Markdown; editable or not, its version
 atrium tasks create --title "..." (--project <id> | --database <ref>) [--due YYYY-MM-DD --priority high --assignee <person> --body "..." | --body-file - --source-link URL --idempotency-key K]
@@ -48,6 +48,9 @@ atrium tasks create --title "..." --parent <key> [--size quick]   # a subtask: g
 atrium tasks update <key> --size session | --clear-size          # quick (<30 min), session (1-3 h), feature (several sessions)
 atrium tasks update <key> --parent <key> | --no-parent           # make it a subtask, or take it out
 atrium tasks update <key> --subtasks K1,K2,K3                    # reorder: the whole list, in order
+atrium tasks list --project <id> --blocked | --ready              # blocked by an open task, or nothing open blocks it
+atrium tasks create --title "..." --project <id> --blocked-by K1,K2   # it waits until those are done
+atrium tasks update <key> --add-blocker K | --remove-blocker K | --no-blockers   # or --blocked-by K1,K2 for the whole list
 atrium tasks delete <key> --expect-title "<part of its title>"   # to Notion's trash; prefer --status done or cancelled
 atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
 atrium search <words> [--project <id>]         # background from project pages
@@ -185,6 +188,13 @@ need updating or are out of date:
   `total` over the whole tree) and its `next` subtask. Size new tasks when
   it is clear; split a big task into subtasks with `--parent`.
   `--subtasks` replaces the whole list, so give every subtask that stays.
+- Dependencies: where a database has `dependency_field`, a task can be
+  blocked by other tasks in its database. Every task lists `blocked_by`
+  and `blocking`, and `blocked` is true while one of its blockers is open.
+  When the user says one task depends on, waits for or needs another
+  first, use `--blocked-by` or `--add-blocker`, not a parent and not a
+  note. A loop is refused. `blocked` is not the status: don't set a
+  status to blocked because of it.
 - Hand-offs: a task the user handed off to an agent in T3 has a `thread`
   (its `link` opens the thread, `machine` says where it runs). If you are
   that agent, follow the first message: ask before you mark the task

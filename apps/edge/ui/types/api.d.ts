@@ -488,7 +488,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Find tasks in the cache (open ones unless include_done), each with its size, parent task, subtasks and their progress
+         * Find tasks in the cache (open ones unless include_done), each with its size, parent task, subtasks and their progress, and the tasks it is blocked by and blocking
          * @description Scope: `tasks:read`. Effect: read.
          */
         get: operations["tasks.list"];
@@ -512,7 +512,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What in a project's tasks needs attention: overdue, stale, unassigned, idle or blocked open tasks, counts, and recently done ones
+         * What in a project's tasks needs attention: overdue, stale, unassigned, idle, blocked or unblocked open tasks, counts, and recently done ones
          * @description Scope: `tasks:read`. Effect: read.
          */
         get: operations["tasks.review"];
@@ -546,7 +546,7 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change a task's title, status, priority, due date, assignees, project, size, parent task, subtasks and their order, other properties or page body (through the outbox)
+         * Change a task's title, status, priority, due date, assignees, project, size, parent task, subtasks and their order, the tasks it is blocked by, other properties or page body (through the outbox)
          * @description Scope: `tasks:write:<account>`. Effect: external.
          */
         patch: operations["tasks.update"];
@@ -833,6 +833,12 @@ export interface components {
             /** @default [] */
             assignees: string[];
             /**
+             * @description The tasks (keys or refs in its database) that have to be finished
+             *     first. Only where the database has `dependency_field`.
+             * @default []
+             */
+            blocked_by: string[];
+            /**
              * @description Page body (Markdown).
              * @default null
              */
@@ -896,6 +902,13 @@ export interface components {
         /** @description A task database in [`ProjectsResponse`]. */
         DatabaseInfo: {
             account: string;
+            /**
+             * @description Whether tasks here can be blocked by others (`blocked_by`): the
+             *     database is writable and maps both sides of its dependency
+             *     relation. A task's blockers are in its own database (ADR 0028).
+             * @default false
+             */
+            dependency_field: boolean;
             /** @description The prefix of its tasks' keys (`VOP` in `VOP-42`). */
             key_prefix?: string | null;
             name: string;
@@ -1424,6 +1437,18 @@ export interface components {
         ReviewedTask: {
             account: string;
             assignees?: string[];
+            /**
+             * @description Whether a task it is blocked by is still open. Its status says
+             *     nothing about this: `blocked` is the status someone set by hand.
+             */
+            blocked?: boolean;
+            /**
+             * @description The tasks that have to be finished before this one (ADR 0028),
+             *     done ones included.
+             */
+            blocked_by?: components["schemas"]["TaskLink"][];
+            /** @description The tasks this one holds up, done ones included. */
+            blocking?: components["schemas"]["TaskLink"][];
             /** Format: date */
             due?: string | null;
             /**
@@ -1581,6 +1606,8 @@ export interface components {
         TaskDraft: {
             /** @default [] */
             assignees: string[];
+            /** @description The `external_id`s of the tasks blocking it, in the target container. */
+            blocked_by?: string[];
             /** @description Page body (Markdown), e.g. the captured text and a back-link. */
             body?: string | null;
             /** Format: date */
@@ -1608,6 +1635,18 @@ export interface components {
         TaskItem: {
             account: string;
             assignees?: string[];
+            /**
+             * @description Whether a task it is blocked by is still open. Its status says
+             *     nothing about this: `blocked` is the status someone set by hand.
+             */
+            blocked?: boolean;
+            /**
+             * @description The tasks that have to be finished before this one (ADR 0028),
+             *     done ones included.
+             */
+            blocked_by?: components["schemas"]["TaskLink"][];
+            /** @description The tasks this one holds up, done ones included. */
+            blocking?: components["schemas"]["TaskLink"][];
             /** Format: date */
             due?: string | null;
             /**
@@ -1661,7 +1700,10 @@ export interface components {
             /** @description Whether the hub may write to the task's account. */
             writable: boolean;
         };
-        /** @description Another task a task names: its parent, a subtask, its next subtask. */
+        /**
+         * @description Another task a task names: its parent, a subtask, its next subtask, a
+         *     task it is blocked by or blocking.
+         */
         TaskLink: {
             /** Format: date */
             due?: string | null;
@@ -1760,7 +1802,7 @@ export interface components {
          * @description Why [`TaskReview`] flags an open task. Each one is a plain fact about
          *     the task's fields.
          */
-        TaskWarning: "overdue" | "stale" | "unassigned" | "idle_priority" | "idle_in_progress" | "blocked";
+        TaskWarning: "overdue" | "stale" | "unassigned" | "idle_priority" | "idle_in_progress" | "blocked" | "unblocked";
         TodayResponse: {
             /**
              * Format: date
@@ -1858,6 +1900,13 @@ export interface components {
              * @default null
              */
             assignees: string[] | null;
+            /**
+             * @description Replaces the tasks blocking it with these (keys or refs in the same
+             *     database); an empty list removes them all. A task cannot block
+             *     itself, and blockers cannot loop.
+             * @default null
+             */
+            blocked_by: string[] | null;
             /**
              * @description Replaces the page body (Markdown, as `tasks.body` returns it).
              *     Blocks that did not change are kept as they are.
@@ -2860,6 +2909,11 @@ export interface operations {
                 account?: string;
                 /** @description A person id, or `me`. */
                 assignee?: string;
+                /**
+                 * @description `true`: only tasks a still open task blocks (ADR 0028); `false`:
+                 *     only tasks nothing open blocks.
+                 */
+                blocked?: boolean;
                 due_on_or_after?: string;
                 due_on_or_before?: string;
                 /**

@@ -57,6 +57,7 @@
   - [0025 Hand off to another machine](adr/0025-hand-off-to-other-machines.md)
   - [0026 Time tracking from Toggl](adr/0026-time-tracking-from-toggl.md)
   - [0027 The Today widget](adr/0027-today-widget.md)
+  - [0028 Task dependencies](adr/0028-task-dependencies.md)
 - [Open questions](open-questions.md)
 
 # Background

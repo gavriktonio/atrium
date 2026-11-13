@@ -63,8 +63,9 @@ JSON on a terminal and one line of JSON otherwise (or with `--compact`).
 `atrium today`, `atrium tasks list` and `atrium tasks review` also take `--format table`: one
 tab-separated line per task (`id`, `status`, `priority`, `due`,
 `assignees`, `updated`, `title`, `url`, plus `project` when the tasks
-span several, and `size`, `parent` and `subtasks` (done/all) when any task
-has one), then `#` notes, among them that agents should name a task
+span several, `size`, `parent` and `subtasks` (done/all) when any task
+has one, and `blocked_by` (the keys of its open blockers) when any task is
+blocked by one), then `#` notes, among them that agents should name a task
 to the user by its title linked to its `url`, not by its key, for example when more tasks matched than
 `--limit` or when `--due-before` left out undated tasks. The JSON is for
 `jq` pipelines; the table is for agents that read the list. It is about a
@@ -122,17 +123,30 @@ atrium tasks update ATR-9 --size feature           # --clear-size removes it
 
 `--subtasks` replaces the whole list: give every subtask that stays.
 
+### Dependencies
+Where a database maps them ([ADR 0028](../adr/0028-task-dependencies.md)),
+a task can be blocked by others in its database; it is `blocked` while one
+of them is open. `tasks list --blocked` shows the blocked ones, `--ready`
+the ones nothing open blocks.
+
+```sh
+atrium tasks create --title "Get a developer licence" --project meal-graph --blocked-by TAS-277
+atrium tasks update TAS-278 --add-blocker TAS-280       # --remove-blocker takes one away
+atrium tasks update TAS-278 --blocked-by TAS-277,TAS-280   # the whole list
+atrium tasks update TAS-278 --no-blockers
+```
+
 ## Commands
 
 | Command | Operation |
 |---|---|
 | `atrium today [--format table]` | `tasks.today` |
-| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --include-archived --text --size --parent <key> --top-level --limit --format table]` | `tasks.list` |
+| `atrium tasks list [--project --account --assignee me --due-before --due-after --include-done --include-archived --text --size --parent <key> --top-level --blocked \| --ready --limit --format table]` | `tasks.list` |
 | `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
 | `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get`, with the other properties |
 | `atrium tasks body <key or ref> [--markdown]` | `tasks.body` |
-| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --size --parent <key> --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
-| `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --size \| --clear-size --parent <key> \| --no-parent --subtasks <keys> --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
+| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --size --parent <key> --blocked-by <keys> --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
+| `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --size \| --clear-size --parent <key> \| --no-parent --subtasks <keys> --blocked-by <keys> \| --add-blocker <key> --remove-blocker <key> \| --no-blockers --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
 | `atrium tasks delete <key or ref> [--expect-title --idempotency-key]` | `tasks.delete`: to Notion's trash |
 | `atrium projects [--include-archived]` | `projects.list` (with each database's `statuses`; archived projects only when asked) |
 | `atrium projects archive\|restore <id>` | `projects.update`: hide a project on every device and from agents, or show it again |

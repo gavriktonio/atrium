@@ -117,6 +117,18 @@ Calendar merges the month views it shows.
   task, turn the notes' to-dos into subtasks. Finishing a parent's last
   open subtask offers to finish the parent. The row menu has "Make a
   subtask of…", "Add subtasks" and "Move out of its parent".
+- **Dependencies** ([ADR 0028](../adr/0028-task-dependencies.md),
+  `ui/app/blockers.js`): a task an open task blocks has the blocked
+  outline on its icon and says "Blocked by *title*" (+ how many more) on
+  its row and card, which opens that task; a task others wait for says
+  "Blocks *n*". The pane's Dependencies section lists the tasks it is
+  blocked by and blocking, with Add… and × on both sides; the row menu has
+  "Blocked by…", "Blocks…" and "Not blocked by anything", and the pickers
+  leave out tasks that would loop. Today's Blocked section, the project
+  page's count, the lists' Blocked filter and group and Review include
+  them; Today does not offer a blocked task as next. Finishing a task says
+  what it frees and offers to start it. The client's store shows a new
+  blocker, and a blocker finished, at once.
 - Search (⌘K) and the task lists' filter match a task's title or its key
   (`TAS-12`); an exact key comes first in ⌘K, which also shows the key
   beside the project.

@@ -14,7 +14,7 @@ import { isOpen, STATUS } from "./format.js";
  * @typedef {import("../types/views").TaskLink} TaskLink
  * @typedef {import("../types/views").TaskSize} TaskSize
  * @typedef {import("../types/views").TaskStatus} TaskStatus
- * @typedef {{ size?: TaskSize|null, status?: TaskStatus|null, subtasks?: unknown[], progress?: { done: number, total: number }|null }} Iconic
+ * @typedef {{ size?: TaskSize|null, status?: TaskStatus|null, subtasks?: unknown[], progress?: { done: number, total: number }|null, blocked?: boolean }} Iconic
  */
 
 /** @type {[TaskSize, string, string][]} */
@@ -61,7 +61,8 @@ export function iconSvg(t, o = {}) {
   const shape = t.size ? SHAPES[t.size] : NONE;
   const [y0, y1] = SPAN[t.size ?? "none"];
   const id = `ico${uid++}`;
-  const blocked = status === "blocked" && open;
+  // Blocked by its status, or by an open task it waits for (ADR 0028).
+  const blocked = (status === "blocked" || !!t.blocked) && open;
   const fill = status === "cancelled" ? "var(--faint)" : "var(--accent)";
   const stroke = blocked ? "var(--bad)" : p > 0 ? fill : "var(--faint)";
   // A tick only where the shape has room for one: bolts and mountains are just full.
@@ -83,6 +84,7 @@ export function iconSvg(t, o = {}) {
 export function iconTip(t) {
   const size = sizeName(t.size);
   const status = t.status ?? "todo";
+  if (t.blocked && isOpen(status)) return `${size} · ${STATUS[status]}, blocked by an open task`;
   if (!isParent(t)) return `${size} · ${STATUS[status]}`;
   const { done, total } = progressOf(t);
   if (!isOpen(status)) return `${size} · ${STATUS[status]}`;

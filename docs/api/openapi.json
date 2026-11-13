@@ -513,6 +513,14 @@
             },
             "type": "array"
           },
+          "blocked_by": {
+            "default": [],
+            "description": "The tasks (keys or refs in its database) that have to be finished\nfirst. Only where the database has `dependency_field`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "body": {
             "default": null,
             "description": "Page body (Markdown).",
@@ -628,6 +636,11 @@
         "properties": {
           "account": {
             "type": "string"
+          },
+          "dependency_field": {
+            "default": false,
+            "description": "Whether tasks here can be blocked by others (`blocked_by`): the\ndatabase is writable and maps both sides of its dependency\nrelation. A task's blockers are in its own database (ADR 0028).",
+            "type": "boolean"
           },
           "key_prefix": {
             "description": "The prefix of its tasks' keys (`VOP` in `VOP-42`).",
@@ -2038,6 +2051,24 @@
             },
             "type": "array"
           },
+          "blocked": {
+            "description": "Whether a task it is blocked by is still open. Its status says\nnothing about this: `blocked` is the status someone set by hand.",
+            "type": "boolean"
+          },
+          "blocked_by": {
+            "description": "The tasks that have to be finished before this one (ADR 0028),\ndone ones included.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "type": "array"
+          },
+          "blocking": {
+            "description": "The tasks this one holds up, done ones included.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "type": "array"
+          },
           "due": {
             "format": "date",
             "type": [
@@ -2465,6 +2496,13 @@
             },
             "type": "array"
           },
+          "blocked_by": {
+            "description": "The `external_id`s of the tasks blocking it, in the target container.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "body": {
             "description": "Page body (Markdown), e.g. the captured text and a back-link.",
             "type": [
@@ -2568,6 +2606,24 @@
           "assignees": {
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "blocked": {
+            "description": "Whether a task it is blocked by is still open. Its status says\nnothing about this: `blocked` is the status someone set by hand.",
+            "type": "boolean"
+          },
+          "blocked_by": {
+            "description": "The tasks that have to be finished before this one (ADR 0028),\ndone ones included.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "type": "array"
+          },
+          "blocking": {
+            "description": "The tasks this one holds up, done ones included.",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
             },
             "type": "array"
           },
@@ -2717,7 +2773,7 @@
         "type": "object"
       },
       "TaskLink": {
-        "description": "Another task a task names: its parent, a subtask, its next subtask.",
+        "description": "Another task a task names: its parent, a subtask, its next subtask, a\ntask it is blocked by or blocking.",
         "properties": {
           "due": {
             "format": "date",
@@ -2995,7 +3051,12 @@
           },
           {
             "const": "blocked",
-            "description": "Status `blocked`.",
+            "description": "Status `blocked`, or a task it is blocked by is still open.",
+            "type": "string"
+          },
+          {
+            "const": "unblocked",
+            "description": "Status `blocked`, and every task it is blocked by is finished: it\ncan probably start (ADR 0028).",
             "type": "string"
           }
         ]
@@ -3186,6 +3247,17 @@
           "assignees": {
             "default": null,
             "description": "Replaces the assignees (person ids); an empty list removes them all.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "blocked_by": {
+            "default": null,
+            "description": "Replaces the tasks blocking it with these (keys or refs in the same\ndatabase); an empty list removes them all. A task cannot block\nitself, and blockers cannot loop.",
             "items": {
               "type": "string"
             },
@@ -4741,6 +4813,15 @@
             }
           },
           {
+            "description": "`true`: only tasks a still open task blocks (ADR 0028); `false`:\nonly tasks nothing open blocks.",
+            "in": "query",
+            "name": "blocked",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "in": "query",
             "name": "due_on_or_after",
             "required": false,
@@ -4864,7 +4945,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Find tasks in the cache (open ones unless include_done), each with its size, parent task, subtasks and their progress",
+        "summary": "Find tasks in the cache (open ones unless include_done), each with its size, parent task, subtasks and their progress, and the tasks it is blocked by and blocking",
         "tags": [
           "tasks"
         ],
@@ -4984,7 +5065,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "What in a project's tasks needs attention: overdue, stale, unassigned, idle or blocked open tasks, counts, and recently done ones",
+        "summary": "What in a project's tasks needs attention: overdue, stale, unassigned, idle, blocked or unblocked open tasks, counts, and recently done ones",
         "tags": [
           "tasks"
         ],
@@ -5142,7 +5223,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Change a task's title, status, priority, due date, assignees, project, size, parent task, subtasks and their order, other properties or page body (through the outbox)",
+        "summary": "Change a task's title, status, priority, due date, assignees, project, size, parent task, subtasks and their order, the tasks it is blocked by, other properties or page body (through the outbox)",
         "tags": [
           "tasks"
         ],

@@ -306,8 +306,22 @@ the properties):
   subtasks: { property: "Sub-items" }
 ```
 
-Restart the hub (or wait for the next registry refresh), then run a full
-sync (`atrium-hub tasks sync`) so cached tasks pick up the new fields.
+Tasks v2 also maps its dependencies ([ADR 0028](adr/0028-task-dependencies.md)),
+and the XR-IT and VOPUS databases map theirs, `Depends on` / `Precursor to`:
+
+```yaml
+  # Tasks v2
+  blocked_by: { property: "Blocked by" }
+  blocking:   { property: "Blocking" }
+  # XR-IT and VOPUS Development Planning
+  blocked_by: { property: "Depends on" }
+  blocking:   { property: "Precursor to" }
+```
+
+Restart the hub (or wait for the next registry refresh). Tasks already
+cached pick up the new fields when they or a task they depend on next
+change, or at the next full sync, which runs hourly; `atrium-hub tasks
+sync` and a restart are incremental and do not force one.
 
 ## Capture API (`/v1`)
 

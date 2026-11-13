@@ -8,6 +8,7 @@ import { isOpen, lw, pl, word } from "./format.js";
 import { AgendaRow, visible } from "./calendar.js";
 import { editedWithin, ListOrBoard, ModeSeg, newList, Toolbar } from "./tasks.js";
 import { Avatars, chainOf, Head, ICON, None, PMark, TaskRow } from "./parts.js";
+import { isBlocked } from "./blockers.js";
 import { isParent } from "./sizes.js";
 
 /**
@@ -30,7 +31,7 @@ export function Project({ ctx, id, data, meetings }) {
   // Parent tasks that are not a subtask of another task here.
   const parents = open.filter((t) => isParent(t) && !chainOf(m, t).some((a) => a.project === id));
   const L = ctx.lists.project;
-  const lede = `${word(open.length)} open: ${lw(n((t) => t.status === "in_progress"))} in progress, ${lw(n((t) => t.status === "blocked"))} blocked${unassigned ? `, ${lw(unassigned)} with nobody on them` : ""}.`;
+  const lede = `${word(open.length)} open: ${lw(n((t) => t.status === "in_progress"))} in progress, ${lw(n(isBlocked))} blocked${unassigned ? `, ${lw(unassigned)} with nobody on them` : ""}.`;
   const load = [...new Set(open.flatMap((t) => t.assignees ?? []))]
     .map((p) => ({ id: p, open: n((t) => (t.assignees ?? []).includes(p)), prog: n((t) => (t.assignees ?? []).includes(p) && t.status === "in_progress") }))
     .sort((a, b) => b.open - a.open);
@@ -64,7 +65,7 @@ export function Project({ ctx, id, data, meetings }) {
       <div class="strip even" style="--n:5">
         <button class="cell" onClick=${() => cell("")}><span class="caps">Open</span><span class="num">${open.length}</span><span class="sub">${n((t) => t.status === "todo")} to do</span></button>
         <button class="cell" onClick=${() => cell("in_progress")}><span class="caps">In progress</span><span class="num">${n((t) => t.status === "in_progress")}</span>
-          <span class=${`sub${n((t) => t.status === "blocked") ? " bad" : ""}`}>${n((t) => t.status === "blocked")} blocked</span></button>
+          <span class=${`sub${n(isBlocked) ? " bad" : ""}`}>${n(isBlocked)} blocked</span></button>
         <button class="cell" onClick=${() => cell("")} title="They come first in the list, grouped by status"><span class="caps">Parent tasks</span><span class="num">${parents.length}</span>
           <span class="sub">${parents.filter((t) => t.status === "in_progress").length} in progress</span></button>
         <button class="cell" onClick=${() => cell("done")}><span class="caps">Done</span><span class="num">${done14.length}</span><span class="sub">in the last 14 days</span></button>

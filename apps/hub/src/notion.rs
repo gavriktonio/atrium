@@ -237,6 +237,10 @@ pub enum Write {
         /// Replaces the subtasks with these pages, in this order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subtasks: Option<Vec<String>>,
+        /// Replaces the tasks blocking it with these pages in the same
+        /// database (ADR 0028).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked_by: Option<Vec<String>>,
     },
     /// Moves the task to the trash.
     Delete {
@@ -535,6 +539,7 @@ impl Hub {
                     size: None,
                     parent: None,
                     subtasks: None,
+                    blocked_by: None,
                 };
                 self.queue_and_send(&account, "task.update", write, key)
                     .await
@@ -822,6 +827,7 @@ impl Hub {
                     size,
                     parent,
                     subtasks,
+                    blocked_by,
                 } => {
                     let patch = TaskPatch {
                         title: title.clone(),
@@ -829,6 +835,7 @@ impl Hub {
                         size: *size,
                         parent: parent.clone(),
                         subtasks: subtasks.clone(),
+                        blocked_by: blocked_by.clone(),
                         status: status.clone(),
                         status_option: status_option.clone(),
                         properties: properties.clone(),
@@ -926,6 +933,8 @@ fn deleted_stub(task: &SourceRef) -> Task {
         size: None,
         parent: None,
         subtasks: Vec::new(),
+        blocked_by: Vec::new(),
+        blocking: Vec::new(),
         url: None,
         updated_at: chrono::Utc::now(),
         created_at: None,

@@ -370,6 +370,9 @@ mod tests {
             subtasks: vec![],
             progress: None,
             next: None,
+            blocked_by: vec![],
+            blocking: vec![],
+            blocked: false,
         }
     }
 

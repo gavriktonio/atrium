@@ -135,6 +135,9 @@ struct ListTasksArgs {
     /// Only tasks that are not a subtask of another (default false).
     #[serde(default)]
     top_level: bool,
+    /// true: only tasks a still open task blocks; false: only tasks
+    /// nothing open blocks (ready to start).
+    blocked: Option<bool>,
     /// How many tasks to return (default 50, at most 200).
     limit: Option<usize>,
 }
@@ -200,6 +203,10 @@ struct CreateTaskArgs {
     /// subtasks; it goes in the parent's database and project. Only where
     /// the database has `subtask_field`.
     parent: Option<String>,
+    /// Keys or refs of tasks in the same database that have to be finished
+    /// first. Only where the database has `dependency_field`.
+    #[serde(default)]
+    blocked_by: Vec<String>,
     /// Other properties by name (see get_database for which are writable
     /// and their options), e.g. {"Sprint": "Sprint 7", "Estimate": 3}.
     #[serde(default)]
@@ -254,6 +261,9 @@ struct UpdateTaskArgs {
     /// reorder them, or add and remove some. Give every subtask that should
     /// stay.
     subtasks: Option<Vec<String>>,
+    /// Replace the tasks blocking it with these keys or refs (same
+    /// database); [] removes them all. Give every blocker that should stay.
+    blocked_by: Option<Vec<String>>,
     /// Other properties by name, as get_task shows them; null clears one.
     /// See get_database for which are writable and their options.
     #[serde(default)]
@@ -502,7 +512,9 @@ fn tools() -> Vec<Tool> {
             "review_tasks",
             "What in one project's task list needs attention, from the tasks' own fields: open \
              tasks flagged overdue, stale (no edit for stale_days), unassigned, idle_priority \
-             (urgent or high, no edit for idle_days), idle_in_progress or blocked; counts by \
+             (urgent or high, no edit for idle_days), idle_in_progress, blocked (by its status, \
+             or by a task it waits for that is still open) or unblocked (status blocked, but \
+             everything it waited for is finished); counts by \
              status and of tasks without a due date; each person's open tasks; and tasks done \
              or cancelled within done_days. Call it when reviewing a project or checking its \
              tasks against notes; matching the notes to tasks is up to you.",
@@ -577,7 +589,8 @@ fn tools() -> Vec<Tool> {
              its database's statuses by name), priority, due date (YYYY-MM-DD), assignees, \
              project (only where the task's database has `project_field` in list_projects), size \
              (quick, session or feature), its parent task or the order of its subtasks (where the \
-             database has `subtask_field`), other `properties` by name, the page body (`body` to replace it, `append_body` to add to \
+             database has `subtask_field`), the tasks it is blocked by (`blocked_by`, where the \
+             database has `dependency_field`), other `properties` by name, the page body (`body` to replace it, `append_body` to add to \
              it), or clear_due to remove the due date. `ref` is the task's key \
              or ref from today, list_tasks or get_task. Pass expect_title (part of the task's \
              title) when the task came from a list: a mismatch changes nothing. Returns `sent`, \
@@ -725,6 +738,7 @@ impl Server {
                     size: a.size,
                     parent: a.parent,
                     top_level: a.top_level,
+                    blocked: a.blocked,
                     limit: a.limit,
                 };
                 json_result(
@@ -799,6 +813,7 @@ impl Server {
                     assignees: a.assignees,
                     size: a.size,
                     parent: a.parent,
+                    blocked_by: a.blocked_by,
                     body: a.body,
                     source_link: a.source_link,
                     properties: a.properties,
@@ -825,6 +840,7 @@ impl Server {
                         a.parent.map(Some)
                     },
                     subtasks: a.subtasks,
+                    blocked_by: a.blocked_by,
                     title: a.title,
                     status: a.status,
                     priority: a.priority,

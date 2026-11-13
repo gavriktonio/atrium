@@ -1356,6 +1356,7 @@ mod tests {
                 project_field: false,
                 size_field: false,
                 subtask_field: false,
+                dependency_field: false,
             }],
             read_only: vec![],
             discovered: vec![],
