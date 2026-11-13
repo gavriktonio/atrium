@@ -318,8 +318,10 @@ and the XR-IT and VOPUS databases map theirs, `Depends on` / `Precursor to`:
   blocking:   { property: "Precursor to" }
 ```
 
-Restart the hub (or wait for the next registry refresh), then run a full
-sync (`atrium-hub tasks sync`) so cached tasks pick up the new fields.
+Restart the hub (or wait for the next registry refresh). Cached tasks pick
+up the new fields when they next change or at the next full sync, which runs
+hourly; `atrium-hub tasks sync` and a restart are incremental and do not
+force one.
 
 ## Capture API (`/v1`)
 
