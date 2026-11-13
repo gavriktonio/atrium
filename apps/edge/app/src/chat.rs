@@ -140,18 +140,31 @@ struct Shown {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ShownThread {
     link: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    provider_instance_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
-/// The link that opens a thread in T3 (`t3 thread show`), and its status (`failed` when T3 could not even
-/// prepare its workspace). Blocking.
-pub(crate) fn thread_shown(
-    command: &str,
-    thread: &str,
-) -> Result<(String, Option<String>), String> {
+/// A started thread, as `t3 thread show` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ThreadShown {
+    /// Opens the thread in T3.
+    pub link: String,
+    /// `failed` when T3 could not even prepare its workspace.
+    pub status: Option<String>,
+    /// The provider instance and model slug it runs on.
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+/// A thread's link, status and model (`t3 thread show`). Blocking.
+pub(crate) fn thread_shown(command: &str, thread: &str) -> Result<ThreadShown, String> {
     let out = crate::machine::command(command)
         .args(["thread", "show", thread, "--messages", "0", "--json"])
         .stdin(Stdio::null())
@@ -165,13 +178,17 @@ pub(crate) fn thread_shown(
     }
     let shown: Shown = serde_json::from_slice(&out.stdout)
         .map_err(|e| format!("unexpected answer from t3 thread show: {e}"))?;
-    let status = shown.thread.status;
-    shown
-        .thread
+    let t = shown.thread;
+    let link = t
         .link
         .filter(|l| l.starts_with("https://"))
-        .map(|l| (l, status))
-        .ok_or_else(|| "t3 has no link for the thread".into())
+        .ok_or("t3 has no link for the thread")?;
+    Ok(ThreadShown {
+        link,
+        status: t.status,
+        provider: t.provider_instance_id,
+        model: t.model,
+    })
 }
 
 /// Starts a T3 thread and returns its id. Blocking: run it off the main
@@ -301,12 +318,12 @@ mod tests {
             path.display().to_string()
         };
         let t3 = fake(
-            r#"{"thread":{"threadId":"a","link":"https://app.t3.codes/threads/e/a"},"messages":[]}"#,
+            r#"{"thread":{"threadId":"a","link":"https://app.t3.codes/threads/e/a","providerInstanceId":"claudeAgent","model":"claude-opus-5-5"},"messages":[]}"#,
         );
-        assert_eq!(
-            thread_shown(&t3, "a").unwrap().0,
-            "https://app.t3.codes/threads/e/a"
-        );
+        let shown = thread_shown(&t3, "a").unwrap();
+        assert_eq!(shown.link, "https://app.t3.codes/threads/e/a");
+        assert_eq!(shown.provider.as_deref(), Some("claudeAgent"));
+        assert_eq!(shown.model.as_deref(), Some("claude-opus-5-5"));
         let t3 = fake(r#"{"thread":{"threadId":"a","link":null}}"#);
         assert!(thread_shown(&t3, "a").is_err());
     }

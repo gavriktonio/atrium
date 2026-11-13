@@ -328,15 +328,25 @@ fn serde_plain<T: Serialize>(v: &T) -> String {
 }
 
 /// Arguments for `t3 thread start` (message on stdin), in a new worktree
-/// when `worktree` gives its base and branch.
+/// when `worktree` gives its base and branch. For T3's default model
+/// (`t3_default`) they leave out the provider and model: T3 then starts
+/// its default selection, with the effort set in T3 (the CLI has no
+/// `--effort`).
 pub fn t3_start_args(
     project: &str,
     model: &ChatModel,
     t3_tools: bool,
+    t3_default: bool,
     title: &str,
     worktree: Option<(&str, &str)>,
 ) -> Vec<String> {
-    let mut args = crate::chat::t3_start_args(project, model, t3_tools, title);
+    let mut args = if t3_default {
+        ["thread", "start", project, "-", "--title", title, "--json"]
+            .map(str::to_owned)
+            .to_vec()
+    } else {
+        crate::chat::t3_start_args(project, model, t3_tools, title)
+    };
     if let Some((base, branch)) = worktree {
         args.extend(["--worktree", base, "--branch", branch].map(String::from));
     }
@@ -493,12 +503,36 @@ mod tests {
     #[test]
     fn worktrees_add_their_base_and_branch() {
         let model = crate::chat::ChatSettings::default().models[0].clone();
-        let args = t3_start_args("/r", &model, true, "T", Some(("main", "task/x")));
+        let args = t3_start_args("/r", &model, true, false, "T", Some(("main", "task/x")));
         assert_eq!(
             &args[args.len() - 4..],
             ["--worktree", "main", "--branch", "task/x"]
         );
-        let plain = t3_start_args("/r", &model, true, "T", None);
+        assert!(args.contains(&"--model".to_owned()));
+        let plain = t3_start_args("/r", &model, true, false, "T", None);
         assert!(!plain.contains(&"--worktree".to_owned()));
+    }
+
+    #[test]
+    fn t3s_default_model_starts_without_naming_it() {
+        let chat = crate::chat::ChatSettings::default();
+        let opus = chat.model("Opus").unwrap();
+        assert!(chat.is_t3_default(opus, true));
+        assert!(!chat.is_t3_default(chat.model("Sol").unwrap(), true));
+        let args = t3_start_args("/r", opus, true, true, "T", Some(("main", "task/x")));
+        assert!(!args.contains(&"--provider".to_owned()));
+        assert!(!args.contains(&"--model".to_owned()));
+        assert_eq!(&args[..4], ["thread", "start", "/r", "-"]);
+        assert!(args.ends_with(&["--worktree", "main", "--branch", "task/x"].map(String::from)));
+        // Without T3's tools it runs on another provider, which T3's default isn't.
+        let qwen = crate::chat::ChatModel {
+            label: "Opus".into(),
+            lite_provider: Some("piLite".into()),
+            ..opus.clone()
+        };
+        assert!(!chat.is_t3_default(&qwen, false));
+        let mut off = chat.clone();
+        off.t3.default_model.clear();
+        assert!(!off.is_t3_default(opus, true));
     }
 }

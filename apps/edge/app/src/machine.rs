@@ -584,7 +584,17 @@ async fn start(
         &request.note,
     );
     let title = handoff::title(&task);
-    let args = handoff::t3_start_args(&folder, &model, request.t3_tools, &title, worktree);
+    // T3's default model starts without naming it, so the effort set in T3
+    // applies; the check below catches a T3 default that is another model.
+    let t3_default = settings.chat.is_t3_default(&model, request.t3_tools);
+    let args = handoff::t3_start_args(
+        &folder,
+        &model,
+        request.t3_tools,
+        t3_default,
+        &title,
+        worktree,
+    );
     let cmd = command_path.clone();
     let thread = tauri::async_runtime::spawn_blocking(move || start_t3(&cmd, &args, &message))
         .await
@@ -593,11 +603,13 @@ async fn start(
         thread,
         task = request.task_ref,
         model = model.label,
+        t3_default,
         "task handed off to T3"
     );
 
     let mut warnings = Vec::new();
     let (cmd, id) = (command_path.clone(), thread.clone());
+    let mut recorded_model = model.label.clone();
     let link = match tauri::async_runtime::spawn_blocking(move || {
         // T3 prepares the workspace right after it answers.
         std::thread::sleep(Duration::from_secs(2));
@@ -605,14 +617,25 @@ async fn start(
     })
     .await
     {
-        Ok(Ok((link, status))) => {
-            if status.as_deref() == Some("failed") {
+        Ok(Ok(shown)) => {
+            if shown.status.as_deref() == Some("failed") {
                 warnings.push(format!(
                     "T3 could not prepare the thread on {} (open it to see why)",
                     label()
                 ));
             }
-            Some(link)
+            if t3_default
+                && let (Some(provider), Some(slug)) = (&shown.provider, &shown.model)
+                && (provider != &model.provider || slug != &model.model)
+            {
+                warnings.push(format!(
+                    "T3's default model on {} is {provider}/{slug}, not {}, so the thread runs on it: change T3's default model, or chat.t3.default_model in edge.yaml",
+                    label(),
+                    model.label
+                ));
+                recorded_model = slug.clone();
+            }
+            Some(shown.link)
         }
         Ok(Err(e)) => {
             warnings.push(e);
@@ -626,7 +649,7 @@ async fn start(
     let recorded = link.as_ref().map(|link| HandoffRequest {
         thread_id: thread.clone(),
         link: link.clone(),
-        model: Some(model.label.clone()),
+        model: Some(recorded_model),
         branch: branch.clone(),
         machine: Some(label()),
     });
