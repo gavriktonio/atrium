@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The widget extension must be sandboxed. It reaches only the widget folder
+  in the app's data folder, by a temporary exception: an App Group needs a
+  signing team, and the app is signed ad hoc (or with a self-signed
+  certificate). The path is relative to the user's home.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
+  <array>
+    <string>/Library/Application Support/dev.atrium.edge/widget/</string>
+  </array>
+</dict>
+</plist>

@@ -136,7 +136,7 @@ function App() {
   const [settingsTab, setSettingsTab] = useState("projects");
   const [sel, setSel] = useState(/** @type {Selected|null} */ (null));
   const [lists, setLists] = useState(/** @type {Record<string, ListState>} */ ({ tasks: newList(), project: newList({ scope: "all" }) }));
-  const [scopes, setScopes] = useState(/** @type {{ today: Scope, review: Scope }} */ ({ today: "mine", review: "all" }));
+  const [scopes, setScopes] = useState(/** @type {{ review: Scope }} */ ({ review: "all" }));
   const [collapsed, setCollapsed] = useState(/** @type {Set<string>} */ (new Set()));
   // Parent tasks whose subtasks show under them in the lists; folded by default.
   const [unfolded, setUnfolded] = useState(/** @type {Set<string>} */ (new Set()));
@@ -229,9 +229,14 @@ function App() {
   }, [note]);
 
   // ---- Start: app info, connection, preferences, the main views, live events ----
-  /** A screen the menu bar asks for, as `screen/tab` (Settings… opens `settings/capture`). @param {string} r */
+  /** A screen the menu bar asks for, as `screen/tab` (Settings… opens `settings/capture`), or `task/<ref>` (the Today widget). @param {string} r */
   const routeTo = (r) => {
     const [screen, tab] = r.split("/");
+    if (screen === "task" && tab) {
+      setRoute({ screen: "today", project: null });
+      setSel({ kind: "task", ref: decodeURIComponent(tab) });
+      return;
+    }
     if (!SCREENS.includes(/** @type {Screen} */ (screen))) return;
     setRoute({ screen: /** @type {Screen} */ (screen), project: null });
     setSel(null);
@@ -330,6 +335,8 @@ function App() {
   }, [options, projectsData]);
   const me = projectsData?.me ?? todayData?.me ?? options?.me ?? null;
   const focus = useMemo(() => new Set(/** @type {string[]} */ (ui.focus ?? [])), [ui.focus]);
+  // Shared with the Today widget, as the project filter is.
+  const todayScope = /** @type {Scope} */ (["mine", "others", "all"].includes(/** @type {string} */ (ui.todayScope)) ? ui.todayScope : "mine");
   const projectViews = Object.entries(views).filter(([k]) => k.startsWith("project:")).map(([, v]) => /** @type {ProjectView|null} */ (dataOf(v))?.tasks);
   const allTasks = mergeTasks([
     [...kept.current.values()].map((k) => k.task),
@@ -800,7 +807,7 @@ function App() {
     newTask: (preset) => {
       setMenu(null);
       setPalette(false);
-      const listScope = route.screen === "tasks" ? lists.tasks.scope : route.screen === "project" ? lists.project.scope : route.screen === "today" ? scopes.today : "mine";
+      const listScope = route.screen === "tasks" ? lists.tasks.scope : route.screen === "project" ? lists.project.scope : route.screen === "today" ? todayScope : "mine";
       setNewTask({ mine: preset?.who ? preset.who === me : listScope === "mine", ...preset });
     },
     newMeeting: (day) => setNewMeeting({ day }),
@@ -1033,7 +1040,7 @@ function App() {
   const screen = route.screen;
   const body =
     screen === "today"
-      ? html`<${Today} ctx=${ctx} scope=${scopes.today} setScope=${(/** @type {Scope} */ s) => setScopes({ ...scopes, today: s })}
+      ? html`<${Today} ctx=${ctx} scope=${todayScope} setScope=${(/** @type {Scope} */ s) => setUi("todayScope", s)}
           meetings=${todayData?.meetings ?? []} later=${calendarData?.meetings ?? []} inbox=${inboxCount} loaded=${!!tasksData}
           stack=${stack} calendar=${todayData?.calendar !== false} note=${todayData?.note} truncated=${!!tasksData?.truncated} />`
       : screen === "tasks"

@@ -56,6 +56,7 @@
   - [0024 Hand-off amendments](adr/0024-hand-off-amendments.md)
   - [0025 Hand off to another machine](adr/0025-hand-off-to-other-machines.md)
   - [0026 Time tracking from Toggl](adr/0026-time-tracking-from-toggl.md)
+  - [0027 The Today widget](adr/0027-today-widget.md)
 - [Open questions](open-questions.md)
 
 # Background

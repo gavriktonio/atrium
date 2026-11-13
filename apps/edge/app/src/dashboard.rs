@@ -54,14 +54,22 @@ impl Sink for EventSink {
     fn views_changed(&self, keys: &[ViewKey]) {
         let names: Vec<String> = keys.iter().map(ViewKey::name).collect();
         let _ = self.0.emit("views:changed", names);
+        #[cfg(target_os = "macos")]
+        crate::widget::changed(&self.0);
     }
 
     fn write_settled(&self, settled: &Settled) {
         let _ = self.0.emit("write:settled", settled);
+        #[cfg(target_os = "macos")]
+        if !settled.ok {
+            crate::widget::refused(&self.0, &settled.target);
+        }
     }
 
     fn connection_changed(&self, connection: &Connection) {
         let _ = self.0.emit("connection:changed", connection);
+        #[cfg(target_os = "macos")]
+        crate::widget::changed(&self.0);
     }
 
     fn handoff_changed(&self, job: i64, machine: &str, state: HandoffJobState, task: &str) {
@@ -291,6 +299,8 @@ pub fn dash_prefs(app: AppHandle) -> Prefs {
 pub fn dash_save_prefs(app: AppHandle, prefs: Prefs) -> Result<Prefs, String> {
     let saved = state(&app).prefs.save(prefs).map_err(|e| e.to_string())?;
     let _ = app.emit("prefs:changed", &saved);
+    #[cfg(target_os = "macos")]
+    crate::widget::changed(&app);
     Ok(saved)
 }
 

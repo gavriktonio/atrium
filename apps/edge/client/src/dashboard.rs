@@ -169,6 +169,11 @@ impl Dashboard {
         self.store.view(key)
     }
 
+    /// The views in the cache.
+    pub fn keys(&self) -> Vec<ViewKey> {
+        self.store.keys()
+    }
+
     pub fn connection(&self) -> Connection {
         self.connection.lock().expect("connection lock").clone()
     }

@@ -23,6 +23,8 @@ mod machine;
 #[cfg(desktop)]
 mod probe;
 mod token;
+#[cfg(target_os = "macos")]
+mod widget;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +50,7 @@ fn dash(app: &AppHandle) -> Arc<Dashboard> {
 fn handle_link(app: &AppHandle, url: &str) {
     match link::parse(url) {
         Ok(link::Link::Open) => dashboard::show(app),
+        Ok(link::Link::OpenAt(route)) => dashboard::show_at(app, Some(&route)),
         Ok(link::Link::Pair { hub, token }) => {
             dashboard::show(app);
             let app = app.clone();
@@ -193,6 +196,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         prefs,
     });
     tauri::async_runtime::spawn(dash.run_live());
+    #[cfg(target_os = "macos")]
+    widget::setup(app.handle(), &data_dir);
     #[cfg(desktop)]
     machine::setup(app.handle(), &data_dir);
 
@@ -213,9 +218,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let links = handle.clone();
     handle.deep_link().on_open_url(move |event| {
-        for url in event.urls() {
-            handle_link(&links, url.as_str());
-        }
+        // Handled on a later turn of the event loop: macOS calls this inside
+        // its open-URL event, where opening the dashboard window deadlocks
+        // the app (the widget's links open it). On the main thread
+        // `run_on_main_thread` would run at once, so it is sent from a task.
+        let urls: Vec<String> = event.urls().iter().map(|u| u.to_string()).collect();
+        let app = links.clone();
+        tauri::async_runtime::spawn(async move {
+            let main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                for url in &urls {
+                    handle_link(&main, url);
+                }
+            });
+        });
     });
     if let Ok(Some(urls)) = handle.deep_link().get_current() {
         for url in urls {

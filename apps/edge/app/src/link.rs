@@ -8,6 +8,8 @@
 //!   capture): start a chat about the selection or the given text.
 //! - `atrium://review`: open the next pending suggestion.
 //! - `atrium://open`: open the dashboard.
+//! - `atrium://open?screen=today`, `atrium://open?task=<ref>`: open it on a
+//!   screen, or on a task (the Today widget's taps).
 //! - `atrium://pair?hub=…&token=…`: connect this device to a hub, from the
 //!   QR code `atrium-hub token create --qr` prints.
 
@@ -26,6 +28,8 @@ pub enum Link {
     ChatText(Frontmost, Selection),
     Review,
     Open,
+    /// Open the dashboard on a route (`today`, `task/<ref>`).
+    OpenAt(String),
     Pair {
         hub: String,
         token: String,
@@ -75,7 +79,15 @@ pub fn parse(link: &str) -> Result<Link, String> {
             Some((front, sel)) => Link::ChatText(front, sel),
         }),
         "review" => Ok(Link::Review),
-        "open" => Ok(Link::Open),
+        "open" => Ok(match (get("task"), get("screen")) {
+            (Some(task), _) => {
+                let encoded: String =
+                    url::form_urlencoded::byte_serialize(task.as_bytes()).collect();
+                Link::OpenAt(format!("task/{encoded}"))
+            }
+            (None, Some(s)) if s.bytes().all(|b| b.is_ascii_lowercase()) => Link::OpenAt(s),
+            _ => Link::Open,
+        }),
         "pair" => {
             let hub = get("hub").ok_or("the pairing link has no hub")?;
             let token = get("token").ok_or("the pairing link has no token")?;
@@ -135,6 +147,15 @@ mod tests {
             }
         );
         assert_eq!(parse("atrium://open").unwrap(), Link::Open);
+        assert_eq!(
+            parse("atrium://open?screen=today").unwrap(),
+            Link::OpenAt("today".into())
+        );
+        assert_eq!(
+            parse("atrium://open?task=notion%3Awork%3Ad1%3Apage").unwrap(),
+            Link::OpenAt("task/notion%3Awork%3Ad1%3Apage".into())
+        );
+        assert_eq!(parse("atrium://open?screen=..%2Fx").unwrap(), Link::Open);
         assert!(parse("atrium://pair?hub=http%3A%2F%2Fh").is_err());
         assert!(parse("atrium://pair?hub=file%3A%2F%2F%2Fetc&token=t").is_err());
     }

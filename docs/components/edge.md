@@ -15,7 +15,7 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
 | Status | macOS capture, form, offline queue, links, the redesigned dashboard and Start chat (T3) done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
@@ -180,7 +180,8 @@ with `ask` shows macOS's prompt and opens System Settings. The menu bar's
 ### Preferences
 How projects are shown (alias, icon, colour, group) and the display
 settings (theme, rows, Today's sections, week start, calendars shown, the
-project filter) are read and saved with `dash_prefs` and
+project filter and Today's Mine / Others / Everyone, both shared with the
+[Today widget](#the-today-widget)) are read and saved with `dash_prefs` and
 `dash_save_prefs` (`prefs:changed` follows). They live in `prefs.json`
 in the app's data folder, behind the `PrefsStore` trait
 (`client/src/prefs.rs`), until the hub can store them for every device
@@ -250,6 +251,83 @@ Scan the QR code with the phone's camera, or paste the
 hub and the token, then keeps the token in the keychain (macOS, Windows)
 or in its private data folder (Android). The phone reaches the hub through
 the Tailscale app.
+
+## The Today widget
+
+A desktop widget on macOS 14 and later, in medium, large and extra large
+([ADR 0027](../adr/0027-today-widget.md)). On the medium one, on the left is the day: the
+weekday, the date, and the next two or three calendar entries still to
+come or running, with a countdown to the next one. On the right are the
+first three tasks of Today's lists: overdue, due today, in progress, then
+up next (high-priority to-dos without a date). Each row has its status
+icon, its project's colour, the title, "Overdue" or "Today", and "d/n" on a
+parent task. With no entries left today, or without calendar access, the
+date moves into a header line and four tasks fill the width, each with its
+project. The footer has "+N more", "as of HH:MM" when the data is old, and
+two chips for the filter: one cycles Everything → each account → each
+group of projects, the other switches between Mine and Everyone. The
+filter is the app's own: the window's project filter and Today's Mine /
+Others / Everyone (`ui.focus` and `ui.todayScope` in the
+[preferences](#preferences)), shown the same in the window and every
+widget. A filter picked in the window that is none of the widget's steps
+(some projects one by one) shows on the widget under the window's name
+for it, and the chip goes on from there.
+
+The large widget puts the date and the chips in a header line, the next
+three entries side by side under it (one alone takes the whole width),
+and the tasks with their project below. The extra large one is the
+medium layout with room: five entries in the day column and the tasks
+with their project. Without entries left, both show the tasks across the
+width. How many tasks show depends on the height macOS gives the widget
+(up to eight); in the day column, one or two entries let their titles
+wrap.
+
+Taps:
+- On a status icon: steps the task (To do → In progress → Done). A task
+  finished from the widget stays struck through in its place for 15
+  minutes, and a second tap takes it back. A parent task's icon opens it.
+- On a row: opens the task in the app (`atrium://open?task=<ref>`).
+- Anywhere else: opens Today (`atrium://open?screen=today`).
+
+```mermaid
+sequenceDiagram
+  participant W as Widget (WidgetKit extension)
+  participant F as widget/ in the app's data folder
+  participant A as App (Rust)
+  participant H as Hub
+  A->>F: today.json (every filter's board, Mine and Everyone)
+  A->>W: reload (libAtriumWidget.dylib → WidgetCenter)
+  W->>F: read today.json, state.json, actions/
+  Note over W: a chip tap writes state.json and redraws at once
+  W->>F: then a Darwin notification
+  A->>F: takes the choice into prefs.json (the window follows), today.json names it
+  W->>F: icon tap: actions/<n>.json, then a Darwin notification
+  W->>W: redraws with the tap applied
+  A->>F: takes the tap
+  A->>H: PATCH /v1/tasks/{ref} (queued write, idempotency key)
+  A->>F: today.json again, then a reload
+```
+
+- What the widget shows is worked out in `client/src/widget.rs`, with the
+  rules of Today (`ui/app/today.js`, `ui/app/model.js`); the app's side is
+  in `app/src/widget.rs`. The Swift code (`widget/macos/`) only draws the
+  snapshot.
+- The extension is sandboxed and reaches only
+  `~/Library/Application Support/dev.atrium.edge/widget/`, by a temporary
+  exception in its entitlements. Without a signing team there is no App
+  Group, and a build with another identifier would need another path.
+- The app writes the snapshot a second after the views, the connection or
+  the preferences change, and once a minute. It asks WidgetKit to reload
+  only when what the widget shows has changed, at most every 20 seconds,
+  and at once after a tap. The widget redraws every minute for the
+  countdown and reads the snapshot again after 15 minutes.
+- When the app is not running, the widget keeps its last snapshot and says
+  "as of"; taps wait in `actions/` until the app starts. Not paired, it
+  says "Open Atrium to connect".
+- In the dimmed desktop rendering, colour drops away: labels get outlines,
+  done tasks stay struck through, and the icons keep their shape and fill.
+
+Building and installing it: [App README](../../apps/edge/README.md#the-today-widget).
 
 ## A capture, end to end
 

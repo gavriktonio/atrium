@@ -11,6 +11,7 @@
 //!   the hub's live events.
 //! - [`prefs`]: how projects are shown (aliases, icons, groups) and the
 //!   dashboard's display settings. Archiving is on the hub.
+//! - [`widget`]: what the Today widget shows, and its taps as writes.
 
 pub mod chat;
 mod dashboard;
@@ -20,6 +21,7 @@ mod queue;
 mod settings;
 pub mod store;
 pub mod views;
+pub mod widget;
 pub mod writes;
 
 pub use atrium_client::{ClientError, HubClient};

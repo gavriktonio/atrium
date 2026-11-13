@@ -14,6 +14,7 @@ whole app. Tracks M3 and M6; see ADR 0005, 0009, 0013, 0014 and 0018, and
 | `client/` (`atrium-edge-client`) | dashboard store, write queue and live sync; capture queue, settings; the hub API client comes from `crates/client` (`atrium-client`) | any OS |
 | `app/` (`atrium-edge`) | Tauri shell: windows, commands, `atrium://` links; tray and hotkey on the desktop | macOS, Windows, Android |
 | `ui/` | the dashboard (`app.html`, `app/`), the form (`index.html`) and the chat popup (`chat.html`); no build step | |
+| `widget/macos/` | the Today widget (WidgetKit, SwiftUI) and the small library the app loads to reload it; `build.sh` | macOS 14, Swift (Command Line Tools) |
 | `dev/fake_hub.py` | a fake hub with invented data, for development and the emulator | Python 3 |
 
 ## How a capture works
@@ -78,6 +79,48 @@ Archiving a project is kept on the hub, so every device hides it
 4. **Accessibility**: allow Atrium in System Settings → Privacy & Security
    → Accessibility. The app asks on first run; Settings → Capture and keys
    shows whether it is allowed and opens System Settings.
+
+## The Today widget
+A desktop widget on macOS 14 and later, medium, large or extra large (ADR 0027, and
+[how it works](../../docs/components/edge.md#the-today-widget)). It is a
+WidgetKit extension, built with `swiftc` from the Command Line Tools, so
+Xcode is not needed. `cargo tauri build` does not build it; embed it into
+the built app, which also signs the app:
+```sh
+(cd apps/edge/app && cargo tauri build --bundles app)
+apps/edge/widget/macos/build.sh embed target/release/bundle/macos/Atrium.app
+```
+`build.sh embed` puts `AtriumWidget.appex` into `Contents/PlugIns` and
+`libAtriumWidget.dylib` into `Contents/Frameworks`, then signs the
+extension (with `Widget.entitlements`), the library and the app, with
+`APPLE_SIGNING_IDENTITY` or ad hoc.
+
+To install, quit Atrium (menu bar → Quit), replace `/Applications/Atrium.app`
+with the new one and open it. Its data folder and the keychain entry stay
+as they are, so it keeps its pairing. Then check that macOS has registered
+the widget: `pluginkit -m -p com.apple.widgetkit-extension | grep atrium`
+should list `dev.atrium.edge.widget`. To add the widget, right-click the
+desktop → **Edit Widgets…**, search for Atrium, and drag **Today** (in the size you want)
+onto the desktop or into Notification Center.
+
+- The extension is sandboxed and reads only
+  `~/Library/Application Support/dev.atrium.edge/widget/`, where the app
+  writes `today.json`. A build with another identifier (`dev.atrium.edge-dev`)
+  shows "Open Atrium to connect", because its data is in another folder.
+- `build.sh preview [today.json] [out-dir]` draws the widget to PNGs (light,
+  dark and dimmed; each layout and state) without WidgetKit. With `-` it
+  uses invented data. To try your own data,
+  `cargo run -p atrium-edge-client --example widget -- ~/Library/Application\ Support/dev.atrium.edge > /tmp/today.json`
+  prints the snapshot the app would write. It holds real task titles, so
+  keep it out of the repository.
+- The App Intents metadata (`Resources/Metadata.appintents`) is written by
+  hand, since `appintentsmetadataprocessor` comes only with Xcode. Change
+  it with the intents in `Sources/Intents.swift`; the build fails when an
+  intent's type is missing from either.
+- If the widget does not appear in the gallery, open Atrium once from
+  Finder and run `pluginkit -a /Applications/Atrium.app/Contents/PlugIns/AtriumWidget.appex`.
+  Its log is in Console under the process `AtriumWidget`, and `chronod`
+  logs what WidgetKit does with it.
 
 ## Android
 Needs a JDK 17, the Android SDK (platform, build-tools) and the NDK, with

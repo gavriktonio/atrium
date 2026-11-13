@@ -20,7 +20,8 @@ connectors/toggl   Toggl Track connector, read-only, for time tracking (M7, ADR 
 apps/hub           the VPS service: API, MCP, sync, deploy (track M0); ops.rs is the API contract (ADR 0012)
 apps/cli           the `atrium` CLI: the API from a shell, for agents and scripts
 apps/edge          the Atrium app (M3, M6; ADR 0009, 0013): dashboard on desktop and Android, menu bar capture;
-                   capture/ (OS backends), client/ (store, queues, sync), app/ (Tauri 2), ui/, dev/fake_hub.py
+                   capture/ (OS backends), client/ (store, queues, sync), app/ (Tauri 2), ui/, dev/fake_hub.py,
+                   widget/macos (the Today widget, WidgetKit; ADR 0027)
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
 integrations/      agent skills, client snippets for the MCP server (M4), the Pi extension for chats

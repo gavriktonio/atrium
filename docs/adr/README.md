@@ -33,6 +33,7 @@ that explain why.
 | [0024](0024-hand-off-amendments.md) | Hand-off doesn't bring T3 forward; tasks without a folder run in T3's No project; agents name tasks by title linked to Notion, not by key (first message, skill, MCP instructions, a `url` column in the CLI's tables) | Accepted, amends 0023 | [Hand off to T3](../handoff.md), [Client and CLI](../components/cli.md) |
 | [0025](0025-hand-off-to-other-machines.md) | Hand off to any machine through the hub: desktops report their models and repositories, projects name a repository on the hub, the popup (on any device) picks a machine, defaulting to the one you are on; other machines get a job | Accepted, builds on 0023 and 0024 | [Hand off to T3](../handoff.md) |
 | [0026](0026-time-tracking-from-toggl.md) | Toggl → Notion time tracking moves from Hermes into a hub job with the same rules: changes since a cursor plus a 14-day window every 30 minutes, 30 days once a week instead of a separate check; writes through the outbox, a mirror for `time_entries.*`; the webhook relay is not moved | Accepted, builds on 0004 | [Time tracking](../components/time-tracking.md) |
+| [0027](0027-today-widget.md) | The Today widget (macOS, Android later): Rust builds a snapshot of every filter's board from the dashboard's views; the sandboxed WidgetKit extension draws it and hands taps back as files in the app's data folder (no App Group without a signing team); taps are the app's queued writes; a Swift library in the app reloads the widget | Accepted, builds on 0013, 0018 and 0022 | [Atrium app](../components/edge.md#the-today-widget) |
 
 ```mermaid
 flowchart LR
@@ -52,6 +53,7 @@ flowchart LR
   a17 -- "amended by" --> a21["0021 rich page bodies,<br/>block editor"]
   a13 --> a18["0018 dashboard redesign"]
   a17 & a18 --> a22["0022 task sizes,<br/>subtasks"]
+  a13 & a18 & a22 --> a27["0027 Today widget"]
   a18 -- "amended by" --> a19["0019 delete, move,<br/>app settings"]
   a18 -- "amended by" --> a20["0020 archived projects<br/>on the hub"]
   a1["0001 systems of record"] -- "amended by" --> a16["0016 calendars,<br/>Google projection"]
