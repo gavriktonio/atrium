@@ -480,7 +480,7 @@ async fn writable_entry(api: &Api, p: &Principal, r: &str) -> Result<Event> {
         .ok_or_else(|| Error::NotFound(format!("no calendar entry {r}")))?;
     if !api.calendars.event_writable(&current) {
         return Err(Error::Conflict(
-            "this entry cannot be changed from Atrium: its calendar is read-only, it repeats, or someone else organises it".into(),
+            "this entry cannot be changed from Atrium: its calendar is read-only, or someone else organises it".into(),
         ));
     }
     Ok(current)

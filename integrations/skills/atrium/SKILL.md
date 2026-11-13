@@ -161,8 +161,8 @@ need updating or are out of date:
   `timezone` that `atrium today` returns), or `--date` for all-day ones.
   Project meetings go in the project's Notion calendar, personal
   appointments in the Google calendar. Nobody is invited. Only entries with
-  `writable: true` can be changed (not recurring Google events or other
-  people's invitations). Set `--kind`, `--project`, `--attendee` and
+  `writable: true` can be changed (not other people's invitations); an
+  entry with `repeats: true` changes for that occurrence only. Set `--kind`, `--project`, `--attendee` and
   `--location` only when `atrium calendars` lists them in the calendar's
   `fields`.
 - Read-only databases refuse writes (exit 2): say so and offer a suggestion

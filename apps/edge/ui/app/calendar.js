@@ -3,7 +3,9 @@
 // Calendar screen (Week with hours, Month as a grid, Agenda as a list),
 // one entry's pane (edit, delete) and the New entry sheet. Times are
 // instants from the hub, shown in the device's time; new times are sent
-// with the device's offset and time zone.
+// with the device's offset and time zone. In Week, an entry you can change
+// drags to another time or day, and its top and bottom edges drag to a new
+// start or end; in Month and the all-day row, entries drag to another day.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { api, message } from "./bridge.js";
@@ -90,8 +92,39 @@ function layout(ctx, list, day) {
 
 /** @typedef {ReturnType<typeof layout>[number]} Placed */
 
-/** One timed entry in a column. @param {{ e: Placed, h0: number, hh: number, gutter: number, ctx: Ctx }} p */
-function Block({ e, h0, hh, gutter, ctx }) {
+/** Minutes a dragged time snaps to. */
+const SNAP = 15;
+
+/**
+ * An entry being dragged in Week: moved (`dd` days, `dm` minutes) or one
+ * edge pulled `dm` minutes; `done` once dropped, until the change shows.
+ * @typedef {{ ref: string, mode: "move"|"start"|"end", dd: number, dm: number, done?: boolean }} Drag
+ */
+
+/** `at` moved by days and minutes on the device's clock. @param {string} at @param {number} days @param {number} mins */
+const shift = (at, days, mins) => {
+  const d = new Date(at);
+  d.setDate(d.getDate() + days);
+  d.setMinutes(d.getMinutes() + mins);
+  return d.toISOString();
+};
+
+/** The entry as the drag would leave it. @param {MeetingItem} m @param {Drag} g @returns {MeetingItem} */
+function dragged(m, g) {
+  const span = Date.parse(m.end) - Date.parse(m.start);
+  if (g.mode === "start") {
+    const start = shift(m.start, 0, Math.min(g.dm, span / 60000 - SNAP));
+    return { ...m, start };
+  }
+  if (g.mode === "end") return { ...m, end: shift(m.end, 0, Math.max(g.dm, SNAP - span / 60000)) };
+  return { ...m, start: shift(m.start, g.dd, g.dm), end: shift(m.end, g.dd, g.dm) };
+}
+
+/** The change that moves a timed entry to `to`'s times. @param {MeetingItem} to @returns {UpdateMeetingRequest} */
+const timesOf = (to) => ({ start: withOffset(localInput(to.start)), end: withOffset(localInput(to.end)), timezone: deviceZone() });
+
+/** One timed entry in a column; `grab` makes it draggable. @param {{ e: Placed, h0: number, hh: number, gutter: number, ctx: Ctx, grab?: (ev: PointerEvent, m: MeetingItem) => void, dragging?: boolean }} p */
+function Block({ e, h0, hh, gutter, ctx, grab, dragging }) {
   const { m } = e;
   const top = ((e.sm - h0 * 60) / 60) * hh;
   const h = Math.max(20, ((e.em - e.sm) / 60) * hh - 2);
@@ -99,10 +132,11 @@ function Block({ e, h0, hh, gutter, ctx }) {
   const pos = e.back
     ? `left:${gutter}px;right:0`
     : `left:calc(${gutter}px + (100% - ${gutter}px) * ${e.col / e.n} + ${e.hasBack ? 12 : 0}px);width:calc((100% - ${gutter}px) * ${1 / e.n} - ${e.hasBack ? 15 : 3}px)`;
-  return html`<button class=${`ev${h < 36 ? " short" : ""}${isPast(m) ? " past" : ""}${e.back ? " back" : ""}${sel ? " sel" : ""}`}
-      style=${`--c:${pcolor(ctx.m, m.project)};top:${top}px;height:${h}px;${pos};z-index:${e.back ? 1 : 2}`}
-      title=${m.title} onClick=${() => ctx.select({ kind: "meeting", ref: m.ref })}>
+  return html`<button class=${`ev${h < 36 ? " short" : ""}${isPast(m) ? " past" : ""}${e.back ? " back" : ""}${sel ? " sel" : ""}${grab ? " grab" : ""}${dragging ? " dragging" : ""}`}
+      style=${`--c:${pcolor(ctx.m, m.project)};top:${top}px;height:${h}px;${pos};z-index:${dragging ? 4 : e.back ? 1 : 2}`}
+      title=${m.title} onClick=${() => ctx.select({ kind: "meeting", ref: m.ref })} onPointerDown=${grab && ((/** @type {PointerEvent} */ ev) => grab(ev, m))}>
     <b>${m.title}</b><span>${clock(m.start)} – ${clock(m.end)}${m.location && h >= 50 ? ` · ${m.location.split(",")[0]}` : ""}</span>
+    ${grab && html`<i class="rz top" data-rz="start"></i><i class="rz bot" data-rz="end"></i>`}
   </button>`;
 }
 
@@ -153,18 +187,52 @@ function TaskChip({ t, ctx, style }) {
   </div>`;
 }
 
-/** Drop a dragged task here to move its date. @param {Ctx} ctx @param {string} day */
-function dropDay(ctx, day) {
+/** The drag data of an entry dragged from `day`. */
+const MEETING_DRAG = "text/x-atrium-meeting";
+
+/** Lets an entry be dragged to another day (Month, the all-day row). @param {MeetingItem} m @param {string} day */
+const dragMeeting = (m, day) =>
+  m.writable
+    ? { draggable: true, onDragStart: (/** @type {DragEvent} */ e) => e.dataTransfer?.setData(MEETING_DRAG, JSON.stringify({ ref: m.ref, day })) }
+    : {};
+
+/** Moves an entry by whole days, keeping its times. @param {Ctx} ctx @param {MeetingItem} m @param {number} n */
+function moveDays(ctx, m, n) {
+  if (!n) return;
+  if (m.all_day) {
+    const d = addDays(m.start_date, n);
+    return ctx.updateMeeting(m, { date: d }, `Moved to ${shortDate(d)}: ${short(m.title, 28)}`);
+  }
+  const to = dragged(m, { ref: m.ref, mode: "move", dd: n, dm: 0 });
+  ctx.updateMeeting(m, timesOf(to), `Moved to ${shortDate(localInput(to.start).slice(0, 10))}: ${short(m.title, 28)}`);
+}
+
+/**
+ * Drop a dragged task here to move its date, or a dragged entry to move
+ * it to this day.
+ * @param {Ctx} ctx @param {string} day @param {(ref: string) => MeetingItem|undefined} [find]
+ */
+function dropDay(ctx, day, find) {
+  /** @param {DragEvent} e */
+  const takes = (e) => !!e.dataTransfer?.types.includes("text/x-atrium-task") || (!!find && !!e.dataTransfer?.types.includes(MEETING_DRAG));
   return {
     "data-drop": day,
     onDragOver: (/** @type {DragEvent} */ e) => {
-      if (!e.dataTransfer?.types.includes("text/x-atrium-task")) return;
+      if (!takes(e)) return;
       e.preventDefault();
       /** @type {HTMLElement} */ (e.currentTarget).classList.add("over");
     },
     onDragLeave: (/** @type {DragEvent} */ e) => /** @type {HTMLElement} */ (e.currentTarget).classList.remove("over"),
     onDrop: (/** @type {DragEvent} */ e) => {
       /** @type {HTMLElement} */ (e.currentTarget).classList.remove("over");
+      const md = find && e.dataTransfer?.getData(MEETING_DRAG);
+      if (md) {
+        e.preventDefault();
+        const { ref, day: from } = JSON.parse(md);
+        const x = find(ref);
+        if (x) moveDays(ctx, x, dnum(day) - dnum(from));
+        return;
+      }
       const ref = e.dataTransfer?.getData("text/x-atrium-task");
       const t = ref && ctx.m.task(ref);
       if (!t || t.due === day) return;
@@ -172,6 +240,116 @@ function dropDay(ctx, day) {
       ctx.change(t, { due: day }, `Due ${shortDate(day)}: ${short(t.title, 28)}`);
     },
   };
+}
+
+/**
+ * Dragging timed entries in Week's columns: a press on an entry, then a
+ * move past a few pixels (or, by touch, a long press) starts a drag; the
+ * drop sends the new times. Esc cancels.
+ * @param {Ctx} ctx @param {MeetingItem[]} meetings @param {number} hh
+ */
+function useWeekDrag(ctx, meetings, hh) {
+  const [drag, setDrag] = useState(/** @type {Drag|null} */ (null));
+  // A dropped entry keeps its new place until the change shows in the list.
+  useEffect(() => {
+    if (!drag?.done) return;
+    const t = setTimeout(() => setDrag(null), 4000);
+    return () => clearTimeout(t);
+  }, [drag?.done]);
+  useEffect(() => {
+    if (drag?.done) setDrag(null);
+  }, [meetings]);
+  /** @param {PointerEvent} ev @param {MeetingItem} m */
+  const grab = (ev, m) => {
+    if (ev.button !== 0 || drag) return;
+    const el = /** @type {HTMLElement} */ (ev.currentTarget);
+    const cols = [...(el.closest(".wkb")?.querySelectorAll(".wkc") ?? [])].map((c) => c.getBoundingClientRect());
+    /** @param {number} x */
+    const col = (x) => {
+      const i = cols.findIndex((r) => x < r.right);
+      return i < 0 ? cols.length - 1 : i;
+    };
+    const mode = /** @type {Drag["mode"]} */ (/** @type {HTMLElement} */ (ev.target).dataset?.rz ?? "move");
+    const x0 = ev.clientX;
+    const y0 = ev.clientY;
+    const c0 = col(x0);
+    const touch = ev.pointerType === "touch";
+    let live = false;
+    /** @type {Drag} */
+    let g = { ref: m.ref, mode, dd: 0, dm: 0 };
+    const start = () => {
+      live = true;
+      setDrag(g);
+    };
+    const press = touch ? setTimeout(() => (start(), navigator.vibrate?.(10)), 350) : 0;
+    /** @param {PointerEvent} e */
+    const onMove = (e) => {
+      if (e.pointerId !== ev.pointerId) return;
+      if (!live) {
+        if (Math.hypot(e.clientX - x0, e.clientY - y0) < (touch ? 8 : 4)) return;
+        // A touch that moves before the long press scrolls instead.
+        if (touch) return end();
+        start();
+      }
+      const dm = Math.round(((e.clientY - y0) / hh) * (60 / SNAP)) * SNAP;
+      const dd = mode === "move" ? col(e.clientX) - c0 : 0;
+      if (dm !== g.dm || dd !== g.dd) setDrag((g = { ...g, dm, dd }));
+    };
+    /** @param {PointerEvent} e */
+    const onUp = (e) => {
+      if (e.pointerId !== ev.pointerId) return;
+      const was = live;
+      end();
+      if (!was) return;
+      // The click that ends a drag does not open the entry.
+      window.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+      if (!g.dm && !g.dd) return setDrag(null);
+      const to = dragged(m, g);
+      setDrag({ ...g, done: true });
+      const span = `${clock(to.start)} – ${clock(to.end)}`;
+      ctx.updateMeeting(m, timesOf(to), g.dd ? `Moved to ${shortDate(localInput(to.start).slice(0, 10))}, ${span}` : `Now ${span}`);
+    };
+    /** @param {Event} e */
+    const swallow = (e) => e.stopPropagation();
+    /** @param {KeyboardEvent} e */
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      end();
+      setDrag(null);
+    };
+    /** @param {TouchEvent} e */
+    const noScroll = (e) => live && e.cancelable && e.preventDefault();
+    /** @param {Event} e */
+    const noMenu = (e) => e.preventDefault();
+    const end = () => {
+      clearTimeout(press);
+      live = false;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("touchmove", noScroll);
+      window.removeEventListener("contextmenu", noMenu);
+    };
+    /** @param {PointerEvent} e */
+    const cancel = (e) => {
+      if (e.pointerId !== ev.pointerId) return;
+      end();
+      setDrag(null);
+    };
+    if (!touch) ev.preventDefault();
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("touchmove", noScroll, { passive: false });
+    if (touch) window.addEventListener("contextmenu", noMenu);
+  };
+  /** The list with the dragged entry where the drag puts it. @param {MeetingItem[]} list */
+  const place = (list) => (drag ? list.map((x) => (x.ref === drag.ref ? dragged(x, drag) : x)) : list);
+  return { drag, grab, place };
 }
 
 /**
@@ -183,6 +361,10 @@ export function Calendar({ ctx, meetings, loaded, available, cal, setCal, trunca
   const narrow = ctx.tier === "narrow";
   const today = m.today;
   const list = visible(ctx, meetings);
+  /** @param {string} ref */
+  const find = (ref) => list.find((x) => x.ref === ref);
+  const hh = 38;
+  const { drag, grab, place } = useWeekDrag(ctx, meetings, hh);
   const mode = narrow ? (cal.mode === "month" ? "month" : "agenda") : cal.mode;
   const unit = mode === "month" ? "month" : "week";
   const wk = weekOf(ctx, cal.week);
@@ -221,7 +403,6 @@ export function Calendar({ ctx, meetings, loaded, available, cal, setCal, trunca
   /** @type {unknown} */
   let body;
   if (mode === "week") {
-    const hh = 38;
     const h0 = 7;
     const h1 = 22;
     const allday = list.filter((x) => x.all_day && x.start_date <= last && x.end_date >= wk);
@@ -233,24 +414,26 @@ export function Calendar({ ctx, meetings, loaded, available, cal, setCal, trunca
     const hrs = [];
     for (let h = h0 + 1; h < h1; h++) hrs.push(html`<span key=${h} style=${`top:${(h - h0) * hh}px`}>${String(h).padStart(2, "0")}:00</span>`);
     body = html`<div class="wk">
-        <div class="wkh"><span></span>${days.map((d) => html`<div key=${d} class=${`d${d === today ? " today" : ""}`} ...${dropDay(ctx, d)}><span class="caps">${WD[dow(d)]}</span><b>${dom(d)}</b></div>`)}</div>
+        <div class="wkh"><span></span>${days.map((d) => html`<div key=${d} class=${`d${d === today ? " today" : ""}`} ...${dropDay(ctx, d, find)}><span class="caps">${WD[dow(d)]}</span><b>${dom(d)}</b></div>`)}</div>
         <div class="wka"><span class="lab">all day</span>
           ${allday.map((x) => {
             const a = Math.max(0, dnum(x.start_date) - dnum(wk));
             const b = Math.min(6, dnum(x.end_date) - dnum(wk));
-            return html`<button key=${x.ref} class="adchip" style=${`--c:${pcolor(m, x.project)};grid-column:${a + 2} / span ${b - a + 1}`} onClick=${() => ctx.select({ kind: "meeting", ref: x.ref })}>${x.title}</button>`;
+            return html`<button key=${x.ref} class="adchip" style=${`--c:${pcolor(m, x.project)};grid-column:${a + 2} / span ${b - a + 1}`} ...${dragMeeting(x, x.start_date)}
+              onClick=${() => ctx.select({ kind: "meeting", ref: x.ref })}>${x.title}</button>`;
           })}
           ${days.map((d, i) => due.filter((t) => t.due === d).map((t) => html`<${TaskChip} key=${t.ref} t=${t} ctx=${ctx} style=${`grid-column:${i + 2}`} />`))}
         </div>
         <div class="wkb" style=${`--hh:${hh}px;height:${(h1 - h0) * hh}px`}>
           <div class="hrs">${hrs}</div>
-          ${days.map((d) => html`<div key=${d} class=${`wkc${d === today ? " today" : ""}`} ...${dropDay(ctx, d)}>
-            ${layout(ctx, meetingsOn(list, d), d).map((e) => html`<${Block} key=${e.m.ref} e=${e} h0=${h0} hh=${hh} gutter=${0} ctx=${ctx} />`)}
+          ${days.map((d) => html`<div key=${d} class=${`wkc${d === today ? " today" : ""}`} ...${dropDay(ctx, d, find)}>
+            ${layout(ctx, meetingsOn(place(list), d), d).map((e) => html`<${Block} key=${e.m.ref} e=${e} h0=${h0} hh=${hh} gutter=${0} ctx=${ctx}
+              grab=${e.m.writable ? grab : undefined} dragging=${drag?.ref === e.m.ref} />`)}
             ${d === today && now >= h0 * 60 && now <= h1 * 60 && html`<div class="nowl" style=${`top:${((now - h0 * 60) / 60) * hh}px`}></div>`}
           </div>`)}
         </div>
       </div>
-      <p class="none" style="margin-top:10px">${ctx.ui.calTasks === false ? "" : "Your tasks with a due date sit in the all-day row. Drag one to another day to move its date."}</p>`;
+      <p class="none" style="margin-top:10px">Drag an entry to another time or day, or its top or bottom edge to change when it starts or ends.${ctx.ui.calTasks === false ? "" : " Your tasks with a due date sit in the all-day row; drag one to another day to move its date."}</p>`;
   } else if (mode === "month") {
     const mid = addDays(wk, 3);
     const y = +mid.slice(0, 4);
@@ -279,13 +462,13 @@ export function Calendar({ ctx, meetings, loaded, available, cal, setCal, trunca
       }
       const items = [
         ...ms.map((x) => html`<button key=${x.ref} class=${`moe${x.all_day ? " ad" : ""}${isBack(ctx, x) ? " back" : ""}${isPast(x) ? " past" : ""}${ctx.sel?.kind === "meeting" && ctx.sel.ref === x.ref ? " sel" : ""}`}
-            style=${`--c:${pcolor(m, x.project)}`} title=${`${x.title}${x.all_day ? "" : `, ${clock(x.start)} – ${clock(x.end)}`}`}
+            style=${`--c:${pcolor(m, x.project)}`} title=${`${x.title}${x.all_day ? "" : `, ${clock(x.start)} – ${clock(x.end)}`}`} ...${dragMeeting(x, d)}
             onClick=${() => ctx.select({ kind: "meeting", ref: x.ref })}>${x.all_day ? null : html`<time>${clock(x.start)}</time>`}<span>${x.title}</span></button>`),
         ...ts.map((t) => html`<${TaskChip} key=${t.ref} t=${t} ctx=${ctx} />`),
       ];
       const room = 4;
       const more = items.length - room;
-      return html`<div key=${d} class=${cls} ...${dropDay(ctx, d)}>
+      return html`<div key=${d} class=${cls} ...${dropDay(ctx, d, find)}>
         <button class="mod" onClick=${() => openWeek(d)} title=${`Open the week of ${shortDate(d)}`}>${dom(d) === 1 || d === g0 ? `${dom(d)} ${MO[mon(d)]}` : dom(d)}</button>
         ${items.slice(0, more > 0 ? room - 1 : room)}
         ${more > 0 && html`<button class="momore" onClick=${() => openWeek(d)}>${more + 1} more</button>`}
@@ -315,7 +498,7 @@ export function Calendar({ ctx, meetings, loaded, available, cal, setCal, trunca
             ${pts.length > 0 && html`<div class="sheet" style="margin-top:6px">${pts.map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} hideMe />`)}</div>`}
             ${!pms.length && !pts.length && html`<${None}>Nothing on this day.<//>`}
           </div>`
-        : html`<p class="none" style="margin-top:10px">Drag a task to another day to move its date. A day's number, or a week's number on the left, opens that week.</p>`}`;
+        : html`<p class="none" style="margin-top:10px">Drag an entry or a task to another day to move it. A day's number, or a week's number on the left, opens that week.</p>`}`;
   } else {
     const out = [];
     for (let d = from; d <= addDays(from, 20); d = addDays(d, 1)) {
@@ -409,7 +592,7 @@ export function MeetingPane({ m, ctx, calendars, onClose }) {
   const why = m.ref.startsWith("new:")
     ? "Being created…"
     : google
-      ? "Atrium can't change this entry: it repeats, someone else organises it, or its calendar is read-only."
+      ? "Atrium can't change this entry: someone else organises it, or Google shares its calendar with Atrium read-only (share it with \"Make changes to events\")."
       : "This calendar is read-only in Atrium. Change the entry in Notion.";
   return html`
     <div class="dbar">
@@ -421,6 +604,7 @@ export function MeetingPane({ m, ctx, calendars, onClose }) {
     </div>
     <div class="dscroll" data-sc=${`pane:${m.ref}`}>
       ${ro && html`<div class="callout ro">${ICON.lock}<span>${why}</span></div>`}
+      ${!ro && m.repeats && html`<p class="none" style="margin:0 0 10px">This entry repeats: changes apply to this occurrence only.</p>`}
       <${Editable} value=${m.title} ro=${ro} id="meeting-title" onSave=${(/** @type {string} */ v) => update({ title: v }, "Entry renamed")} />
       <dl class="props">
         <dt class="caps">When</dt>
@@ -458,7 +642,7 @@ export function MeetingPane({ m, ctx, calendars, onClose }) {
       ${!ro &&
       html`<div class="actions">
         ${confirm
-          ? html`<button class="btn danger" id="meeting-delete-confirm" onClick=${() => ctx.deleteMeeting(m)}>Delete ${google ? "from Google" : "(to Notion's trash)"}</button>
+          ? html`<button class="btn danger" id="meeting-delete-confirm" onClick=${() => ctx.deleteMeeting(m)}>Delete ${m.repeats ? "this occurrence" : google ? "from Google" : "(to Notion's trash)"}</button>
               <button class="btn quiet" onClick=${() => setConfirm(false)}>Keep it</button>`
           : html`<button class="btn quiet" id="meeting-delete" onClick=${() => setConfirm(true)}>Delete…</button>`}
       </div>`}

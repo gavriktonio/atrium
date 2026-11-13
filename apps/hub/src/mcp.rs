@@ -643,8 +643,8 @@ fn tools() -> Vec<Tool> {
             "update_meeting",
             "Change a calendar entry the user asked you to change: title, time (start/end or \
              date/end_date), kind, project, attendees or location. Only entries with `writable` \
-             can be changed (not recurring Google events or other people's invitations). \
-             Returns `sent`, `queued` or `failed` like create_meeting.",
+             can be changed (not other people's invitations); for one with `repeats`, only that \
+             occurrence changes. Returns `sent`, `queued` or `failed` like create_meeting.",
         )
         .with_annotations(writes().idempotent(true)),
         tool::<DeleteMeetingArgs>(

@@ -438,6 +438,11 @@ Toggl entries are mirrored into three Notion databases
 - **A calendar shows an error in `calendar status`**: `403`/`404` from
   Google means it is not shared with the service account (or the id is
   wrong); a mapping error means the Notion calendar's properties changed.
+- **Edits to your own calendar fail with `google API 403: Forbidden`**, or
+  it shows read-only though `writable: true`: it is shared with the
+  service account with *See all event details*. Change that to *Make
+  changes to events* in the calendar's sharing settings; the next sync
+  (within five minutes) makes it writable.
 - **The projection is refused** ("refused to delete N of M"): a mapping or
   the projection config changed so that most entries no longer qualify.
   Fix it, or run `atrium-hub calendar project --allow-deletes` if it is

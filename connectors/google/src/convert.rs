@@ -124,6 +124,10 @@ pub fn to_event(
     if v.get("recurringEventId").is_some() || v.get("recurrence").is_some() {
         extra.insert("recurring".into(), true.into());
     }
+    // One occurrence of a series: it can be changed on its own.
+    if let Some(r) = s("recurringEventId") {
+        extra.insert("series".into(), r.into());
+    }
     if let Some(d) = s("description").filter(|d| !d.is_empty()) {
         extra.insert(
             "description".into(),
@@ -158,18 +162,24 @@ pub fn to_event(
     })
 }
 
-/// Whether Atrium may change `e`, an event of `calendar`: it does not
-/// repeat, and the calendar's owner organises it (or Atrium, as the service
-/// account `atrium`, made it).
+/// Whether Atrium may change `e`, an event of `calendar`: it is not a
+/// series' master (one occurrence is fine: Google keeps a change to it as
+/// an exception), and the calendar's owner organises it (or Atrium, as the
+/// service account `atrium`, made it).
 pub fn is_editable(e: &Event, calendar: &str, atrium: Option<&str>) -> bool {
     let text = |k: &str| e.extra.get(k).and_then(Value::as_str);
-    let recurring = e.extra.get("recurring").and_then(Value::as_bool) == Some(true);
+    let master = is_recurring(e) && text("series").is_none();
     let ours = |who: Option<&str>| {
         who.is_some_and(|w| {
             w.eq_ignore_ascii_case(calendar) || atrium.is_some_and(|a| w.eq_ignore_ascii_case(a))
         })
     };
-    !recurring && (text("organizer").is_none() || ours(text("organizer")) || ours(text("creator")))
+    !master && (text("organizer").is_none() || ours(text("organizer")) || ours(text("creator")))
+}
+
+/// Whether `e` repeats (a series or one of its occurrences).
+pub fn is_recurring(e: &Event) -> bool {
+    e.extra.get("recurring").and_then(Value::as_bool) == Some(true)
 }
 
 /// Google `start`/`end` objects. Timed events are written in `tz`.
@@ -349,7 +359,15 @@ mod tests {
         assert!(e.all_day);
         assert_eq!(e.end, t("2026-12-27T00:00:00Z"));
         assert_eq!(e.kind, Some(EventKind::Other));
-        assert!(!is_editable(&e, "you@gmail.com", None), "recurring");
+        assert!(is_recurring(&e));
+        assert!(is_editable(&e, "you@gmail.com", None), "one occurrence");
+        let series = json!({
+            "id": "r", "summary": "Trip", "recurrence": ["RRULE:FREQ=YEARLY"],
+            "start": { "date": "2026-12-24" }, "end": { "date": "2026-12-27" },
+            "organizer": { "email": "you@gmail.com" }
+        });
+        let e = to_event(&container(), &series, &me).unwrap();
+        assert!(!is_editable(&e, "you@gmail.com", None), "the whole series");
 
         let invite = json!({ "id": "e3", "start": { "date": "2026-12-24" }, "organizer": { "email": "boss@x.org" } });
         let e = to_event(&container(), &invite, &me).unwrap();

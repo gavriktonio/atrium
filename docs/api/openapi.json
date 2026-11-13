@@ -1496,6 +1496,10 @@
             "description": "See [`meeting_ref`]. Pass it to `GET`/`PATCH`/`DELETE /v1/meetings/{ref}`.",
             "type": "string"
           },
+          "repeats": {
+            "description": "One occurrence of a repeating entry: a change or delete applies to\nthis occurrence only.",
+            "type": "boolean"
+          },
           "start": {
             "format": "date-time",
             "type": "string"

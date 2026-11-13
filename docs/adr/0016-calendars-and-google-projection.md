@@ -66,10 +66,15 @@ user does not need invitations.
   the idempotency key, so a retry cannot make a duplicate.
 - **Delete** moves a Notion page to the trash (it can be restored in
   Notion) and deletes a Google event. The app asks before deleting.
-- **What cannot be edited**: recurring Google events and events someone
-  else organised (shown read-only; no RSVP), and fields mapped to
+- **What cannot be edited**: events someone else organised (shown
+  read-only; no RSVP), Google calendars shared with the service account
+  read-only (the sync reads Google's `accessRole`), and fields mapped to
   properties Notion computes (formulas, rollups). Each meeting says
   whether it is `writable`.
+- **Repeating Google events** (amended 2026-11-12): one occurrence can be
+  changed or deleted; Google keeps the change as an exception to the
+  series. The whole series is not edited from Atrium. Such entries say
+  `repeats: true`.
 - **No invitations**: attendees are Notion people tags. Google events
   created by Atrium carry no attendees.
 - After a Notion write the hub updates the cache and runs the projection
@@ -145,7 +150,7 @@ user does not need invitations.
   fields, the `google` config section, meeting API types and the event.
 - Making the work account writable also lets tokens with
   `tasks:write:work` write work tasks.
-- Invitations, RSVP, recurring events and two-way sync with Google stay
-  out. Invitations would need OAuth as the user (a later ADR).
+- Invitations, RSVP, editing a whole series and two-way sync with Google
+  stay out. Invitations would need OAuth as the user (a later ADR).
 - The service account key is one more secret on the VPS; it can only
   touch the calendars the user shared with it.

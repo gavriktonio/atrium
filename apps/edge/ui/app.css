@@ -277,6 +277,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
   .wkc.today { background-color: color-mix(in srgb, var(--accent) 4%, transparent); }
   .wkc .nowl { position: absolute; left: 0; right: 0; border-top: 1.5px solid var(--bad); z-index: 3; }
   .wkc .ev { padding: 2px 5px 2px 8px; font-size: 11.5px; }
+  .ev.grab { cursor: grab; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .ev .rz { position: absolute; left: 0; right: 0; height: 6px; cursor: ns-resize; }
+  .ev .rz.top { top: 0; } .ev .rz.bot { bottom: 0; }
+  .ev.dragging { cursor: grabbing; opacity: 0.9; box-shadow: inset 3px 0 0 var(--c), 0 4px 14px rgb(0 0 0 / 0.18); }
+  .moe[draggable="true"], .adchip[draggable="true"] { cursor: grab; }
   .calnav { display: flex; align-items: center; gap: 4px; }
   .agd { margin-top: 18px; } .agd:first-child { margin-top: 0; }
   .agd .arow { grid-template-columns: 110px minmax(0, 1fr); padding: 7px 4px; }

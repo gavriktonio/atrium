@@ -97,6 +97,11 @@ pub struct CalendarMeta {
     pub time_zone: Option<String>,
 }
 
+/// Whether an `accessRole` lets Atrium change events.
+pub fn can_write(role: &str) -> bool {
+    matches!(role, "owner" | "writer")
+}
+
 /// Which events [`CalendarClient::list_events`] returns.
 #[derive(Debug, Clone, Default)]
 pub struct EventQuery {
@@ -239,6 +244,17 @@ impl CalendarClient {
         calendar: &str,
         q: &EventQuery,
     ) -> Result<Vec<Value>, GoogleError> {
+        Ok(self.list_events_role(calendar, q).await?.0)
+    }
+
+    /// [`list_events`](Self::list_events), with the access Google gives
+    /// Atrium to the calendar (`accessRole`: `owner`, `writer`, `reader`
+    /// or `freeBusyReader`).
+    pub async fn list_events_role(
+        &self,
+        calendar: &str,
+        q: &EventQuery,
+    ) -> Result<(Vec<Value>, Option<String>), GoogleError> {
         let url = self.url(&["calendars", calendar, "events"]);
         let mut query: Vec<(&str, String)> = vec![("maxResults", "2500".into())];
         if let Some(t) = q.time_min {
@@ -258,6 +274,7 @@ impl CalendarClient {
             query.push(("showDeleted", "true".into()));
         }
         let mut out = Vec::new();
+        let mut role = None;
         let mut page: Option<String> = None;
         loop {
             let mut qp = query.clone();
@@ -271,9 +288,12 @@ impl CalendarClient {
             if let Some(items) = v.get("items").and_then(Value::as_array) {
                 out.extend(items.iter().cloned());
             }
+            if let Some(r) = v.get("accessRole").and_then(Value::as_str) {
+                role = Some(r.to_owned());
+            }
             match v.get("nextPageToken").and_then(Value::as_str) {
                 Some(p) => page = Some(p.to_owned()),
-                None => return Ok(out),
+                None => return Ok((out, role)),
             }
         }
     }

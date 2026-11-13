@@ -244,7 +244,9 @@ async fn setup() -> Setup {
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/calendar/v3/calendars/{SHOWN}/events")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "accessRole": "writer", "items": [
+            { "id": "climb_1", "summary": "Climbing", "organizer": { "email": SHOWN }, "recurringEventId": "climb",
+              "start": { "dateTime": format!("{}T17:00:00Z", day(10)) }, "end": { "dateTime": format!("{}T19:00:00Z", day(10)) } },
             { "id": "dentist", "summary": "Dentist", "organizer": { "email": SHOWN },
               "start": { "dateTime": format!("{tomorrow}T08:00:00Z") }, "end": { "dateTime": format!("{tomorrow}T08:30:00Z") } },
             { "id": "invite", "summary": "Board", "organizer": { "email": "boss@example.org" },
@@ -653,6 +655,76 @@ async fn google_entries_are_written_but_invitations_are_not() {
         .call("DELETE", &format!("/v1/meetings/{invite}"), &app, None)
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{r}");
+}
+
+#[tokio::test]
+async fn an_occurrence_of_a_series_can_be_changed_on_its_own() {
+    let s = setup().await;
+    s.sync().await;
+    let app = s.token("pixel", &["meetings:read", "meetings:write:personal"]);
+    let climb = meeting_ref(&SourceRef {
+        container: s.shown.clone(),
+        external_id: "climb_1".into(),
+    });
+    let (status, r) = s
+        .call("GET", &format!("/v1/meetings/{climb}"), &app, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert_eq!(
+        (r["writable"].clone(), r["repeats"].clone()),
+        (json!(true), json!(true)),
+        "{r}"
+    );
+    let (status, r) = s
+        .call("DELETE", &format!("/v1/meetings/{climb}"), &app, None)
+        .await;
+    assert_eq!(
+        (status, r["status"].clone()),
+        (StatusCode::OK, json!("sent")),
+        "{r}"
+    );
+}
+
+#[tokio::test]
+async fn a_calendar_google_shares_read_only_takes_no_writes() {
+    let s = setup().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{SHOWN}/events")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "accessRole": "reader", "items": [
+            { "id": "dentist", "summary": "Dentist", "organizer": { "email": SHOWN },
+              "start": { "dateTime": format!("{}T08:00:00Z", day(1)) }, "end": { "dateTime": format!("{}T08:30:00Z", day(1)) } }
+        ] })))
+        .with_priority(1)
+        .mount(&s.google)
+        .await;
+    s.sync().await;
+    let app = s.token("pixel", &["meetings:read", "meetings:write:personal"]);
+    let (_, cs) = s.call("GET", "/v1/calendar-status", &app, None).await;
+    let shown = cs["calendars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["connector"] == "google")
+        .unwrap();
+    assert_eq!(shown["writable"], false, "{cs}");
+    let dentist = meeting_ref(&SourceRef {
+        container: s.shown.clone(),
+        external_id: "dentist".into(),
+    });
+    let (status, r) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{dentist}"),
+            &app,
+            Some(json!({ "title": "Dentist" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{r}");
+    assert!(
+        s.google_calls("PATCH", "/calendar/v3/calendars/")
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]

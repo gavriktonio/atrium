@@ -111,8 +111,13 @@ google:
   `primary`, which would be the service account's own calendar. With
   `writable: true` (and the account writable) entries can be created,
   changed and deleted there.
-- **What Atrium won't edit:** recurring events and events someone else
-  organises (invitations). They show with a lock.
+- **What Atrium won't edit:** events someone else organises (invitations),
+  and anything in a calendar Google shares with the service account
+  read-only (*See all event details*): the sync reads Google's
+  `accessRole` and shows the calendar read-only, with a warning in the
+  journal if the config says `writable: true`. They show with a lock.
+- **Repeating events:** one occurrence is changed or deleted on its own
+  (`repeats: true` on the entry); the rest of the series stays.
 - **No invitations:** a service account cannot invite people on a personal
   account, so attendees are never sent to Google.
 - Events created from Atrium keep the device's time zone; their id comes

@@ -145,7 +145,11 @@ Calendar merges the month views it shows.
 - Calendar entries are created, changed and deleted the same way
   (`dash_create_meeting`, `dash_update_meeting`, `dash_delete_meeting`): a
   new entry shows as a placeholder until the hub answers, and
-  `meetings.changed` refetches Today and the Calendar. A token without
+  `meetings.changed` refetches Today and the Calendar. In Week, an entry
+  that can be changed drags to another time or day (snapping to 15
+  minutes; by touch after a long press, Esc cancels), and its top and
+  bottom edges drag to a new start or end; in Month and Week's all-day
+  row, entries drag to another day and keep their times. A token without
   `meetings:read` (an older pairing) gets the views without calendar
   entries; the Calendar says how to grant the scope
   ([calendars](calendar.md#access)).

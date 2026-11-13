@@ -474,6 +474,7 @@ fn placeholder(req: &CreateMeetingRequest) -> Option<MeetingItem> {
         calendar: req.calendar.clone(),
         calendar_name: None,
         writable: false,
+        repeats: false,
         url: None,
         updated_at: start,
     })
@@ -702,6 +703,7 @@ mod tests {
             calendar: "notion:work:cal".into(),
             calendar_name: Some("TRL Calendar".into()),
             writable: true,
+            repeats: false,
             url: None,
             updated_at: "2026-11-01T00:00:00Z".parse().unwrap(),
         }

@@ -557,7 +557,24 @@ impl Calendars {
             single_events: true,
             ..EventQuery::default()
         };
-        let items = g.client.list_events(&s.calendar, &q).await?;
+        let (items, role) = g.client.list_events_role(&s.calendar, &q).await?;
+        // Google may share the calendar read-only though the config says
+        // writable: then Atrium offers no edits it would refuse with a 403.
+        if let Some(role) = role {
+            let shared = atrium_google::client::can_write(&role);
+            let mut info = self.info.write().expect("info lock");
+            if let Some(i) = info.get_mut(c) {
+                if i.writable && !shared {
+                    tracing::warn!(
+                        account = %c.account,
+                        calendar = %s.calendar,
+                        access = %role,
+                        "google calendar is marked writable but shared read-only with the service account; share it with \"Make changes to events\""
+                    );
+                }
+                i.writable = g.config.writable && s.writable && shared;
+            }
+        }
         let upserted: Vec<Event> = items
             .iter()
             .filter_map(|v| convert::to_event(c, v, person))

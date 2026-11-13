@@ -1087,6 +1087,10 @@ pub struct MeetingItem {
     pub calendar_name: Option<String>,
     /// Whether this entry can be changed and deleted through the hub.
     pub writable: bool,
+    /// One occurrence of a repeating entry: a change or delete applies to
+    /// this occurrence only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeats: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub updated_at: DateTime<Utc>,
@@ -1116,6 +1120,7 @@ impl MeetingItem {
             calendar: database_ref(&e.source.container),
             calendar_name,
             writable,
+            repeats: e.extra.get("recurring").and_then(Value::as_bool) == Some(true),
             url: e.url.clone(),
             updated_at: e.updated_at,
         }

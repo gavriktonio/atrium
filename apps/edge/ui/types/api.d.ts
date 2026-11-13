@@ -1224,6 +1224,11 @@ export interface components {
             project?: string | null;
             /** @description See [`meeting_ref`]. Pass it to `GET`/`PATCH`/`DELETE /v1/meetings/{ref}`. */
             ref: string;
+            /**
+             * @description One occurrence of a repeating entry: a change or delete applies to
+             *     this occurrence only.
+             */
+            repeats?: boolean;
             /** Format: date-time */
             start: string;
             /**
