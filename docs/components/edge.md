@@ -84,7 +84,8 @@ Calendar merges the month views it shows.
   view is read, so a refresh does not undo them; a refused write is
   reverted by dropping it, and the UI shows the hub's reason.
 - Every action says what it did, with Undo for seven seconds and ⌘Z
-  behind it. Undo is the inverse write (`dash_update_task` with the old
+  behind it. A × on the message's left, away from Undo, dismisses it
+  (⌘Z still undoes). Undo is the inverse write (`dash_update_task` with the old
   values, an entry created again after a delete, a created task deleted).
   Deleting a task (`dash_delete_task`, to Notion's trash) and accepting or
   dismissing a suggestion have no inverse on the hub, so they are held
