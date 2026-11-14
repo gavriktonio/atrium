@@ -23,7 +23,7 @@ mod machine;
 #[cfg(desktop)]
 mod probe;
 mod token;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 mod widget;
 
 use std::sync::Arc;
@@ -196,7 +196,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         prefs,
     });
     tauri::async_runtime::spawn(dash.run_live());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     widget::setup(app.handle(), &data_dir);
     #[cfg(desktop)]
     machine::setup(app.handle(), &data_dir);
@@ -288,6 +288,7 @@ pub fn run() {
         dashboard::dash_form_options,
         dashboard::dash_task_details,
         dashboard::dash_info,
+        dashboard::dash_take_route,
         dashboard::dash_pair,
         dashboard::dash_open_url,
         handoff::dash_handoff,
@@ -320,6 +321,7 @@ pub fn run() {
         dashboard::dash_form_options,
         dashboard::dash_task_details,
         dashboard::dash_info,
+        dashboard::dash_take_route,
         dashboard::dash_pair,
         dashboard::dash_open_url,
         handoff::dash_handoff,

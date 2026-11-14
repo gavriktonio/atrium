@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget picker's preview: a status icon without a size. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+    <size android:width="13dp" android:height="13dp" />
+    <stroke android:width="1.5dp" android:color="@color/widget_faint" android:dashWidth="2dp" android:dashGap="2dp" />
+</shape>

@@ -266,8 +266,9 @@ the Tailscale app.
 
 ## The Today widget
 
-A desktop widget on macOS 14 and later, in medium, large and extra large
-([ADR 0027](../adr/0027-today-widget.md)). On the medium one, on the left is the day: the
+A desktop widget on macOS 14 and later, in medium, large and extra large,
+and a home-screen widget on Android ([ADR 0027](../adr/0027-today-widget.md);
+[on Android](#on-android) says what differs there). On the medium one, on the left is the day: the
 weekday, the date, and the next two or three calendar entries still to
 come or running, with a countdown to the next one. On the right are the
 first three tasks of Today's lists: overdue, due today, in progress, then
@@ -340,6 +341,59 @@ sequenceDiagram
   done tasks stay struck through, and the icons keep their shape and fill.
 
 Building and installing it: [App README](../../apps/edge/README.md#the-today-widget).
+
+### On Android
+
+A home-screen widget, 4×2 by default and resizable. It reads the same
+snapshot, and its taps and chips do what they do on macOS; the drawing
+and the wiring differ:
+
+- With entries left today and at least 250 dp of width, the day column
+  (weekday, date, the next entries) sits beside the tasks, with "+N
+  more", "as of" and the chips below them. Otherwise the date and the
+  chips head the tasks across the width. As many rows show as fit the
+  height (up to eight); the project shows from 260 dp of width (420
+  beside the day column). From Android 12 the portrait and landscape
+  sizes each get their own layout.
+- No countdown: entries say "10:30 – 11:00" (the next one's start in
+  the accent), or "now · until 11:00" while they run. The widget is drawn again when an entry starts or ends
+  (an inexact alarm, so while the phone is awake), when the snapshot gets
+  old, and every 30 minutes.
+- The widget (Kotlin, in `app/gen/android/app/src/main/java/dev/atrium/edge/widget/`) runs in the
+  app's process and reads `widget/` in the app's data folder directly.
+  Rust asks for a redraw by writing `widget/reload`, which a
+  `FileObserver` started with the activity answers (in place of
+  `WidgetCenter`). A tap writes its file as on macOS, draws it at once and
+  calls `WidgetBridge.wake()`, a JNI function in the Rust library (in
+  place of the Darwin notification); the widget then keeps the process
+  awake for six seconds, so the write can reach the hub before Android
+  freezes the app in the background.
+- When Android has stopped the app, there is no Rust in the process to
+  wake: the widget draws taps and filter changes over its last snapshot,
+  and the app takes them when it next starts. A row tapped then still
+  opens its task: the link arrives before the page listens for `route`,
+  so Rust keeps it for 20 seconds and the page takes it when it starts
+  (`dash_take_route`).
+- Colours follow the system's dark theme: from Android 12 the launcher
+  switches them itself; the status icons are bitmaps and switch at the
+  next drawing.
+
+```mermaid
+sequenceDiagram
+  participant W as Widget (AppWidgetProvider, Kotlin)
+  participant F as widget/ in the app's data folder
+  participant A as App (Rust)
+  participant H as Hub
+  A->>F: today.json, then reload
+  F--)W: FileObserver: reload
+  W->>F: read today.json, state.json, actions/
+  W->>F: icon tap: actions/<n>.json
+  W->>W: draws the tap at once
+  W->>A: WidgetBridge.wake() (JNI)
+  A->>F: takes the tap
+  A->>H: PATCH /v1/tasks/{ref} (queued write, idempotency key)
+  A->>F: today.json again, then reload
+```
 
 ## A capture, end to end
 

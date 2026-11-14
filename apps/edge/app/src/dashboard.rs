@@ -11,8 +11,8 @@
 //! a changed view arrives as `views:changed`, and `dash_peek` reads it.
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use atrium_core::api::{
     CreateMeetingRequest, CreateTaskRequest, FormOptions, HandoffJobState, UpdateMeetingRequest,
@@ -32,6 +32,14 @@ pub const WINDOW: &str = "dashboard";
 
 /// How long pairing waits for the hub.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The last screen a link asked an open window for, and when. A link that
+/// starts the app (a tap on the Android widget) arrives while the page is
+/// still loading and misses the `route` event; the page takes it with
+/// `dash_take_route` when it starts.
+static ASKED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// How long a route stays for a page that starts.
+const ASKED_FOR: Duration = Duration::from_secs(20);
 
 /// What the dashboard commands share.
 pub struct State {
@@ -54,13 +62,13 @@ impl Sink for EventSink {
     fn views_changed(&self, keys: &[ViewKey]) {
         let names: Vec<String> = keys.iter().map(ViewKey::name).collect();
         let _ = self.0.emit("views:changed", names);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         crate::widget::changed(&self.0);
     }
 
     fn write_settled(&self, settled: &Settled) {
         let _ = self.0.emit("write:settled", settled);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         if !settled.ok {
             crate::widget::refused(&self.0, &settled.target);
         }
@@ -68,7 +76,7 @@ impl Sink for EventSink {
 
     fn connection_changed(&self, connection: &Connection) {
         let _ = self.0.emit("connection:changed", connection);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         crate::widget::changed(&self.0);
     }
 
@@ -103,6 +111,7 @@ pub fn show_at(app: &AppHandle, route: Option<&str>) {
         let _ = w.set_focus();
         if let Some(r) = route {
             let _ = w.emit("route", r);
+            *ASKED.lock().expect("route lock") = Some((r.to_owned(), Instant::now()));
         }
         #[cfg(desktop)]
         crate::desktop::dock(app, true);
@@ -299,7 +308,7 @@ pub fn dash_prefs(app: AppHandle) -> Prefs {
 pub fn dash_save_prefs(app: AppHandle, prefs: Prefs) -> Result<Prefs, String> {
     let saved = state(&app).prefs.save(prefs).map_err(|e| e.to_string())?;
     let _ = app.emit("prefs:changed", &saved);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     crate::widget::changed(&app);
     Ok(saved)
 }
@@ -339,6 +348,18 @@ pub struct AppInfo {
     pub version: &'static str,
     /// The capture hotkey, on the desktop.
     pub hotkey: Option<String>,
+}
+
+/// A screen a link asked for in the last moments, which a page that is
+/// only now starting may have missed (see [`ASKED`]). Taken once.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_take_route() -> Option<String> {
+    ASKED
+        .lock()
+        .expect("route lock")
+        .take()
+        .filter(|(_, at)| at.elapsed() < ASKED_FOR)
+        .map(|(r, _)| r)
 }
 
 #[tauri::command(rename_all = "snake_case")]
