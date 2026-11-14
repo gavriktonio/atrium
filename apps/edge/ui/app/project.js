@@ -1,13 +1,14 @@
 // @ts-check
-// One project's page: counts that open their list, who has what, what is
-// coming up on the calendar, background from its Notion pages, then its
+// One project's page: counts that open their list, who has what (or what
+// is up next), what is coming up on the calendar, background from its Notion pages, then its
 // tasks as a list or a board. And the Projects screen on the phone.
 
 import { html } from "../vendor/preact-htm.js";
 import { isOpen, lw, pl, word } from "./format.js";
 import { AgendaRow, visible } from "./calendar.js";
 import { editedWithin, ListOrBoard, ModeSeg, newList, Toolbar } from "./tasks.js";
-import { Avatars, chainOf, Head, ICON, None, PMark, TaskRow } from "./parts.js";
+import { byTodo, SORT } from "./model.js";
+import { Avatars, chainOf, Head, ICON, None, PMark, rootsOf, TaskRow } from "./parts.js";
 import { isBlocked } from "./blockers.js";
 import { isParent } from "./sizes.js";
 
@@ -31,6 +32,8 @@ export function Project({ ctx, id, data, meetings }) {
   // Parent tasks that are not a subtask of another task here.
   const parents = open.filter((t) => isParent(t) && !chainOf(m, t).some((a) => a.project === id));
   const L = ctx.lists.project;
+  // The first to-dos as the list has them: Next, then by priority.
+  const upNext = rootsOf(m, open.filter((t) => t.status === "todo" && !isBlocked(t))).sort(byTodo(SORT.pri)).slice(0, 5);
   const lede = `${word(open.length)} open: ${lw(n((t) => t.status === "in_progress"))} in progress, ${lw(n(isBlocked))} blocked${unassigned ? `, ${lw(unassigned)} with nobody on them` : ""}.`;
   const load = [...new Set(open.flatMap((t) => t.assignees ?? []))]
     .map((p) => ({ id: p, open: n((t) => (t.assignees ?? []).includes(p)), prog: n((t) => (t.assignees ?? []).includes(p) && t.status === "in_progress") }))
@@ -81,8 +84,8 @@ export function Project({ ctx, id, data, meetings }) {
                   <span class="bar"><i style=${`width:${(p.prog / max) * 100}%`}></i><u style=${`width:${((p.open - p.prog) / max) * 100}%`}></u></span>
                   <span class="ct">${p.open}</span></button>`)}</div>
               <div class="legend"><span><i></i>in progress</span><span><i class="l"></i>open</span></div>`
-            : html`<div class="h2">Recently done</div>
-              ${done14.length ? html`<div class="sheet">${done14.slice(0, 5).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} noProject />`)}</div>` : html`<${None}>Nothing finished in the last 14 days.<//>`}`}
+            : html`<div class="h2">Up next</div>
+              ${upNext.length ? html`<div class="sheet">${upNext.map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} noProject />`)}</div>` : html`<${None}>Nothing to do here.<//>`}`}
         </div>
         <div>
           <div class="h2">Coming up</div>

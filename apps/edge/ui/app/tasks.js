@@ -30,10 +30,9 @@ export const newList = (o = {}) => ({
 export const editedWithin = (t, n) => daysFrom(isoDate(new Date()), isoDate(new Date(t.updated_at))) <= n;
 
 /**
- * The tasks a list shows, by its filters. Finished ones only with a
- * status filter that asks for them, unless `withDone`; one finished here
- * today goes to the Done group of a list grouped by status at once, and
- * leaves any other list.
+ * The tasks a list shows, by its filters. Finished ones from the last 14
+ * days (a list folds them into Done at its end), any age when searched
+ * for or asked for by a status filter, and all of them with `withDone`.
  * @param {Ctx} ctx @param {ListState} L @param {TaskItem[]} base @param {boolean} [withDone]
  */
 export function filtered(ctx, L, base, withDone = false) {
@@ -41,7 +40,6 @@ export function filtered(ctx, L, base, withDone = false) {
   const q = L.q.trim().toLowerCase();
   return base.filter((t) => {
     const a = t.assignees ?? [];
-    const kept = ctx.kept.has(t.ref) && !isOpen(t.status) && L.group === "status";
     if (L.who.size) {
       const ok = (m.me && L.who.has(m.me) && m.isMine(t)) || a.some((x) => L.who.has(x)) || (L.who.has("-") && !a.length && !m.isMine(t));
       if (!ok) return false;
@@ -50,7 +48,7 @@ export function filtered(ctx, L, base, withDone = false) {
       const s = ctx.cur(t);
       // Blocked takes the tasks an open task blocks, whatever their status.
       if (!L.s.has(s) && !(s === "cancelled" && L.s.has("done")) && !(L.s.has("blocked") && isBlocked(t))) return false;
-    } else if (!withDone && !isOpen(t.status) && !kept) return false;
+    } else if (!withDone && !isOpen(t.status) && !q && !editedWithin(t, 14)) return false;
     if (L.d14 && !isOpen(t.status) && !editedWithin(t, 14)) return false;
     if (L.p.size && !L.p.has(t.priority ?? "none")) return false;
     if (L.due.size && !L.due.has(dueBucket(t, m.today))) return false;
@@ -106,7 +104,7 @@ export function Toolbar({ ctx, list: key, base, people = true }) {
 }
 
 /**
- * Groups of a list.
+ * Groups of a list's open tasks.
  * @param {Ctx} ctx @param {TaskItem[]} ts @param {string} by
  * @returns {{ k: string, label: unknown, items: TaskItem[] }[]}
  */
@@ -123,7 +121,7 @@ function groupsOf(ctx, ts, by) {
           ? { order: [m.me ?? "", ...others, "-"], key: (t) => (m.isMine(t) ? m.me ?? "" : (t.assignees ?? [])[0] ?? "-"), label: (k) => (k === "-" ? "Unassigned" : `${m.person(k)}${k === m.me ? " (me)" : ""}`) }
           : by === "due"
             ? { order: ["overdue", "today", "week", "later", "none"], key: (t) => dueBucket(t, m.today), label: (k) => DUE[/** @type {keyof typeof DUE} */ (k)] }
-            : { order: ["in_progress", "blocked", "todo", "done", "cancelled"], key: (t) => (isBlocked(t) ? "blocked" : ctx.cur(t)), label: (k) => STATUS[/** @type {TaskStatus} */ (k)] };
+            : { order: ["in_progress", "blocked", "todo"], key: (t) => (isBlocked(t) ? "blocked" : ctx.cur(t)), label: (k) => STATUS[/** @type {TaskStatus} */ (k)] };
   return def.order.map((k) => ({ k, label: def.label(k), items: ts.filter((t) => def.key(t) === k) })).filter((g) => g.items.length);
 }
 
@@ -148,18 +146,23 @@ export function TaskList({ ctx, list: key, tasks, project }) {
   if (!ts.length) return html`<${JustAdded} ctx=${ctx} project=${project} />${!ctx.fresh.length && html`<${None}>Nothing matches these filters.<//>`}`;
   const by = L.group;
   const sort = SORT[L.sort] ?? SORT.pri;
-  const groups = groupsOf(ctx, ts, by);
+  // Finished tasks come last, in one Done group, folded unless looked for.
+  const closedTs = ts.filter((t) => !isOpen(ctx.cur(t)));
+  const groups = groupsOf(ctx, closedTs.length ? ts.filter((t) => !closedTs.includes(t)) : ts, by);
+  if (closedTs.length) groups.push({ k: "done", label: STATUS.done, items: closedTs });
+  const lookedFor = !!L.q.trim() || L.s.has("done");
   return html`<div class=${compact ? "compact" : ""}>
     <${JustAdded} ctx=${ctx} project=${project} />
     ${groups.map((g) => {
       const id = `${key}:${by}:${g.k}`;
-      const closed = ctx.collapsed.has(id) !== (g.k === "done" || g.k === "cancelled");
+      const closed = ctx.collapsed.has(id) !== (g.k === "done" && !lookedFor);
       const max = ctx.expanded.has(id) ? 1e9 : 25;
       // To do puts Next first and Someday last.
-      const items = [...g.items].sort(by === "status" && g.k === "todo" ? byTodo(sort) : sort);
+      const items = [...g.items].sort(g.k === "done" ? SORT.upd : by === "status" && g.k === "todo" ? byTodo(sort) : sort);
       /** @type {import("./newtask.js").Preset|null} */
       const preset =
-        by === "status" ? (g.k === "done" || g.k === "cancelled" ? null : { status: /** @type {TaskStatus} */ (g.k), project })
+        g.k === "done" ? null
+        : by === "status" ? { status: /** @type {TaskStatus} */ (g.k), project }
         : by === "project" ? (g.k ? { project: g.k } : null)
         : by === "person" ? { who: g.k, project }
         : by === "priority" && g.k !== "none" ? { priority: /** @type {any} */ (g.k), project }

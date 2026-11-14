@@ -1,8 +1,9 @@
 // @ts-check
-// A task's subtasks in its pane (ADR 0022): progress, the subtasks in
+// A task's subtasks in its pane (ADR 0022): progress, the open subtasks in
 // their order (drag to reorder, which writes the parent's Sub-items in
-// that order), a sub-parent's own subtasks inline, a line to add one, and
-// the offer to turn the notes' to-dos into subtasks.
+// that order) and the finished ones folded after them, a sub-parent's own
+// subtasks inline, a line to add one, and the offer to turn the notes'
+// to-dos into subtasks.
 
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { dueLabel, isOpen, pl, short } from "./format.js";
@@ -68,6 +69,8 @@ export function Subtasks({ t, ctx, body, ro, canLink }) {
   const [adding, setAdding] = useState(() => ADDING.ref === t.ref);
   const [title, setTitle] = useState("");
   const [open, setOpen] = useState(/** @type {Set<string>} */ (new Set()));
+  // The parents whose finished subtasks are unfolded.
+  const [doneOpen, setDoneOpen] = useState(/** @type {Set<string>} */ (new Set()));
   const [drag, setDrag] = useState(/** @type {{ ref: string, parent: string }|null} */ (null));
   const [, bump] = useState(0);
   useEffect(() => {
@@ -145,7 +148,18 @@ export function Subtasks({ t, ctx, body, ro, canLink }) {
         ${sub && html`<span class="tagn">${kp.done}/${kp.total}</span>`}
         ${k.due && html`<span class=${`tagn due ${dueCls(k, m.today)}`}>${dueLabel(k.due, m.today)}</span>`}
       </div>
-      ${expanded && full && subtasksOf(m, full).map((g) => line(g, full, depth + 1))}`;
+      ${expanded && full && lines(subtasksOf(m, full), full, depth + 1)}`;
+  };
+  /** The open ones in order, then the finished ones folded into one line. @param {TaskItem[]} ks @param {TaskItem} under @param {number} depth @returns {unknown} */
+  const lines = (ks, under, depth) => {
+    const closed = ks.filter((k) => !isOpen(k.status));
+    const shown = doneOpen.has(under.ref);
+    const flip = () => setDoneOpen((s) => { const n = new Set(s); n.has(under.ref) ? n.delete(under.ref) : n.add(under.ref); return n; });
+    return html`${ks.filter((k) => isOpen(k.status)).map((k) => line(k, under, depth))}
+      ${closed.length > 0 &&
+      html`<button class="krow kdone" style=${`--d:${depth}`} onClick=${flip} aria-expanded=${shown}>
+        <span class="grip"></span><span class=${`chev${shown ? " open" : ""}`}>${ICON.right}</span>${closed.length} done</button>`}
+      ${shown && closed.map((k) => line(k, under, depth))}`;
   };
   const make = () => {
     if (!offer || !body) return;
@@ -163,7 +177,7 @@ export function Subtasks({ t, ctx, body, ro, canLink }) {
           <button class="btn quiet sm" onClick=${() => { KEPT.add(t.ref); bump((n) => n + 1); }}>Keep as notes</button></div></div></div>`}
     ${(parent || adding || editable) &&
     html`<div class="slist">
-      ${kids.map((k) => line(k, t, 0))}
+      ${lines(kids, t, 0)}
       ${editable &&
       html`<div class="sadd">${ICON.plus}<input id="subtask-add" ref=${input} value=${title} placeholder=${parent ? "Add a subtask" : "Add the first subtask"}
           onInput=${(/** @type {any} */ e) => setTitle(e.currentTarget.value)}
