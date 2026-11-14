@@ -29,6 +29,9 @@ import { isParent, isReady, Minibar, progressOf, sizeName, StatusIcon } from "./
  *   screen: Screen,
  *   sel: Selected|null,
  *   select: (s: Selected|null) => void,
+ *   follow: (ref: string) => void,
+ *   back: (() => void)|null,
+ *   trail: string[],
  *   openProject: (id: string) => void,
  *   go: (screen: Screen) => void,
  *   mark: (target: string) => Mark|undefined,
@@ -121,6 +124,8 @@ const PATHS = {
   block: '<circle cx="12" cy="12" r="8"/><path d="M6.4 17.6L17.6 6.4"/>',
   fwd: '<path d="M4 12h15M14 7l5 5-5 5"/>',
   parent: '<path d="M8 4v8a4 4 0 0 0 4 4h8M16 12l4 4-4 4"/>',
+  note: '<path d="M4 5h16v10.5H10L6 19v-3.5H4z"/>',
+  unlock: '<rect x="4.5" y="11" width="15" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.7-1.5"/>',
 };
 
 /** @type {Record<keyof typeof PATHS, import("../vendor/preact-htm.js").VNode>} */

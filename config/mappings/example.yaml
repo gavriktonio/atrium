@@ -18,6 +18,10 @@ fields:
   # self-relation, both sides).
   blocked_by: { property: "Blocked by" }
   blocking:   { property: "Blocking" }
+  # Optional (ADR 0032): a text property for what a task waits for that is
+  # not a task. It stays an ordinary property; the app shows it with the
+  # tasks it waits for.
+  waiting_on: { property: "Waiting On" }
 passthrough: ["Sprint", "Estimate"]
 # Optional: the prefix of this database's task keys (VOP-42). 1-6 letters;
 # derived from the database's name when absent (ADR 0015).

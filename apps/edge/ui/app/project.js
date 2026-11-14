@@ -34,7 +34,7 @@ export function Project({ ctx, id, data, meetings }) {
   const L = ctx.lists.project;
   // The first to-dos as the list has them: Next, then by priority.
   const upNext = rootsOf(m, open.filter((t) => t.status === "todo" && !isBlocked(t))).sort(byTodo(SORT.pri)).slice(0, 5);
-  const lede = `${word(open.length)} open: ${lw(n((t) => t.status === "in_progress"))} in progress, ${lw(n(isBlocked))} blocked${unassigned ? `, ${lw(unassigned)} with nobody on them` : ""}.`;
+  const lede = `${word(open.length)} open: ${lw(n((t) => t.status === "in_progress"))} in progress, ${lw(n(isBlocked))} waiting${unassigned ? `, ${lw(unassigned)} with nobody on them` : ""}.`;
   const load = [...new Set(open.flatMap((t) => t.assignees ?? []))]
     .map((p) => ({ id: p, open: n((t) => (t.assignees ?? []).includes(p)), prog: n((t) => (t.assignees ?? []).includes(p) && t.status === "in_progress") }))
     .sort((a, b) => b.open - a.open);

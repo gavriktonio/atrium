@@ -160,7 +160,10 @@ one `json_each` join in the cache).
 - `tasks.create` and `tasks.update` take `blocked_by` (the whole list).
   A blocker in another database, the task itself, or one that waits for
   the task through its own blockers is refused before anything is queued;
-  so is a database without `dependency_field`.
+  so is a database without `dependency_field`. `tasks.create` also takes
+  `blocking`, the tasks that wait for the new one, refused the same way
+  when one is in another database or would close a loop with its
+  `blocked_by` ([ADR 0032](../adr/0032-blocked-tasks-in-the-app.md)).
 - `Cache::upsert_linked` keeps both sides in step after the hub's own
   write, and finishing or reopening a task announces `task.changed` for
   the tasks it blocks.

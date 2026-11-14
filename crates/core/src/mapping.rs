@@ -49,7 +49,8 @@ impl Entity {
 }
 
 /// The fields a mapping may set. Tasks use `title`, `status`, `priority`,
-/// `due`, `project`, `assignee`, `size`, `parent`, `subtasks`, `blocked_by` and `blocking`; events
+/// `due`, `project`, `assignee`, `size`, `parent`, `subtasks`, `blocked_by`,
+/// `blocking` and `waiting_on`; events
 /// use `title`, `when`, `end`,
 /// `kind`, `project`, `attendees` and `location`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -74,6 +75,11 @@ pub struct FieldMappings {
     /// Tasks: the other side of it, the tasks this one holds up
     /// (`Blocking`, or `Precursor to`).
     pub blocking: Option<FieldMapping>,
+    /// Tasks: free text for what a task waits for that is not a task (a
+    /// reply, a delivery; Notion's `Waiting On`). It stays among the
+    /// task's other `properties` and is written through them; the
+    /// database's properties mark it as this field.
+    pub waiting_on: Option<FieldMapping>,
     /// Events: the date or date range (a range's end is the event's end).
     pub when: Option<FieldMapping>,
     /// Events: a separate end date, for sources that keep it apart.
@@ -124,6 +130,7 @@ mod tests {
         assert_eq!(m.fields.subtasks.unwrap().property, "Sub-items");
         assert_eq!(m.fields.blocked_by.unwrap().property, "Blocked by");
         assert_eq!(m.fields.blocking.unwrap().property, "Blocking");
+        assert_eq!(m.fields.waiting_on.unwrap().property, "Waiting On");
     }
 
     #[test]

@@ -666,6 +666,14 @@
             },
             "type": "array"
           },
+          "blocking": {
+            "default": [],
+            "description": "The tasks (keys or refs in its database) that wait for this one:\ncreates it as their blocker. Only where the database has\n`dependency_field`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "body": {
             "default": null,
             "description": "Page body (Markdown).",
@@ -3288,6 +3296,13 @@
           },
           "blocked_by": {
             "description": "The `external_id`s of the tasks blocking it, in the target container.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "blocking": {
+            "description": "The `external_id`s of the tasks it blocks (the other side of the\ndependency), in the target container.",
             "items": {
               "type": "string"
             },

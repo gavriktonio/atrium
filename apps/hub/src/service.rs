@@ -1298,6 +1298,14 @@ pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Re
         let list = req.blocked_by;
         db::blocking(move || blockers(&tasks, &accounts, &c, None, &list)).await?
     };
+    let blocking = if req.blocking.is_empty() {
+        Vec::new()
+    } else {
+        check_dependencies(&reg, &target)?;
+        let (tasks, accounts, c) = (api.tasks.clone(), reachable(api, p), target.clone());
+        let (list, before) = (req.blocking, blocked_by.clone());
+        db::blocking(move || waiting_for_new(&tasks, &accounts, &c, &before, &list)).await?
+    };
     let account = target.account.clone();
     p.require(&Scope::TasksWrite(Some(account.clone())))?;
     let status_option = req
@@ -1326,6 +1334,7 @@ pub async fn create_task(api: &Api, p: &Principal, req: CreateTaskRequest) -> Re
         size: req.size,
         parent: parent.map(|p| p.source.external_id),
         blocked_by,
+        blocking,
         body: req.body,
         source_link: req.source_link,
         properties: req.properties,
@@ -1604,6 +1613,48 @@ fn blockers(
                 "{} is this task or waits for it: blockers cannot loop",
                 r.trim()
             ));
+        }
+        if !out.contains(&s.external_id) {
+            out.push(s.external_id);
+        }
+    }
+    Ok(out)
+}
+
+/// The page ids of the tasks `list` names as waiting for a task not
+/// created yet, which will be blocked by `before` (page ids), in order and
+/// once each. They have to be in `container`; none may be one of `before`
+/// or a task one of those waits for, which would close a loop.
+fn waiting_for_new(
+    tasks: &Cache,
+    accounts: &[String],
+    container: &ContainerRef,
+    before: &[String],
+    list: &[String],
+) -> Result<Vec<String>> {
+    if list.len() > MAX_SUBTASKS {
+        return bad(format!("at most {MAX_SUBTASKS} tasks it blocks"));
+    }
+    let mut out: Vec<String> = Vec::new();
+    for r in list {
+        let s = resolve(tasks, accounts, r)?;
+        if s.container != *container {
+            return bad(format!(
+                "{} is in another database: a task can only block tasks in its own database",
+                r.trim()
+            ));
+        }
+        for b in before {
+            let b = SourceRef {
+                container: container.clone(),
+                external_id: b.clone(),
+            };
+            if dependencies::would_loop(tasks, &s, &b)? {
+                return bad(format!(
+                    "{} is a task it is blocked by, or one of those waits for it: blockers cannot loop",
+                    r.trim()
+                ));
+            }
         }
         if !out.contains(&s.external_id) {
             out.push(s.external_id);

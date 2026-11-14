@@ -216,6 +216,11 @@ struct CreateTaskArgs {
     /// first. Only where the database has `dependency_field`.
     #[serde(default)]
     blocked_by: Vec<String>,
+    /// Keys or refs of tasks in the same database that wait for this one:
+    /// creates it as their blocker. Only where the database has
+    /// `dependency_field`.
+    #[serde(default)]
+    blocking: Vec<String>,
     /// Other properties by name (see get_database for which are writable
     /// and their options), e.g. {"Sprint": "Sprint 7", "Estimate": 3}.
     #[serde(default)]
@@ -942,6 +947,7 @@ impl Server {
                     size: a.size,
                     parent: a.parent,
                     blocked_by: a.blocked_by,
+                    blocking: a.blocking,
                     body: a.body,
                     source_link: a.source_link,
                     properties: a.properties,

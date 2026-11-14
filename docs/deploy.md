@@ -318,6 +318,14 @@ and the XR-IT and VOPUS databases map theirs, `Depends on` / `Precursor to`:
   blocking:   { property: "Precursor to" }
 ```
 
+Tasks v2 also names its `Waiting On` text property
+([ADR 0032](adr/0032-blocked-tasks-in-the-app.md)), so the app shows it with
+the tasks a task waits for instead of as an ordinary Detail:
+
+```yaml
+  waiting_on: { property: "Waiting On" }
+```
+
 Restart the hub (or wait for the next registry refresh). Tasks already
 cached pick up the new fields when they or a task they depend on next
 change, or at the next full sync, which runs hourly; `atrium-hub tasks

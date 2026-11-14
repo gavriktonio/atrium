@@ -22,7 +22,7 @@ import { addBlocker, clearBlockers, downstream } from "./blockers.js";
  * @typedef {import("../types/views").Priority} Priority
  * @typedef {import("../types/views").PropertyInfo} PropertyInfo
  * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string, off?: string|null, find?: string }} Item
- * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown, find?: string }} Built
+ * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown, find?: string, more?: (q: string) => Item[] }} Built
  * @typedef {{ project: string|null, due: string|null, priority: Priority|null, assignees: string[] }} Draft
  */
 
@@ -49,6 +49,20 @@ function treeOf(m, t) {
 
 /** A task in a picker: its parents' titles, then its own. @param {import("./model.js").Model} m @param {TaskItem} t */
 const pickLabel = (m, t) => [...chainOf(m, t).map((a) => short(a.title, 18)), t.title || "Untitled"].join(" › ");
+
+/**
+ * Open tasks in `t`'s database for a dependency picker: siblings under
+ * `t`'s parent first, then its project's, then the rest, and the ones in
+ * `loop` (which would close a loop) last.
+ * @param {import("./model.js").Model} m @param {TaskItem} t @param {(x: TaskItem) => boolean} keep @param {Set<string>} loop
+ */
+function depCandidates(m, t, keep, loop) {
+  const sib = (/** @type {TaskItem} */ x) => !!t.parent && x.parent?.ref === t.parent.ref;
+  const near = (/** @type {TaskItem} */ x) => x.project === t.project;
+  return m.every
+    .filter((x) => dbOfRef(x) === dbOfRef(t) && isOpen(x.status) && x.ref !== t.ref && !x.ref.startsWith("new:") && keep(x))
+    .sort((a, b) => Number(loop.has(a.ref)) - Number(loop.has(b.ref)) || Number(sib(b)) - Number(sib(a)) || Number(near(b)) - Number(near(a)) || a.title.localeCompare(b.title));
+}
 
 /** Shortcut dates, for a task's date menu. @param {string} today */
 export function datePresets(today) {
@@ -237,21 +251,37 @@ export function build(req, ctx) {
     }
     case "t-blocker": {
       if (!t) return { items: [] };
-      // In its own database (Notion's dependencies), never one that waits for it.
+      // In its own database (Notion's dependencies). A task that waits for
+      // it stays in the list, greyed, with the reason; siblings come first.
       const after = downstream(m, t);
       const mine = new Set((t.blocked_by ?? []).map((l) => l.ref));
-      const near = (/** @type {TaskItem} */ x) => x.project === t.project;
-      const cands = m.every
-        .filter((x) => dbOfRef(x) === dbOfRef(t) && isOpen(x.status) && !after.has(x.ref) && !mine.has(x.ref) && !x.ref.startsWith("new:"))
-        .sort((a, b) => Number(near(b)) - Number(near(a)) || a.title.localeCompare(b.title));
+      const cands = depCandidates(m, t, (x) => !mine.has(x.ref), after);
+      const note = /** @type {{ name: string, value: string, writable: boolean }|null|undefined} */ (req.note);
       return {
-        single: true, title: t.title, find: "Find a task",
+        single: true, title: t.title, find: "Find a task, or type a new one",
         items: cands.map((x) => ({
           v: x.ref, l: pickLabel(m, x), find: pickLabel(m, x), ic: html`<${StatusIcon} t=${x} sm />`,
           n: x.project !== t.project ? m.project(x.project).name : undefined,
+          off: after.has(x.ref) ? "It waits for this task, so it cannot block it" : null,
           run: () => addBlocker(ctx, t, x),
         })),
-        note: cands.length ? "It waits until that task is done. Both stay in their Notion database." : "No other open task in this database.",
+        more: (q) => {
+          /** @type {Item[]} */
+          const items = [{
+            v: "+new", l: `New task “${short(q, 40)}” that this waits for`, ic: ICON.plus,
+            run: () => void ctx.create({ title: q, database: dbOfRef(t), project: t.project ?? undefined, blocking: [t.ref] },
+              { fresh: false, msg: `${short(t.title, 26)} waits for a new task: ${short(q, 26)}` }),
+          }];
+          if (note?.writable) {
+            const was = note.value.trim();
+            items.push({
+              v: "+note", l: `Not a task: add “${short(q, 40)}” to ${propLabel(note.name)}`, ic: ICON.note,
+              run: () => ctx.change(t, { properties: { [note.name]: was ? `${was}; ${q}` : q } }, `Waiting for ${short(q, 30)}`),
+            });
+          }
+          return items;
+        },
+        note: cands.length ? "It waits until that task is done. Both stay in their Notion database." : "No other open task in this database: type one to create it.",
       };
     }
     case "t-blocks": {
@@ -269,18 +299,21 @@ export function build(req, ctx) {
       };
       walk(t, 0);
       const holds = new Set((t.blocking ?? []).map((l) => l.ref));
-      const near = (/** @type {TaskItem} */ x) => x.project === t.project;
-      const cands = m.every
-        .filter((x) => dbOfRef(x) === dbOfRef(t) && isOpen(x.status) && x.writable && !before.has(x.ref) && !holds.has(x.ref) && !x.ref.startsWith("new:"))
-        .sort((a, b) => Number(near(b)) - Number(near(a)) || a.title.localeCompare(b.title));
+      const cands = depCandidates(m, t, (x) => x.writable && !holds.has(x.ref), before);
       return {
-        single: true, title: t.title, find: "Find a task",
+        single: true, title: t.title, find: "Find a task, or type a new one",
         items: cands.map((x) => ({
           v: x.ref, l: pickLabel(m, x), find: pickLabel(m, x), ic: html`<${StatusIcon} t=${x} sm />`,
           n: x.project !== t.project ? m.project(x.project).name : undefined,
+          off: before.has(x.ref) ? "This task waits for it, so it cannot wait for this one" : null,
           run: () => addBlocker(ctx, x, t),
         })),
-        note: cands.length ? "That task waits until this one is done." : "No other open task in this database.",
+        more: (q) => [{
+          v: "+new", l: `New task “${short(q, 40)}” that waits for this`, ic: ICON.plus,
+          run: () => void ctx.create({ title: q, database: dbOfRef(t), project: t.project ?? undefined, blocked_by: [t.ref] },
+            { fresh: false, msg: `A new task waits for ${short(t.title, 26)}: ${short(q, 26)}` }),
+        }],
+        note: cands.length ? "That task waits until this one is done." : "No other open task here can wait for it: type one to create it.",
       };
     }
     case "t-adopt": {
@@ -316,7 +349,11 @@ export function build(req, ctx) {
       if (!(t.assignees ?? []).length && m.project(t.project).people.length) items.push({ v: "t-who", l: "Assign", ic: ICON.person, n: "A", run: then("t-who") });
       if (!t.size && db?.size_field) items.push({ v: "t-size", l: "Size", ic: html`<${StatusIcon} t=${{ size: "session" }} sm plain />`, run: then("t-size") });
       if (props.length) items.push({ head: "Details" }, ...props.map((p) => ({ v: `p:${p.name}`, l: propLabel(p.name), title: p.name, run: () => add(p, req.at) })));
-      if (!t.parent && db?.subtask_field && !t.ref.startsWith("new:")) items.push({ head: "Links" }, { v: "t-parent", l: "Part of…", ic: ICON.parent, run: then("t-parent") });
+      /** @type {Item[]} */
+      const links = [];
+      if (!t.parent && db?.subtask_field && !t.ref.startsWith("new:")) links.push({ v: "t-parent", l: "Part of…", ic: ICON.parent, run: then("t-parent") });
+      if (db?.dependency_field && !t.ref.startsWith("new:")) links.push({ v: "t-blocker", l: "Blocked by…", ic: ICON.block, n: "B", run: then("t-blocker") });
+      if (links.length) items.push({ head: "Links" }, ...links);
       return { items, single: true, title: t.title, note: items.length ? null : "Every property this task can have is set." };
     }
     case "t-prop": {
@@ -592,6 +629,8 @@ export function Menu({ req, ctx, onClose }) {
   }, [!!pos, req.kind, req.ref]);
   const got = built.date && q.trim() ? parseDate(q, ctx.m.today) : null;
   const needle = built.find ? q.trim().toLowerCase() : "";
+  // Lines made from what was typed (a new task by that name), after the matches.
+  const more = built.more && q.trim() ? built.more(q.trim()) : [];
   /** @param {Item} it */
   const hidden = (it) => !!needle && "v" in it && it.find !== undefined && !it.find.toLowerCase().includes(needle);
   /** @param {Item} it */
@@ -637,6 +676,13 @@ export function Menu({ req, ctx, onClose }) {
     cur.push(it.only ? html`<div class="mrow" key=${`r${it.v}`}>${line}<button class="only" onClick=${it.only} aria-label=${`Show only ${it.title ?? ""}`}>Only</button></div>` : line);
   }
   flush();
+  if (more.length) {
+    out.push(html`<div class="psep" key="psep"></div>`);
+    for (const it of more) {
+      if (!("run" in it)) continue;
+      out.push(html`<button key=${it.v} class="mi more" role="menuitem" onClick=${() => pick(it)}><span class="tick"></span>${it.ic}<span class="l">${it.l}</span></button>`);
+    }
+  }
   const style = narrow ? undefined : pos ? `left:${pos.left}px;top:${pos.top}px` : "visibility:hidden;left:0;top:0";
   return html`
     ${narrow && html`<div class="scrim"></div>`}
@@ -662,7 +708,7 @@ export function Menu({ req, ctx, onClose }) {
         <input value=${q} placeholder=${built.find} aria-label=${built.find} autocomplete="off" enterkeyhint="search"
           onInput=${(/** @type {any} */ e) => setQ(e.currentTarget.value)}
           onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
-            const first = built.items.find((it) => "run" in it && !hidden(it) && !it.off);
+            const first = built.items.find((it) => "run" in it && !hidden(it) && !it.off) ?? more.find((it) => "run" in it);
             if (e.key === "Enter" && first) {
               e.preventDefault();
               pick(first);

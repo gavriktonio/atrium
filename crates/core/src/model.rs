@@ -138,6 +138,10 @@ pub struct TaskDraft {
     /// The `external_id`s of the tasks blocking it, in the target container.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_by: Vec<String>,
+    /// The `external_id`s of the tasks it blocks (the other side of the
+    /// dependency), in the target container.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocking: Vec<String>,
     /// Page body (Markdown), e.g. the captured text and a back-link.
     pub body: Option<String>,
     pub source_link: Option<String>,

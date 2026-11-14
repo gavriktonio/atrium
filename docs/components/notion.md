@@ -64,8 +64,16 @@ flowchart LR
   both sides of the database's own dependency relation (`Blocked by` /
   `Blocking`, or `Depends on` / `Precursor to`); a relation to another
   data source is refused. Writes set `blocked_by` only; Notion keeps the
-  other side ([ADR 0028](../adr/0028-task-dependencies.md)).
+  other side ([ADR 0028](../adr/0028-task-dependencies.md)); a new task
+  can also set `blocking`, the tasks that wait for it
+  ([ADR 0032](../adr/0032-blocked-tasks-in-the-app.md)).
   `draft-mapping` proposes them from those names.
+- **Waiting on.** The optional `waiting_on` field names a text property
+  for what a task waits for that is not a task (`Waiting On`). It stays
+  among the task's properties, read and written by name; the database's
+  property list marks it `field: waiting_on` so the app shows it with the
+  blockers ([ADR 0032](../adr/0032-blocked-tasks-in-the-app.md)).
+  `draft-mapping` proposes it from `Waiting on` or `Waiting for`.
 - **Bodies** are read and written as Markdown (`body.rs`); see
   [Page bodies](#page-bodies).
 - **Calendars** get `entity: events` mappings with `when`, `kind`,

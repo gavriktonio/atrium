@@ -34,6 +34,9 @@ See [Architecture](architecture.md#canonical-model).
 An open task that cannot go ahead: its status says so (set by hand), or a
 task it is [blocked by](#dependency) is still open (worked out by the hub,
 `blocked` on a task read; [ADR 0028](adr/0028-task-dependencies.md)).
+The app says such a task is "waiting for" its blockers, and "ready to
+start" when its status says blocked but they are all done
+([ADR 0032](adr/0032-blocked-tasks-in-the-app.md)).
 
 ## Capability
 

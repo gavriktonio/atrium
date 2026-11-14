@@ -248,6 +248,16 @@ pub fn draft_mapping(account: &str, schema: &Schema) -> String {
             taken.push(&p.name);
         }
     }
+    // Text for what a task waits for that is not a task (ADR 0032).
+    if let Some(p) = find(
+        schema,
+        &taken,
+        |k| matches!(k, K::RichText),
+        &["waiting on", "waiting for"],
+    ) {
+        let _ = writeln!(out, "  waiting_on: {{ property: {} }}", q(&p.name));
+        taken.push(&p.name);
+    }
 
     let rest: Vec<String> = schema
         .properties
@@ -536,8 +546,16 @@ passthrough: ["Estimate", "Late", "Sprint", "Ticket"]
                 "data_source_id": ds, "type": "dual_property", "dual_property": {} } }),
             );
         }
+        props.insert(
+            "Waiting On".into(),
+            serde_json::json!({ "id": "wo", "type": "rich_text", "rich_text": {} }),
+        );
         let schema = Schema::from_data_source(&serde_json::from_value(raw).unwrap());
         let yaml = draft_mapping("work", &schema);
+        assert!(
+            yaml.contains(r#"  waiting_on: { property: "Waiting On" }"#),
+            "{yaml}"
+        );
         assert!(
             yaml.contains(r#"  blocked_by: { property: "Depends on" }"#),
             "{yaml}"

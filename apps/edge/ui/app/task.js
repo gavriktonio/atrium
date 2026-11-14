@@ -36,8 +36,8 @@ const PEOPLE = ["people", "created_by", "last_edited_by"];
 /** @type {Record<TaskWarning, string>} */
 export const WTXT = {
   overdue: "overdue",
-  blocked: "blocked",
-  unblocked: "everything it waited for is done",
+  blocked: "waiting",
+  unblocked: "ready to start: everything it waited for is done",
   idle_in_progress: "in progress but not edited in 14 days",
   idle_priority: "high priority but not edited in 14 days",
   unassigned: "nobody is on it",
@@ -74,7 +74,7 @@ export function TaskPane({ task: t, ctx, onClose }) {
   const db = m.dbOf(t) ?? details?.database;
   const chain = chainOf(m, t);
   const fresh = t.ref.startsWith("new:");
-  const { values, rows } = propRows(t, details);
+  const { values, rows, note } = propRows(t, details);
   const visible = rows.filter((p) => !blank(values[p.name]) || adding.includes(p.name));
   const addable = ro ? [] : rows.filter((p) => p.writable && EDITORS.includes(p.type) && blank(values[p.name]) && !adding.includes(p.name));
   /** @param {PropertyInfo} p @returns {(v: unknown) => void} */
@@ -88,14 +88,17 @@ export function TaskPane({ task: t, ctx, onClose }) {
   const canMove = !ro && !fresh;
   const canParent = !ro && !fresh && !!db?.subtask_field;
   const blocked = isBlocked(t);
+  const prev = ctx.trail.length ? ctx.trail[ctx.trail.length - 1] : null;
+  const backTitle = prev ? m.task(prev)?.title || "Back" : "";
   return html`
     <div class="dbar">
       ${narrow && html`<button class="ib" onClick=${onClose} aria-label="Back">${ICON.back}</button>`}
+      ${!narrow && ctx.back && html`<button class="pback" onClick=${ctx.back} title="Back to the task you came from (⌘[)">${ICON.left}<span>${backTitle}</span></button>`}
       <span class="pcrumb">
         <${PMark} m=${m} id=${t.project} />
         ${t.project ? html`<button class="lnk ell" title=${P.alias ? `${P.full} in Notion` : P.name} onClick=${() => t.project && ctx.openProject(t.project)}>${P.name}</button>` : html`<span>No project</span>`}
         ${canMove && html`<button class="cdn" id="task-project" onClick=${menu("t-move")} title="Move to another project (M)" aria-label="Move to another project">${ICON.down}</button>`}
-        ${chain.map((a, i) => html`<span class="sep" key=${`s${a.ref}`}>›</span><button key=${a.ref} class="lnk ell" title=${a.title} onClick=${() => ctx.select({ kind: "task", ref: a.ref })}>${a.title || "Untitled"}</button>
+        ${chain.map((a, i) => html`<span class="sep" key=${`s${a.ref}`}>›</span><button key=${a.ref} class="lnk ell" title=${a.title} onClick=${() => ctx.follow(a.ref)}>${a.title || "Untitled"}</button>
           ${i === chain.length - 1 && canParent && html`<button class="cdn" id="task-parent" key="cdn" onClick=${menu("t-parent")} title="Make it a subtask of another task" aria-label="Change its parent task">${ICON.down}</button>`}`)}
       </span>
       <span class="grow"></span>
@@ -138,7 +141,7 @@ export function TaskPane({ task: t, ctx, onClose }) {
       </section>`}
       <div class="links">
         <${Subtasks} key=${`subs:${t.ref}`} t=${t} ctx=${ctx} body=${details?.body} ro=${ro || fresh} canLink=${!!db?.subtask_field} />
-        <${Dependencies} key=${`deps:${t.ref}`} t=${t} ctx=${ctx} ro=${ro || fresh} can=${!!db?.dependency_field} />
+        <${Dependencies} key=${`deps:${t.ref}`} t=${t} ctx=${ctx} ro=${ro || fresh} can=${!!db?.dependency_field} note=${note} />
       </div>
       <${Notes} key=${t.ref} task=${t} details=${details} ro=${ro} ctx=${ctx} />
     </div>
@@ -161,13 +164,16 @@ const blank = (v) => v === null || v === undefined || v === "" || v === false ||
 function propRows(t, details) {
   /** @type {Record<string, unknown>} */
   const values = { ...(details?.task?.properties ?? {}), ...(t.properties ?? {}) };
-  const info = (details?.database?.properties ?? []).filter((p) => !p.field);
+  const all = details?.database?.properties ?? [];
   /** @type {PropertyInfo[]} */
-  const rows = info.filter((p) => p.name in values);
+  const rows = all.filter((p) => !p.field && p.name in values);
   for (const name of Object.keys(values)) {
-    if (!info.some((p) => p.name === name)) rows.push({ name, type: "", writable: false });
+    if (!all.some((p) => p.name === name)) rows.push({ name, type: "", writable: false });
   }
-  return { values, rows };
+  // What it waits for that is not a task shows with the tasks it waits for.
+  const w = all.find((p) => p.field === "waiting_on");
+  const note = w ? { name: w.name, value: typeof values[w.name] === "string" ? /** @type {string} */ (values[w.name]) : "", writable: w.writable } : null;
+  return { values, rows, note };
 }
 
 /** @param {unknown} v @param {string} type @param {Ctx} ctx @returns {string} */
