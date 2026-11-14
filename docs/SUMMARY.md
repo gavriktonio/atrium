@@ -64,6 +64,7 @@
   - [0030 Inbox items](adr/0030-inbox-items.md)
   - [0031 Meeting notes](adr/0031-meeting-notes.md)
   - [0032 Blocked tasks in the app](adr/0032-blocked-tasks-in-the-app.md)
+  - [0033 Email classification](adr/0033-email-classification.md)
 - [Open questions](open-questions.md)
 
 # Background
