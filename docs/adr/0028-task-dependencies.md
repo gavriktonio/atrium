@@ -1,6 +1,6 @@
 # 0028: Task dependencies
 
-Status: Accepted (2026-11-13). Builds on [0022](0022-task-sizes-and-subtasks.md).
+Status: Accepted (2026-11-13). Builds on [0022](0022-task-sizes-and-subtasks.md), amended by [0032](0032-blocked-tasks-in-the-app.md).
 
 ## Context
 A task often cannot start until another is finished: an app has to be

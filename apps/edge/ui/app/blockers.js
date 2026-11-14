@@ -1,15 +1,16 @@
 // @ts-check
-// Task dependencies (ADR 0028): the tasks a task is blocked by and the
+// Task dependencies (ADR 0028, 0032): the tasks a task waits for and the
 // ones it holds up. A task is blocked while its status says so or a task
 // it is blocked by is still open (the hub's `blocked`); finishing that
-// task frees it. Rows say what blocks them, and the pane lists both sides
-// with a line to add more. Notion keeps them as the database's own
-// `Blocked by` / `Blocking` relation, so they stay in one database.
+// task frees it. Rows say what they wait for, and the pane shows what a
+// task waits for, what it holds up and when it can start. Notion keeps
+// them as the database's own `Blocked by` / `Blocking` relation, so they
+// stay in one database.
 
-import { html } from "../vendor/preact-htm.js";
-import { isOpen, short, STATUS } from "./format.js";
+import { html, useEffect, useState } from "../vendor/preact-htm.js";
+import { dueClass, dueLabel, isOpen, short, STATUS } from "./format.js";
 import { StatusIcon } from "./sizes.js";
-import { ICON } from "./parts.js";
+import { Avatars, ICON } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
@@ -82,85 +83,200 @@ export function freedBy(m, t) {
 }
 
 /**
- * What a row says about its dependencies: the open task blocking it (and
- * how many more), and how many open tasks it holds up.
+ * Whether everything it waited for is done though its status still says
+ * it waits (a status never clears itself): it can probably start.
+ * @param {Model} m @param {TaskItem} t
+ */
+export const canStart = (m, t) => isOpen(t.status) && t.status === "blocked" && (t.blocked_by ?? []).length > 0 && openLinks(m, t.blocked_by).length === 0;
+
+/**
+ * What a row says about its dependencies: the open task it waits for (and
+ * how many more), how many open tasks it holds up, or that it can start.
  * @param {{ t: TaskItem, ctx: Ctx }} p
  */
 export function BlockTags({ t, ctx }) {
   const { m } = ctx;
   if (!isOpen(t.status)) return null;
+  if (canStart(m, t)) return html`<span class="rdy" title="Its status still says it waits, but everything it waited for is done">Ready to start</span>`;
   const by = t.blocked ? openLinks(m, t.blocked_by) : [];
   const holds = openLinks(m, t.blocking).length;
   const first = by[0] && live(m, by[0]);
   const names = by.map((l) => live(m, l).title || "Untitled").join(", ");
   return html`${first &&
-    html`<button class="blk" title=${`Blocked by ${names}: open it`}
+    html`<button class="blk" title=${`Waiting for ${names}: open it`}
       onClick=${(/** @type {Event} */ e) => {
         e.stopPropagation();
         ctx.select({ kind: "task", ref: first.ref });
-      }}>Blocked by <b>${short(first.title || "Untitled", 28)}</b>${by.length > 1 ? ` +${by.length - 1}` : ""}</button>`}
-    ${holds > 0 && html`<span class="blks" title=${`${holds} open ${holds === 1 ? "task waits" : "tasks wait"} for this one`}>Blocks ${holds}</span>`}`;
+      }}>Waiting for <b>${short(first.title || "Untitled", 28)}</b>${by.length > 1 ? ` +${by.length - 1}` : ""}</button>`}
+    ${holds > 0 && html`<span class="blks" title=${`${holds} open ${holds === 1 ? "task waits" : "tasks wait"} for this one`}>holds up ${holds}</span>`}`;
 }
 
 /**
- * One side of a task's dependencies in its pane.
- * @param {{ label: string, links: TaskLink[], ctx: Ctx, drop?: ((l: TaskLink) => void)|null, why?: (l: TaskLink) => string|null }} p
+ * The last open task down `x`'s chain of blockers, when `x` itself waits:
+ * the one that holds everything up. Null when `x` waits for nothing open.
+ * @param {Model} m @param {TaskItem|TaskLink} x
  */
-function Side({ label, links, ctx, drop, why }) {
+function rootOf(m, x) {
+  /** @type {TaskItem|TaskLink|null} */
+  let root = null;
+  const seen = new Set([x.ref]);
+  let at = m.task(x.ref);
+  for (let i = 0; at && i < 30; i++) {
+    const next = openLinks(m, at.blocked_by)[0];
+    if (!next || seen.has(next.ref)) break;
+    seen.add(next.ref);
+    root = live(m, next);
+    at = m.task(next.ref);
+  }
+  return root;
+}
+
+/**
+ * One task in a box: its status, who has it and when it is due, opening
+ * on a click; × takes the link away.
+ * @param {{ x: TaskItem|TaskLink, ctx: Ctx, drop?: (() => void)|null, off?: string|null, badge?: unknown, sub?: unknown }} p
+ */
+function Dep({ x, ctx, drop, off, badge, sub }) {
   const { m } = ctx;
-  return html`${links.map((l) => {
-    const x = live(m, l);
-    const off = why?.(l) ?? null;
-    return html`<div class="dep" key=${`${label}:${l.ref}`}>
-      <${StatusIcon} t=${x} sm />
-      <button class=${`lnk ell${isOpen(x.status ?? "todo") ? "" : " doneish"}`} title=${x.title} onClick=${() => ctx.select({ kind: "task", ref: l.ref })}>${x.title || "Untitled"}</button>
-      <span class="faint small">${STATUS[x.status ?? "todo"]}</span>
-      ${drop && html`<button class="x" aria-label=${`Remove ${x.title}`} title=${off ?? "Remove"} disabled=${!!off} onClick=${() => drop(l)}>×</button>`}
-    </div>`;
-  })}`;
+  const full = m.task(x.ref);
+  const closed = !isOpen(x.status ?? "todo");
+  const who = full?.assignees ?? [];
+  return html`<div class=${`dr${closed ? " gone" : ""}`}>
+    <${StatusIcon} t=${x} sm />
+    <button class="lnk tt" title=${x.title} onClick=${() => ctx.follow(x.ref)}>${x.title || "Untitled"}</button>
+    <span class="acts">${badge}${closed && html`<span class="faint">done</span>`}
+      ${drop !== undefined && html`<button class="x" aria-label=${`Remove ${x.title}`} title=${off ?? "Remove"} disabled=${!drop || !!off} onClick=${() => drop?.()}>${ICON.x}</button>`}</span>
+    ${!closed &&
+    html`<span class="meta">${full?.status_option ?? STATUS[x.status ?? "todo"]}
+      ${who.length > 0 && html`<span>·</span><${Avatars} ids=${who} m=${m} /><span>${who.map(m.first).join(", ")}</span>`}
+      ${x.due && html`<span>·</span><span class=${`due ${dueClass(x.due, m.today)}`}>${dueLabel(x.due, m.today)}</span>`}</span>`}
+    ${sub}
+  </div>`;
 }
 
 /**
- * A task's dependencies in its pane: the tasks it is blocked by and the
- * ones it blocks, each opening on a click, with lines to add and remove.
- * @param {{ t: TaskItem, ctx: Ctx, ro: boolean, can: boolean }} p
+ * Text it waits for that is not a task (the database's Waiting On),
+ * edited in place.
+ * @param {{ value: string, ro: boolean, set: (v: string|null) => void }} p
  */
-export function Dependencies({ t, ctx, ro, can }) {
+function Note({ value, ro, set }) {
+  const [v, setV] = useState(value);
+  useEffect(() => setV(value), [value]);
+  return html`<div class="dr note">
+    ${ICON.note}
+    ${ro
+      ? html`<span class="tt">${value}</span>`
+      : html`<input class="tt inl" value=${v} aria-label="What it waits for"
+          onInput=${(/** @type {any} */ e) => setV(e.currentTarget.value)}
+          onBlur=${() => v.trim() !== value && set(v.trim() || null)}
+          onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+            if (e.key === "Enter") /** @type {HTMLElement} */ (e.currentTarget).blur();
+            else if (e.key === "Escape") {
+              e.stopPropagation();
+              setV(value);
+            }
+          }} />`}
+    <span class="acts">${!ro && html`<button class="x" aria-label="Remove the note" title="Remove" onClick=${() => set(null)}>${ICON.x}</button>`}</span>
+    <span class="meta">Not a task</span>
+  </div>`;
+}
+
+/**
+ * The property that holds what a task waits for that is not a task.
+ * @typedef {{ name: string, value: string, writable: boolean }} WaitNote
+ */
+
+/**
+ * A task's dependencies in its pane (ADR 0032): a red box with what it
+ * waits for (open tasks, each with the last open task down its chain, the
+ * Waiting On note, then done ones), a green one when everything it waited
+ * for is done but its status still says it waits, and a neutral one with
+ * the tasks it holds up, marking those it is the last open blocker of.
+ * Without any, a line of links.
+ * @param {{ t: TaskItem, ctx: Ctx, ro: boolean, can: boolean, note: WaitNote|null }} p
+ */
+export function Dependencies({ t, ctx, ro, can, note }) {
   const { m } = ctx;
   const by = t.blocked_by ?? [];
   const holds = t.blocking ?? [];
   const edit = !ro && can;
+  const open = isOpen(t.status);
   /** @param {string} kind */
-  const menu = (kind) => (/** @type {Event} */ e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), ref: t.ref });
-  // Without any, a line of links instead of two empty sections.
-  if (!by.length && !holds.length) {
-    return edit
-      ? html`<button class="act" id="task-blocker" onClick=${menu("t-blocker")}>${ICON.block}Blocked by…</button>
-          <button class="act" onClick=${menu("t-blocks")}>${ICON.fwd}Blocks a task…</button>`
-      : null;
+  const menu = (kind) => (/** @type {Event} */ e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), ref: t.ref, note });
+  const openBy = openLinks(m, by);
+  const doneBy = by.filter((l) => !openBy.includes(l));
+  const text = open && note && typeof note.value === "string" ? note.value.trim() : "";
+  const setNote = (/** @type {string|null} */ v) => note && ctx.change(t, { properties: { [note.name]: v } }, v ? "Note changed" : "Note removed");
+  const drop = (/** @type {TaskLink} */ l) => (edit ? () => dropBlocker(ctx, t, l.ref, live(m, l).title) : undefined);
+  const add = edit && html`<button class="act" id="task-blocker" onClick=${menu("t-blocker")}>${ICON.plus}Add <kbd>B</kbd></button>`;
+  const doneRows = doneBy.map((l) => html`<${Dep} key=${l.ref} x=${live(m, l)} ctx=${ctx} drop=${drop(l)} />`);
+  /** @type {unknown[]} */
+  const out = [];
+  if (open && canStart(m, t)) {
+    out.push(html`<section class="dbox go" key="ready">
+      <div class="dh">${ICON.unlock}Ready to start</div>
+      <p class="dt">Its status still says ${t.status_option ?? STATUS.blocked}, but everything it waited for is done.</p>
+      ${doneRows}
+      ${!ro && html`<div class="df"><button class="btn primary sm" onClick=${() => ctx.change(t, { status: "in_progress" }, `Started: ${short(t.title)}`)}>Start</button>
+        <button class="btn sm" onClick=${() => ctx.change(t, { status: "todo" }, `Back to To do: ${short(t.title)}`)}>Move to To do</button>
+        <span class="grow"></span>${add}</div>`}
+    </section>`);
+  } else if (openBy.length || text) {
+    const n = openBy.length + (text ? 1 : 0);
+    out.push(html`<section class="dbox bad" key="waits">
+      <div class="dh">${ICON.block}Waiting for ${n}<span class="grow"></span>
+        ${openBy.length > 0 && text && html`<span class="sub">${openBy.length} ${openBy.length === 1 ? "task" : "tasks"}, a note</span>`}</div>
+      ${openBy.map((l) => {
+        const x = live(m, l);
+        const root = rootOf(m, x);
+        return html`<${Dep} key=${l.ref} x=${x} ctx=${ctx} drop=${drop(l)}
+          sub=${root && html`<span class="chain">↳ which waits for <${StatusIcon} t=${root} sm /><button class="lnk" title=${root.title} onClick=${() => ctx.follow(root.ref)}>${root.title || "Untitled"}</button></span>`} />`;
+      })}
+      ${text && note && html`<${Note} value=${text} ro=${ro || !note.writable} set=${setNote} />`}
+      ${doneRows}
+      ${edit && html`<div class="df">${add}<span class="grow"></span>
+        <button class="act" onClick=${() => {
+          const was = by.map((l) => l.ref);
+          /** @type {import("../types/views").UpdateTaskRequest} */
+          const clear = { blocked_by: [] };
+          /** @type {import("../types/views").UpdateTaskRequest} */
+          const undo = { blocked_by: was };
+          if (text && note?.writable) {
+            clear.properties = { [note.name]: null };
+            undo.properties = { [note.name]: text };
+          }
+          ctx.change(t, clear, "Not waiting for anything", undo);
+        }}>Not blocked any more</button></div>`}
+    </section>`);
+  } else if (by.length) {
+    out.push(html`<section class="dbox" key="waited">
+      <div class="dh">${ICON.block}Waited for ${by.length}<span class="grow"></span><span class="sub">all done</span></div>
+      ${doneRows}
+      ${edit && html`<div class="df">${add}</div>`}
+    </section>`);
   }
-  const openBy = openLinks(m, by).length;
-  return html`<section class="deps">
-    <h4 class="caps">Blocked by
-      ${by.length > 0 && html`<span class=${`pc${openBy ? " bad" : ""}`}>${openBy ? `${openBy} open` : "all done"}</span>`}
-      <span class="grow"></span>
-      ${edit && html`<button class="mini" id="task-blocker" onClick=${menu("t-blocker")}>Add…</button>`}
-    </h4>
-    ${by.length
-      ? html`<${Side} label="by" links=${by} ctx=${ctx} drop=${edit ? (/** @type {TaskLink} */ l) => dropBlocker(ctx, t, l.ref, live(m, l).title) : null} />`
-      : html`<p class="none">${edit ? "Nothing. Add a task that has to be finished first." : "Nothing."}</p>`}
-    ${(holds.length > 0 || edit) &&
-    html`<h4 class="caps">Blocking
-        <span class="grow"></span>
-        ${edit && html`<button class="mini" onClick=${menu("t-blocks")}>Add…</button>`}
-      </h4>
-      ${holds.length
-        ? html`<${Side} label="holds" links=${holds} ctx=${ctx}
-            drop=${edit ? (/** @type {TaskLink} */ l) => {
-              const x = m.task(l.ref);
-              if (x) dropBlocker(ctx, x, t.ref, t.title);
-            } : null}
-            why=${(/** @type {TaskLink} */ l) => (m.task(l.ref)?.writable ? null : "Not loaded here, or read-only: change it from its own pane")} />`
-        : html`<p class="none">No task waits for this one.</p>`}`}
-  </section>`;
+  if (holds.length) {
+    const rows = holds.map((l) => {
+      const x = live(m, l);
+      const full = m.task(l.ref);
+      const others = full ? openLinks(m, full.blocked_by).filter((y) => y.ref !== t.ref) : [];
+      const waiting = isOpen(x.status ?? "todo");
+      return { l, x, full, others, frees: waiting && !!full && !others.length };
+    });
+    const openN = rows.filter((r) => isOpen(r.x.status ?? "todo")).length;
+    const frees = rows.filter((r) => r.frees).length;
+    out.push(html`<section class="dbox" key="holds">
+      <div class="dh">${ICON.fwd}${openN ? `Holding up ${openN}` : "Held up"}<span class="grow"></span>
+        ${open && frees > 0 && html`<span class="sub">finishing it frees ${frees}</span>`}</div>
+      ${rows.map(({ l, x, full, others, frees: f }) => html`<${Dep} key=${l.ref} x=${x} ctx=${ctx}
+        drop=${edit && full?.writable ? () => full && dropBlocker(ctx, full, t.ref, t.title) : edit ? null : undefined}
+        off=${edit && !full?.writable ? "Not loaded here, or read-only: change it from its own pane" : null}
+        badge=${open && isOpen(x.status ?? "todo") && (f ? html`<span class="badge free">frees it</span>` : others.length > 0 && html`<span class="badge">+${others.length} more</span>`)}
+        sub=${open && others.length > 0 && html`<span class="chain">also waits for ${others.map((y) => live(m, y).title || "Untitled").join(", ")}</span>`} />`)}
+      ${edit && html`<div class="df"><button class="act" onClick=${menu("t-blocks")}>${ICON.plus}Add</button></div>`}
+    </section>`);
+  }
+  if (edit && !out.length) out.push(html`<button class="act" key="by" id="task-blocker" onClick=${menu("t-blocker")}>${ICON.block}Blocked by…</button>`);
+  if (edit && !holds.length) out.push(html`<button class="act" key="blocks" onClick=${menu("t-blocks")}>${ICON.fwd}Blocks a task…</button>`);
+  return out;
 }

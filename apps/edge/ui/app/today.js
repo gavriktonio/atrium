@@ -25,7 +25,7 @@ export const SECTIONS = [
   ["tProg", "In progress"],
   ["tWeek", "Next 7 days"],
   ["tNext", "Up next", "To-do tasks with high or urgent priority and no date."],
-  ["tBlocked", "Blocked"],
+  ["tBlocked", "Waiting", "Tasks that wait for another task, or whose status says they wait."],
   ["tDone", "Done today"],
 ];
 
@@ -92,7 +92,7 @@ export function Today({ ctx, scope, setScope, meetings, later, inbox, loaded, st
         <button class="cell" onClick=${() => jump(ctx, { due: true, scope })}><span class="caps">Due today</span><span class="num">${nDue}</span>
           <span class=${`sub${nOver ? " bad" : ""}`}>${nOver ? `+${nOver} overdue` : "nothing overdue"}</span></button>
         <button class="cell" onClick=${() => jump(ctx, { s: "in_progress", scope })}><span class="caps">In progress</span><span class="num">${allIn}</span>
-          <span class="sub">${allBlocked ? `${allBlocked} blocked` : "none blocked"}</span></button>
+          <span class="sub">${allBlocked ? `${allBlocked} waiting` : "none waiting"}</span></button>
         <button class="cell" onClick=${() => ctx.go("inbox")}><span class="caps">Inbox</span><span class="num">${inbox}</span><span class="sub">to review</span></button>
       </div>
       <div class=${`brief${stack ? " stack" : ""}`}>
@@ -112,7 +112,7 @@ export function Today({ ctx, scope, setScope, meetings, later, inbox, loaded, st
           ${on("tProg") && html`<${Section} id="t:prog" label=${inprog.length < allIn ? "Also in progress" : "In progress"} tasks=${inprog} ctx=${ctx} lim=${lim} hideMe=${hideMe} />`}
           ${on("tWeek") && html`<${Section} id="t:week" label="Next 7 days" tasks=${week} ctx=${ctx} hideMe=${hideMe} />`}
           ${on("tNext") && html`<${Section} id="t:next" label="Up next · high priority" tasks=${next} ctx=${ctx} lim=${lim} hideMe=${hideMe} />`}
-          ${on("tBlocked") && html`<${Section} id="t:blocked" label="Blocked" tasks=${blocked} ctx=${ctx} bad section="blocked" hideMe=${hideMe} />`}
+          ${on("tBlocked") && html`<${Section} id="t:blocked" label="Waiting" tasks=${blocked} ctx=${ctx} bad section="blocked" hideMe=${hideMe} />`}
           ${on("tDone") && html`<${Section} id="t:done" label="Done today" tasks=${done} ctx=${ctx} hideMe=${hideMe} />`}
           ${loaded && !open.length && !fresh.length && html`<${None}>Nothing open here.<//>`}
           ${truncated && html`<p class="note">Some open tasks could not be read: the hub lists at most 200 at a time.</p>`}

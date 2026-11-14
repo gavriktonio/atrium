@@ -142,7 +142,7 @@ export function Subtasks({ t, ctx, body, ro, canLink }) {
         ${canDrag ? html`<span class="grip" title="Drag to reorder">${ICON.grip}</span>` : html`<span class="grip"></span>`}
         <${StatusIcon} t=${k} sm onClick=${icon} disabled=${kro}
           label=${sub && !closed ? (isReady(k) ? undefined : `${kp.done} of ${kp.total} subtasks done: click to ${expanded ? "fold" : "show"} them`) : undefined} />
-        <button class="stt" onClick=${() => ctx.select({ kind: "task", ref: k.ref })} title="Open">${k.title || "Untitled"}</button>
+        <button class="stt" onClick=${() => ctx.follow(k.ref)} title="Open">${k.title || "Untitled"}</button>
         ${t.next?.ref === k.ref && html`<span class="nexttag">Next</span>`}
         <${PendingTag} mark=${ctx.mark(k.ref)} />
         ${sub && html`<span class="tagn">${kp.done}/${kp.total}</span>`}

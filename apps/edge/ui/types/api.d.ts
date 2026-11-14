@@ -1177,6 +1177,13 @@ export interface components {
              */
             blocked_by: string[];
             /**
+             * @description The tasks (keys or refs in its database) that wait for this one:
+             *     creates it as their blocker. Only where the database has
+             *     `dependency_field`.
+             * @default []
+             */
+            blocking: string[];
+            /**
              * @description Page body (Markdown).
              * @default null
              */
@@ -2201,6 +2208,11 @@ export interface components {
             assignees: string[];
             /** @description The `external_id`s of the tasks blocking it, in the target container. */
             blocked_by?: string[];
+            /**
+             * @description The `external_id`s of the tasks it blocks (the other side of the
+             *     dependency), in the target container.
+             */
+            blocking?: string[];
             /** @description Page body (Markdown), e.g. the captured text and a back-link. */
             body?: string | null;
             /** Format: date */

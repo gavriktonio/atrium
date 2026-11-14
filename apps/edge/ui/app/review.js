@@ -19,8 +19,8 @@ import { Head, ICON, None, rootsOf, ScopeSeg, TaskRow } from "./parts.js";
 
 /** @type {[TaskWarning, string, string][]} */
 export const BUCKETS = [
-  ["blocked", "Blocked", "Waiting on something. Is it still?"],
-  ["unblocked", "Unblocked", "Marked blocked, but every task it waited for is done. Start it?"],
+  ["blocked", "Waiting", "Waiting for a task or something else. Is it still?"],
+  ["unblocked", "Ready to start", "Its status says it waits, but everything it waited for is done. Start it?"],
   ["idle_in_progress", "In progress, but quiet", "Marked in progress and not edited in 14 days."],
   ["idle_priority", "High priority, untouched", "Urgent or high, and not edited in 14 days."],
   ["unassigned", "Nobody on it", "Open, with no assignee, in a database that has one."],

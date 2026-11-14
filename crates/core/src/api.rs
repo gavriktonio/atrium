@@ -950,6 +950,10 @@ pub struct CreateTaskRequest {
     /// The tasks (keys or refs in its database) that have to be finished
     /// first. Only where the database has `dependency_field`.
     pub blocked_by: Vec<String>,
+    /// The tasks (keys or refs in its database) that wait for this one:
+    /// creates it as their blocker. Only where the database has
+    /// `dependency_field`.
+    pub blocking: Vec<String>,
     /// Page body (Markdown).
     pub body: Option<String>,
     /// Where the task came from (a PR, an issue, a document).

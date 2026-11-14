@@ -121,6 +121,7 @@ fields:
   subtasks: { property: "Sub-items" }      #   both sides, in Notion's order
   blocked_by: { property: "Blocked by" }   # optional: the dependency relation,
   blocking:   { property: "Blocking" }     #   both sides (ADR 0028)
+  waiting_on: { property: "Waiting On" }   # optional: text it waits for (ADR 0032)
 passthrough: ["Sprint", "Estimate"]  # shown in UI, not normalised
 ```
 

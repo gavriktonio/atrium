@@ -23,7 +23,9 @@ Tasks have sizes and sub-items (ADR 0022): parent tasks with nested
 subtasks, one whose subtasks are all done, a Feature without subtasks, and
 the Orbit and hiring databases without either (no `size_field`,
 `subtask_field`). Some tasks are blocked by others (ADR 0028), in the same
-databases: one by an open task, one marked blocked whose blocker is done.
+databases: one by an open task that waits for another (a chain), one marked
+blocked whose blocker is done. The Atrium database has properties Atrium
+does not map, among them Waiting On, marked as `waiting_on` (ADR 0032).
 
     --queued     task writes answer "queued" and finish a few seconds later
                  (write.finished), to see the "Saving" mark
@@ -261,7 +263,9 @@ def shown(t):
     ref = t["ref"]
     # Every property the database has, empty ones as null, as the hub reads them.
     db = database(db_ref(t["project"]))
-    out["properties"] = {**{q["name"]: None for q in db["properties"] if not q.get("field")}, **t["properties"]}
+    # Waiting On stays an ordinary property, though the database marks it.
+    out["properties"] = {**{q["name"]: None for q in db["properties"] if q.get("field") in (None, "waiting_on")},
+                         **t["properties"]}
     if BLOCKERS.get(ref):
         out["blocked_by"] = [link(b) for b in BLOCKERS[ref]]
         if waits(t):
@@ -387,6 +391,9 @@ smoke = add_task("Smoke-test on Android", "northwind", day(5), size="session", p
 # Dependencies (ADR 0028): blocked by an open task, and marked blocked though its blocker is done.
 by_title = lambda title: next(t["ref"] for t in TASKS.values() if t["title"] == title)
 BLOCKERS[by_title("Replay the queue in order")] = [by_title("Notice the network coming back")]
+# A chain: the network notice itself waits for the banner.
+BLOCKERS[by_title("Notice the network coming back")] = [by_title("Show an offline banner")]
+TASKS[by_title("Replay the queue in order")]["properties"]["Waiting On"] = "A test phone from IT"
 BLOCKERS[by_title("Test with flight mode")] = [by_title("Cache the last views")]
 BLOCKERS[smoke] = [by_title("Fix login redirect on Android"), by_title("Freeze the strings")]
 
@@ -660,7 +667,7 @@ def database(ref):
             {"name": "Type", "type": "select", "writable": p[4],
              "options": [{"name": n, "color": "default"} for n in ("Feature", "Bug", "Chore")]},
             {"name": "Earliest Start", "type": "date", "writable": p[4]},
-            {"name": "Waiting On", "type": "rich_text", "writable": p[4]},
+            {"name": "Waiting On", "type": "rich_text", "field": "waiting_on", "writable": p[4]},
         ]
     if p[0] in ("northwind", "orbit"):
         props += [
@@ -1391,6 +1398,12 @@ class Hub(BaseHTTPRequestHandler):
                            parent=parent and parent["ref"])
             if req.get("blocked_by"):
                 BLOCKERS[ref] = [by_ref_or_key(r)["ref"] for r in req["blocked_by"] if by_ref_or_key(r)]
+            # Created as a blocker: the tasks it blocks wait for it too.
+            for r in req.get("blocking") or []:
+                other = by_ref_or_key(r)
+                if other:
+                    BLOCKERS.setdefault(other["ref"], []).append(ref)
+                    task_changed(other["ref"])
             if req.get("idempotency_key"):
                 CREATED[req["idempotency_key"]] = ref
             if req.get("body"):

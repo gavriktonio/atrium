@@ -470,10 +470,12 @@ function App() {
    * Opens a pane, or closes it with null. On the phone each pane opened
    * from another is its own entry, so the back button walks back through
    * them; `replace` swaps the open one instead (the next suggestion).
-   * @param {Selected|null} s @param {boolean} [replace]
+   * `keep` keeps the desktop's trail of tasks to go back to.
+   * @param {Selected|null} s @param {boolean} [replace] @param {boolean} [keep]
    */
-  const select = (s, replace = false) => {
+  const select = (s, replace = false, keep = false) => {
     quiet.current = Date.now();
+    if (!keep) setTrail([]);
     const cur = live.current.sel;
     if (narrow) {
       const n = nav.current;
@@ -491,6 +493,22 @@ function App() {
     setSel(s);
   };
   const closePane = () => select(null);
+  // The desktop's trail of tasks opened from a pane's links (a blocker, the
+  // parent, a subtask), for its back button and ⌘[. The phone's back button
+  // already walks back through panes.
+  const [trail, setTrail] = useState(/** @type {string[]} */ ([]));
+  /** Opens a task a pane links to, remembering the open one. @param {string} ref */
+  const follow = (ref) => {
+    const cur = live.current.sel;
+    if (cur?.kind === "task" && cur.ref !== ref && !narrow) setTrail((tr) => [...tr.filter((r) => r !== cur.ref).slice(-19), cur.ref]);
+    select({ kind: "task", ref }, false, true);
+  };
+  const back = () => {
+    const prev = trail[trail.length - 1];
+    if (!prev) return;
+    setTrail((tr) => tr.slice(0, -1));
+    select({ kind: "task", ref: prev }, false, true);
+  };
 
   // ---- Preferences ----
   /** @param {Prefs} next @param {string} [msg] @param {boolean} [undo] */
@@ -600,7 +618,7 @@ function App() {
   const setStatus = (t, to, msg) => {
     // Finishing it frees the tasks that only waited for it (ADR 0028).
     const freed = to === "done" ? freedBy(m, t) : [];
-    if (freed.length) msg = `${msg} · unblocks ${freed.length === 1 ? `“${short(freed[0].title, 22)}”` : `${freed.length} tasks`}`;
+    if (freed.length) msg = `${msg} · frees ${freed.length === 1 ? `“${short(freed[0].title, 22)}”` : `${freed.length} tasks`}`;
     const was = t.status_option ? { status_option: t.status_option } : { status: t.status ?? "todo" };
     if (to === "done") kept.current.set(t.ref, { was: t.status ?? "todo", option: t.status_option ?? null, task: { ...t, status: "done", status_option: null, updated_at: new Date().toISOString() }, day: today });
     else kept.current.delete(t.ref);
@@ -853,6 +871,7 @@ function App() {
   /** @type {Ctx & import("./inbox.js").InboxCtx} */
   const ctx = {
     m, tier, screen: route.screen, sel, select, openProject, go,
+    follow, back: trail.length ? back : null, trail,
     mark: (target) => marks.find((x) => x.target === target),
     // The same button again closes its menu.
     menu: (req) => setMenu((cur) => (cur && cur.kind === req.kind && cur.ref === req.ref && cur.at === req.at && req.at instanceof HTMLElement ? null : req)),
@@ -935,6 +954,11 @@ function App() {
         refresh();
         return;
       }
+      if (mod && e.key === "[" && !typing && trail.length) {
+        e.preventDefault();
+        back();
+        return;
+      }
       if (mod && k === "n") {
         e.preventDefault();
         ctx.newTask();
@@ -997,10 +1021,16 @@ function App() {
           e.preventDefault();
           setMenu({ kind: "focus", at });
         }
-      } else if (kt && kt.writable && k.length === 1 && "xsdtpam".includes(k)) {
+      } else if (kt && kt.writable && k.length === 1 && "xsdtpamb".includes(k)) {
         e.preventDefault();
         if (k === "x") finish(kt);
         else if (k === "m") rowMenu("t-move", kt);
+        else if (k === "b") {
+          // The pane's own Add knows its Waiting On note, for "Not a task".
+          const add = !rowTask && document.getElementById("task-blocker");
+          if (add) add.click();
+          else if (m.dbOf(kt)?.dependency_field && !kt.ref.startsWith("new:")) rowMenu("t-blocker", kt);
+        }
         else if (k === "t") change(kt, { due: today }, "Due today");
         else if (k === "s" && kt.status === "todo") start(kt);
         else rowMenu({ d: "t-due", p: "t-pri", a: "t-who", s: "t-status" }[k] ?? "t-status", kt);
@@ -1037,7 +1067,7 @@ function App() {
   /** A task's menu from the keyboard or the palette, at its row or in its pane. @param {string} kind @param {TaskItem} t */
   const rowMenu = (kind, t) => {
     // In the pane: under its chip, or under + while the task has none.
-    const chip = /** @type {Record<string, string>} */ ({ "t-status": "task-status", "t-pri": "task-priority", "t-due": "task-due", "t-who": "task-people", "t-move": "task-project", "t-size": "task-size" })[kind];
+    const chip = /** @type {Record<string, string>} */ ({ "t-status": "task-status", "t-pri": "task-priority", "t-due": "task-due", "t-who": "task-people", "t-move": "task-project", "t-size": "task-size", "t-blocker": "task-blocker" })[kind];
     const at = /** @type {HTMLElement|null} */ (document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"] .rend`) ?? document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"]`)
       ?? (chip ? document.getElementById(chip) : null) ?? document.querySelector(".detail #task-add, .detail .chips"));
     if (at) setMenu({ kind, at, ref: t.ref });

@@ -1448,6 +1448,28 @@ async fn blockers_are_checked_before_they_are_queued() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{res}");
     assert!(res.to_string().contains("own database"), "{res}");
+    // A new task that d2 waits for, itself waiting for d4: d4 waits for d1,
+    // which waits for d2.
+    let db = database_ref(&s.personal);
+    let new = [
+        (
+            json!({ "title": "Sign it", "database": db, "blocked_by": [d4], "blocking": [d2] }),
+            "cannot loop",
+        ),
+        (
+            json!({ "title": "Sign it", "database": db, "blocked_by": [d4], "blocking": [d4] }),
+            "cannot loop",
+        ),
+        (
+            json!({ "title": "Sign it", "database": db, "blocking": [s.work_ref()] }),
+            "own database",
+        ),
+    ];
+    for (body, why) in new {
+        let (status, res) = s.call("POST", "/v1/tasks", &t, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {res}");
+        assert!(res.to_string().contains(why), "{body}: {res}");
+    }
     assert!(
         s.api.hub.outbox().counts().unwrap().is_empty(),
         "nothing was queued"

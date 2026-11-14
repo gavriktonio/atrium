@@ -132,17 +132,30 @@ Calendar merges the month views it shows.
   open subtask offers to finish the parent. The row menu has "Make a
   subtask of…", "Add subtasks" and "Move out of its parent".
 - **Dependencies** ([ADR 0028](../adr/0028-task-dependencies.md),
+  [ADR 0032](../adr/0032-blocked-tasks-in-the-app.md),
   `ui/app/blockers.js`): a task an open task blocks has the blocked
-  outline on its icon and says "Blocked by *title*" (+ how many more) on
-  its row and card, which opens that task; a task others wait for says
-  "Blocks *n*". The pane's Dependencies section lists the tasks it is
-  blocked by and blocking, with Add… and × on both sides; the row menu has
-  "Blocked by…", "Blocks…" and "Not blocked by anything", and the pickers
-  leave out tasks that would loop. Today's Blocked section, the project
-  page's count, the lists' Blocked filter and group and Review include
-  them; Today does not offer a blocked task as next. Finishing a task says
-  what it frees and offers to start it. The client's store shows a new
-  blocker, and a blocker finished, at once.
+  outline on its icon and says "Waiting for *title*" (+ how many more) on
+  its row and card, which opens that task. A task others wait for says
+  "holds up *n*", and one whose status says blocked though its blockers
+  are done says "Ready to start". In the pane, a red Waiting for box lists
+  the open blockers with their status, people and due date. When a blocker
+  waits too, the box names the last open task down that chain. The box
+  also holds the database's `waiting_on` note ("Not a task", edited in
+  place) and the done blockers, with Add (**B**) and "Not blocked any
+  more". A green Ready to start box offers Start and Move to To do, and a
+  Holding up box marks the tasks this one is the last open blocker of
+  ("frees it"). Without any, a line of links. On the desktop, a task
+  opened from a pane's links keeps a trail, walked back with the bar's
+  back button or ⌘[. The row menu has "Blocked by…", "Blocks…" and "Not
+  blocked by anything". The pickers list siblings first, grey out tasks
+  that would loop with the reason, and turn what is typed into a new task
+  that blocks or waits for this one (`blocking` / `blocked_by` on
+  `dash_create_task`), or, in the pane, into the Waiting On note. Today's
+  Waiting section, the project page's count, the lists' Blocked filter and
+  group, and Review include them. Today does not offer a blocked task as
+  next. Finishing a task says what it frees and offers to start it. The
+  client's store shows a new blocker, a new task made to block others,
+  and a blocker finished, at once.
 - Search (⌘K) and the task lists' filter match a task's title or its key
   (`TAS-12`); an exact key comes first in ⌘K, which also shows the key
   beside the project.

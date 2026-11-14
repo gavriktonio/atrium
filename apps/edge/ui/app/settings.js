@@ -212,7 +212,8 @@ export function Settings({ ctx, tab, setTab, conn, info, calendars, onRefresh })
       <div class="skeys">${[
         ["⌘K", "Search, jump, run a command"], ["N", "New task"], ["F", "Show only some projects"], ["J / K", "Next and previous row"],
         ["Click the box", "Start, then done (Shift-click steps back)"], ["X", "Mark done"], ["S", "Start, or change the status"], ["D", "Date"], ["T", "Due today"], ["P", "Priority"], ["A", "Assign"],
-        ["M", "Move to another project (or drag it onto one)"], ["H", "Hand off to an agent in T3 (on the desktop)"], ["⌘⌫", "Delete the task (to Notion's trash)"],
+        ["M", "Move to another project (or drag it onto one)"], ["B", "A task it waits for"], ["H", "Hand off to an agent in T3 (on the desktop)"], ["⌘⌫", "Delete the task (to Notion's trash)"],
+        ["⌘[", "Back to the task you came from, in the pane"],
         ["1 – 5", "Today, Inbox, Tasks, Calendar, Review"], ["⌘Z", "Undo the last action, and the one before"], ["/", "Filter the list by title"],
         ["Right-click", "A row's menu, with these keys"], ["↵ and E", "In the Inbox: create the task, dismiss"], ["⌘R", "Refresh"], ["Esc", "Close"],
       ].map(([k, l]) => html`<div key=${k}><kbd>${k}</kbd><span>${l}</span></div>`)}</div>`,

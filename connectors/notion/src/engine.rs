@@ -27,7 +27,11 @@
 //!   another order reorders them (ADR 0022).
 //! - `blocked_by` and `blocking` are the two sides of the database's
 //!   dependency relation (Notion's `Blocked by` / `Blocking`), read the
-//!   same way; writes set `blocked_by` (ADR 0028).
+//!   same way; updates set `blocked_by` (ADR 0028), and a new task can
+//!   also set `blocking` (ADR 0032).
+//! - `waiting_on` names a text property for what a task waits for that is
+//!   not a task. It stays an ordinary property, read and written by name;
+//!   [`TaskMapper::properties_info`] marks it.
 
 use atrium_core::api::{PropertyInfo, StatusOption};
 use atrium_core::connector::TaskPatch;
@@ -256,6 +260,7 @@ fn kind_allowed(field: &str, kind: &PropertyKind) -> bool {
                 | K::Formula { .. }
         ),
         "parent" | "subtasks" | "blocked_by" | "blocking" => matches!(kind, K::Relation { .. }),
+        "waiting_on" => matches!(kind, K::RichText),
         "when" | "end" => matches!(kind, K::Date | K::Formula { .. } | K::Rollup),
         "kind" => matches!(
             kind,
@@ -448,6 +453,10 @@ pub struct TaskMapper {
     subtasks: Option<Bound>,
     blocked_by: Option<Bound>,
     blocking: Option<Bound>,
+    /// Text for what a task waits for that is not a task. Unlike the
+    /// fields above it stays in `Task::properties` and is written by name;
+    /// only the property list marks it (ADR 0032).
+    waiting_on: Option<Bound>,
     passthrough: Vec<String>,
     /// Properties left out of `Task::properties` and never written by name
     /// (the Atrium key property).
@@ -539,6 +548,7 @@ impl TaskMapper {
         let subtasks = bind("subtasks", &f.subtasks)?;
         let blocked_by = bind("blocked_by", &f.blocked_by)?;
         let blocking = bind("blocking", &f.blocking)?;
+        let waiting_on = bind("waiting_on", &f.waiting_on)?;
         if title.is_none() {
             // Every data source has exactly one title property.
             title = schema.title_property().map(|p| Bound {
@@ -570,6 +580,7 @@ impl TaskMapper {
             subtasks,
             blocked_by,
             blocking,
+            waiting_on,
             passthrough: mapping.passthrough.clone(),
             hidden: Vec::new(),
             warnings,
@@ -632,6 +643,11 @@ impl TaskMapper {
                 let mut info = props::info(p, field);
                 if field == Some("status") {
                     info.options = statuses.clone();
+                }
+                // Still written by name, but the app shows it with the
+                // tasks a task waits for.
+                if self.waiting_on.as_ref().is_some_and(|b| b.name() == p.name) {
+                    info.field = Some("waiting_on".to_owned());
                 }
                 info
             })
@@ -943,6 +959,9 @@ impl TaskMapper {
                 "blocked_by",
                 &draft.blocked_by,
             )?;
+        }
+        if !draft.blocking.is_empty() {
+            self.put_relation(&mut props, &self.blocking, "blocking", &draft.blocking)?;
         }
         self.put_properties(&mut props, &draft.properties, dir)?;
         Ok(props)
@@ -2520,15 +2539,72 @@ fields:
         let props = ds["properties"].as_object_mut().unwrap();
         props.insert("Blocked by".into(), rel("bb"));
         props.insert("Blocking".into(), rel("bk"));
+        props.insert(
+            "Waiting On".into(),
+            json!({ "id": "wo", "type": "rich_text", "rich_text": {} }),
+        );
         let schema = Schema::from_data_source(&serde_json::from_value(ds).unwrap());
         let mut m = mapping();
         let extra = Mapping::from_yaml(&format!(
-            "source: notion:{ACCOUNT}/{DS}\nfields:\n  blocked_by: {{ property: Blocked by }}\n  blocking: {{ property: Blocking }}\n"
+            "source: notion:{ACCOUNT}/{DS}\nfields:\n  blocked_by: {{ property: Blocked by }}\n  blocking: {{ property: Blocking }}\n  waiting_on: {{ property: Waiting On }}\n"
         ))
         .unwrap();
         m.fields.blocked_by = extra.fields.blocked_by;
         m.fields.blocking = extra.fields.blocking;
+        m.fields.waiting_on = extra.fields.waiting_on;
         TaskMapper::new(container(), &m, schema).unwrap()
+    }
+
+    #[test]
+    fn creates_a_task_as_a_blocker_and_marks_waiting_on() {
+        let m = dependent_mapper();
+        let dir = directory();
+        // A new task can take the other side: the tasks that wait for it.
+        let draft = TaskDraft {
+            title: "Get the OAuth client".into(),
+            blocking: vec![KID2.into()],
+            ..Default::default()
+        };
+        let props = m.draft_properties(&draft, &dir).unwrap();
+        assert_eq!(props["Blocking"], json!({ "relation": [{ "id": KID2 }] }));
+        assert!(!props.contains_key("Blocked by"));
+        let e = mapper().draft_properties(&draft, &dir).unwrap_err();
+        assert!(e.to_string().contains("blocking is not mapped"), "{e}");
+
+        // Waiting On stays an ordinary, writable property, marked as the field.
+        let info = m.properties_info();
+        let w = info.iter().find(|p| p.name == "Waiting On").unwrap();
+        assert_eq!((w.field.as_deref(), w.writable), (Some("waiting_on"), true));
+        let mut p = page();
+        set(
+            &mut p,
+            "Waiting On",
+            json!({ "type": "rich_text", "rich_text": [{ "type": "text", "plain_text": "A reply from IT", "text": { "content": "A reply from IT" } }] }),
+        );
+        let t = m.to_task(&p, &dir).unwrap();
+        assert_eq!(t.properties["Waiting On"], json!("A reply from IT"));
+        let patch = TaskPatch {
+            properties: [("Waiting On".to_owned(), json!("Test devices"))]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        assert!(
+            m.patch_properties(&patch, &dir)
+                .unwrap()
+                .contains_key("Waiting On")
+        );
+
+        // It has to be text.
+        let mut bad = mapping();
+        bad.fields.waiting_on = Mapping::from_yaml(&format!(
+            "source: notion:{ACCOUNT}/{DS}\nfields:\n  waiting_on: {{ property: Prio }}\n"
+        ))
+        .unwrap()
+        .fields
+        .waiting_on;
+        let e = TaskMapper::new(container(), &bad, fixture_schema()).unwrap_err();
+        assert!(e.to_string().contains("cannot hold a waiting_on"), "{e}");
     }
 
     #[test]

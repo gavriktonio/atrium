@@ -340,6 +340,10 @@ struct CreateArgs {
     /// to be finished first; where the database has `dependency_field`.
     #[arg(long, value_delimiter = ',', num_args = 1..)]
     blocked_by: Vec<String>,
+    /// Tasks (keys or refs in the same database, comma-separated) that wait
+    /// for this one: creates it as their blocker.
+    #[arg(long, value_delimiter = ',', num_args = 1..)]
+    blocks: Vec<String>,
     #[command(flatten)]
     props: PropArgs,
 }
@@ -1547,6 +1551,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 size: a.size,
                 parent: a.parent,
                 blocked_by: a.blocked_by,
+                blocking: a.blocks,
                 body,
                 source_link: d.source_link,
                 properties,

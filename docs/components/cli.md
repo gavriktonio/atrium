@@ -131,6 +131,7 @@ the ones nothing open blocks.
 
 ```sh
 atrium tasks create --title "Get a developer licence" --project meal-graph --blocked-by TAS-277
+atrium tasks create --title "Order a test phone" --project meal-graph --blocks TAS-278   # TAS-278 waits for it
 atrium tasks update TAS-278 --add-blocker TAS-280       # --remove-blocker takes one away
 atrium tasks update TAS-278 --blocked-by TAS-277,TAS-280   # the whole list
 atrium tasks update TAS-278 --no-blockers
@@ -145,7 +146,7 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
 | `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get`, with the other properties |
 | `atrium tasks body <key or ref> [--markdown]` | `tasks.body` |
-| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --size --parent <key> --blocked-by <keys> --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
+| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --size --parent <key> --blocked-by <keys> --blocks <keys> --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
 | `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --size \| --clear-size --parent <key> \| --no-parent --subtasks <keys> --blocked-by <keys> \| --add-blocker <key> --remove-blocker <key> \| --no-blockers --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
 | `atrium tasks delete <key or ref> [--expect-title --idempotency-key]` | `tasks.delete`: to Notion's trash |
 | `atrium projects [--include-archived]` | `projects.list` (with each database's `statuses`; archived projects only when asked) |

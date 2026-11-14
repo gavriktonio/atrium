@@ -50,6 +50,7 @@ atrium tasks update <key> --parent <key> | --no-parent           # make it a sub
 atrium tasks update <key> --subtasks K1,K2,K3                    # reorder: the whole list, in order
 atrium tasks list --project <id> --blocked | --ready              # blocked by an open task, or nothing open blocks it
 atrium tasks create --title "..." --project <id> --blocked-by K1,K2   # it waits until those are done
+atrium tasks create --title "..." --project <id> --blocks K3           # K3 waits for the new task
 atrium tasks update <key> --add-blocker K | --remove-blocker K | --no-blockers   # or --blocked-by K1,K2 for the whole list
 atrium tasks delete <key> --expect-title "<part of its title>"   # to Notion's trash; prefer --status done or cancelled
 atrium inbox add task --title "..." --body "why" [--project <id> --source-key K]   # a task the user did NOT ask for

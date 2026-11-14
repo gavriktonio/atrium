@@ -417,7 +417,11 @@ fn task_placeholder(req: &CreateTaskRequest) -> TaskItem {
             .iter()
             .map(|r| link(r, &HashMap::new()))
             .collect(),
-        blocking: Vec::new(),
+        blocking: req
+            .blocking
+            .iter()
+            .map(|r| link(r, &HashMap::new()))
+            .collect(),
         // Whether the blockers are open comes with the hub's answer.
         blocked: !req.blocked_by.is_empty(),
     }
@@ -666,6 +670,27 @@ fn apply(data: &mut ViewData, write: &Write) {
             _ => {}
         },
         Write::CreateTask { request } => {
+            // The tasks it is made to block wait for it at once.
+            if !request.blocking.is_empty() {
+                let me = TaskLink {
+                    status: Some(request.status.clone().unwrap_or(TaskStatus::Todo)),
+                    title: request.title.clone(),
+                    ..link(
+                        &new_task_ref(request.idempotency_key.as_deref().unwrap_or_default()),
+                        &HashMap::new(),
+                    )
+                };
+                for t in data
+                    .tasks_mut()
+                    .into_iter()
+                    .filter(|t| request.blocking.contains(&t.task_ref))
+                {
+                    if !t.blocked_by.iter().any(|l| l.task_ref == me.task_ref) {
+                        t.blocked_by.push(me.clone());
+                    }
+                    t.blocked = t.blocked_by.iter().any(blocks);
+                }
+            }
             let list = match data {
                 ViewData::Tasks(v) => &mut v.tasks,
                 ViewData::Project(v) if request.project.as_ref() == Some(&v.project) => {
@@ -907,6 +932,36 @@ mod tests {
         let v = tasks_of(&store.view(&ViewKey::Tasks));
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].task_ref, "notion:personal:d1:n");
+    }
+
+    #[test]
+    fn a_new_blocker_blocks_its_tasks_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.put(&ViewKey::Today, today(vec![task("a", None, None)]));
+        store.add_pending(Pending {
+            id: Uuid::new_v4(),
+            write: Write::CreateTask {
+                request: CreateTaskRequest {
+                    title: "Get the client id".into(),
+                    blocking: vec!["a".into()],
+                    idempotency_key: Some("k".into()),
+                    ..CreateTaskRequest::default()
+                },
+            },
+            state: PendingState::Sending,
+            outbox_id: None,
+        });
+        let v = tasks_of(&store.view(&ViewKey::Today));
+        let a = v.iter().find(|t| t.task_ref == "a").unwrap();
+        assert!(a.blocked);
+        assert_eq!(
+            (
+                a.blocked_by[0].task_ref.as_str(),
+                a.blocked_by[0].title.as_str()
+            ),
+            ("new:k", "Get the client id")
+        );
     }
 
     #[test]

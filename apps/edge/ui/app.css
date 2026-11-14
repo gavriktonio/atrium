@@ -996,20 +996,52 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
 .rmeta .blk b { font-weight: 600; }
 .rmeta .blk:hover b { text-decoration: underline; }
 .rmeta .blks { color: var(--muted); font-variant-numeric: tabular-nums; }
-.deps { margin: 18px 0 0; }
-.deps h4 { margin: 12px 0 6px; display: flex; align-items: center; gap: 10px; font-size: 10.5px; }
-.deps h4:first-child { margin-top: 0; }
-.deps h4 .pc { letter-spacing: 0; text-transform: none; font-weight: 500; color: var(--muted); }
-.deps h4 .pc.bad { color: var(--bad); }
-.deps h4 .mini { letter-spacing: 0; text-transform: none; font-weight: 500; }
-.deps .none { margin: 0; }
-.dep { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; min-height: 28px; }
-.dep .lnk { flex: 1; min-width: 0; text-align: left; }
-.dep .lnk.doneish { text-decoration: line-through; color: var(--muted); }
-.dep .x { border: 0; background: none; padding: 0 4px; color: var(--muted); font-size: 15px; line-height: 1; }
-.dep .x:hover:not(:disabled) { color: var(--fg); }
-.dep .x:disabled { opacity: 0.4; cursor: default; }
-.narrow .dep .x { padding: 8px; margin: -8px -4px; }
+/* The pane's dependency boxes (ADR 0032): red while it waits, green when
+   it can start, neutral for the tasks it holds up. */
+.dbox { border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line2); padding: 3px 0; }
+.dbox.bad { background: color-mix(in srgb, var(--bad) 6%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 22%, transparent); }
+.dbox.go { background: color-mix(in srgb, var(--accent) 8%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent); }
+.dh { display: flex; align-items: center; gap: 7px; padding: 6px 11px 3px; font-size: 12.5px; font-weight: 600; }
+.dh svg { width: 14px; height: 14px; flex: none; }
+.dh .sub { font-weight: 400; color: var(--faint); font-size: 11.5px; }
+.dbox.bad .dh { color: var(--bad); }
+.dbox.go .dh { color: var(--accent); }
+.dbox .dt { margin: 0; padding: 0 11px 6px; font-size: 12.5px; color: var(--muted); }
+.dr { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 1px 8px; align-items: center; padding: 5px 11px; font-size: 13px; }
+.dr:hover { background: var(--hover); }
+.dr > svg { width: 13px; height: 13px; justify-self: center; }
+.dr .tt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; text-align: left; color: var(--fg); }
+.dr .lnk.tt:hover { text-decoration: underline; text-decoration-color: var(--line); }
+.dr .acts { display: flex; align-items: center; gap: 4px; font-size: 11.5px; }
+.dr .x { border: 0; background: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 4px; color: var(--faint); opacity: 0; padding: 0; }
+.dr .x svg { width: 11px; height: 11px; }
+.dr:hover .x, .dr .x:focus-visible { opacity: 1; }
+.dr .x:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
+.dr .x:disabled { opacity: 0.35; cursor: default; }
+.dr .meta, .dr .chain { grid-column: 2 / 4; display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--faint); min-width: 0; }
+.dr .meta .av i { width: 15px; height: 15px; font-size: 6.5px; line-height: 12px; }
+.dr .chain { color: var(--muted); white-space: nowrap; overflow: hidden; }
+.dr .chain .lnk { color: var(--fg); overflow: hidden; text-overflow: ellipsis; min-width: 0; font-size: 11.5px; }
+.dr .chain .ico-b, .dr .chain svg { width: 11px; height: 11px; flex: none; }
+.dr.gone .tt { text-decoration: line-through; color: var(--faint); }
+.dr.gone { font-size: 12px; }
+.dr.note .tt.inl { border: 0; background: none; font: inherit; font-size: 13px; padding: 2px 4px; margin: -2px -4px; border-radius: 4px; outline: 0; }
+.dr.note .tt.inl:focus { background: var(--bg); box-shadow: 0 0 0 1.5px var(--accent); }
+.dr.note > svg { color: var(--muted); }
+.dbox .badge { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 8px; white-space: nowrap; color: var(--faint); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.dbox .badge.free { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.df { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; padding: 5px 11px 6px; margin-top: 2px; border-top: 1px solid color-mix(in srgb, var(--fg) 6%, transparent); }
+.df .act kbd { font-size: 10.5px; color: var(--faint); }
+.dbox.go .df { border-top: 0; padding-top: 4px; }
+.rmeta .rdy { color: var(--accent); font-weight: 600; }
+.pback { display: inline-flex; align-items: center; gap: 3px; border: 0; background: var(--hover); border-radius: 5px; padding: 2px 7px 2px 3px; font-size: 12px; color: var(--fg); max-width: 140px; flex: 0 1 auto; min-width: 0; }
+.pback svg { width: 12px; height: 12px; flex: none; }
+.pback span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pback:hover { background: color-mix(in srgb, var(--fg) 9%, transparent); }
+.pop .psep { height: 1px; background: var(--line2); margin: 4px 0; }
+.pop .mi.more svg { width: 13px; height: 13px; color: var(--muted); }
+.narrow .dr { min-height: 44px; }
+.narrow .dr .x { opacity: 1; width: 36px; height: 36px; }
 .card .cf.rmeta { white-space: normal; }
 .sadd kbd { font-size: 10.5px; color: var(--faint); }
 .promote { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 5px; background: var(--sel); font-size: 12.5px; margin-bottom: 8px; }
