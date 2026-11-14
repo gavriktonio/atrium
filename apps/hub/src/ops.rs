@@ -698,6 +698,18 @@ pub const OPS: &[Op] = &[
         ),
         inline::<MessageListQuery>,
     ),
+    body(
+        op(
+            "email.classify",
+            Post,
+            "/v1/email/classify",
+            "inbox:add",
+            Read,
+            Json(s::<atrium_ai::email::Decision>),
+            "Classify one email on the Mac's local models (ADR 0033): skipped with a label and reason, or the items it asks for; nothing is stored. 503 while the Mac is away",
+        ),
+        s::<atrium_ai::email::Email>,
+    ),
     op(
         "messages.get",
         Get,

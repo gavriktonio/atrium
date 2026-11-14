@@ -154,8 +154,11 @@ pub fn skip_request(e: &Email, d: &Decision) -> SkipEmailRequest {
         account: e.mailbox.clone(),
         message_id: e.message_id.clone(),
         thread_id: e.thread_id.clone(),
-        from: e.from.as_ref().map(super::Address::display),
-        subject: (!e.subject.trim().is_empty()).then(|| e.subject.clone()),
+        from: e
+            .from
+            .as_ref()
+            .map(|f| f.display().chars().take(300).collect()),
+        subject: (!e.subject.trim().is_empty()).then(|| e.subject.chars().take(500).collect()),
         reason: reason.chars().take(200).collect(),
         received_at: e.received_at,
     }

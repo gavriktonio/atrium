@@ -379,6 +379,7 @@ async fn setup() -> Setup {
         inbox: crate::inbox::Store::new(db.clone()),
         local_jobs: crate::local_jobs::Queue::new(db.clone()),
         messages: crate::messages::Store::new(db.clone()),
+        classifier: None,
         archive: crate::projects::Archive::new(db.clone()),
         handoffs: crate::handoffs::Handoffs::new(db.clone()),
         registry,

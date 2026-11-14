@@ -10,13 +10,15 @@
 //! One runner takes pending jobs in the order they were queued and hands
 //! each to the handler for its kind. A handler that answers
 //! [`Error::Unavailable`] (no local model reachable) puts its job back
-//! untouched and ends the pass: everything after it needs the Mac too. The
-//! runner looks again every [`RECHECK`], or at once when a job is queued.
+//! untouched. The rest of the pass goes on with [`Job::offline`] set, so
+//! handlers decide what they can without the Mac (bulk mail by its
+//! headers) and let the rest wait without trying it again. The runner
+//! looks again every [`RECHECK`], or at once when a job is queued.
 //! Any other error is retried later with a growing delay, and after
 //! [`MAX_ATTEMPTS`] the job is marked failed and kept for a look.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -66,6 +68,10 @@ pub struct Job {
     pub payload: Value,
     /// Failed attempts so far.
     pub attempts: u32,
+    /// An earlier job of this pass found the local model away: don't try
+    /// it again, answer [`Error::Unavailable`] unless the job can be done
+    /// without it.
+    pub offline: bool,
 }
 
 /// Runs the jobs of one kind.
@@ -97,7 +103,7 @@ pub struct Queue {
     db: Db,
     wake: Arc<Notify>,
     watch: Arc<Mutex<Watch>>,
-    handlers: Arc<HashMap<String, Arc<dyn Handler>>>,
+    handlers: Arc<RwLock<HashMap<String, Arc<dyn Handler>>>>,
 }
 
 fn ts(t: DateTime<Utc>) -> String {
@@ -128,9 +134,27 @@ impl Queue {
     }
 
     /// Runs jobs of `kind` with `handler`. Jobs of kinds without one wait.
-    pub fn with_handler(mut self, kind: &str, handler: Arc<dyn Handler>) -> Self {
-        Arc::make_mut(&mut self.handlers).insert(kind.to_owned(), handler);
+    #[cfg(test)]
+    pub fn with_handler(self, kind: &str, handler: Arc<dyn Handler>) -> Self {
+        self.add_handler(kind, handler);
         self
+    }
+
+    /// Runs jobs of `kind` with `handler` from now on (every clone).
+    pub fn add_handler(&self, kind: &str, handler: Arc<dyn Handler>) {
+        self.handlers
+            .write()
+            .expect("local job handlers")
+            .insert(kind.to_owned(), handler);
+        self.wake.notify_one();
+    }
+
+    fn handler(&self, kind: &str) -> Option<Arc<dyn Handler>> {
+        self.handlers
+            .read()
+            .expect("local job handlers")
+            .get(kind)
+            .cloned()
     }
 
     /// Queues a job; answers false when one with this key exists already
@@ -161,21 +185,28 @@ impl Queue {
         )?)
     }
 
-    /// Takes the oldest pending job of a kind with a handler, whose retry
-    /// time has come, and marks it running.
-    fn claim(&self, now: DateTime<Utc>) -> anyhow::Result<Option<Job>> {
-        let kinds = serde_json::to_string(&self.handlers.keys().collect::<Vec<_>>())?;
+    /// Takes the oldest pending job after `after` (an id) of a kind with a
+    /// handler, whose retry time has come, and marks it running.
+    fn claim(&self, now: DateTime<Utc>, after: i64) -> anyhow::Result<Option<Job>> {
+        let kinds = serde_json::to_string(
+            &self
+                .handlers
+                .read()
+                .expect("local job handlers")
+                .keys()
+                .collect::<Vec<_>>(),
+        )?;
         let conn = self.db.conn()?;
         let job = conn
             .query_row(
                 "UPDATE local_jobs SET state = 'running'
                  WHERE id = (SELECT id FROM local_jobs
-                             WHERE state = 'pending'
+                             WHERE state = 'pending' AND id > ?3
                                AND kind IN (SELECT value FROM json_each(?1))
                                AND (not_before IS NULL OR not_before <= ?2)
                              ORDER BY id LIMIT 1)
                  RETURNING id, kind, key, account, payload, attempts",
-                params![kinds, ts(now)],
+                params![kinds, ts(now), after],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -196,6 +227,7 @@ impl Queue {
                 account,
                 payload: serde_json::from_str(&payload)?,
                 attempts,
+                offline: false,
             }),
             None => None,
         })
@@ -272,14 +304,15 @@ impl Queue {
         })
     }
 
-    /// Runs every job that can run now, in order, until the queue is empty
-    /// or the Mac is found away. Answers how many jobs it finished.
+    /// Runs every job that can run now, in order, once each. Answers how
+    /// many jobs it finished.
     pub async fn pass(&self) -> usize {
         let mut finished = 0;
+        let (mut after, mut away) = (0, false);
         loop {
             let now = Utc::now();
             let queue = self.clone();
-            let job = match db::blocking(move || queue.claim(now)).await {
+            let mut job = match db::blocking(move || queue.claim(now, after)).await {
                 Ok(Some(job)) => job,
                 Ok(None) => break,
                 Err(e) => {
@@ -287,7 +320,9 @@ impl Queue {
                     break;
                 }
             };
-            let outcome = match self.handlers.get(&job.kind) {
+            after = job.id;
+            job.offline = away;
+            let outcome = match self.handler(&job.kind) {
                 Some(h) => match h.run(&job).await {
                     Ok(v) => Outcome::Done(v),
                     Err(Error::Unavailable(_)) => Outcome::Waiting,
@@ -300,15 +335,11 @@ impl Queue {
                 Outcome::Failed(e) => {
                     tracing::warn!(kind = %job.kind, key = %job.key, attempt = job.attempts + 1, error = %e, "local job failed")
                 }
-                Outcome::Waiting => {}
-            }
-            let waiting = matches!(outcome, Outcome::Waiting);
-            {
-                let mut w = self.watch.lock().expect("local jobs watch");
-                if waiting {
-                    w.waiting_since.get_or_insert(now);
-                } else {
-                    w.waiting_since = None;
+                Outcome::Waiting => {
+                    if !away {
+                        tracing::debug!(kind = %job.kind, "local model unreachable; jobs wait");
+                    }
+                    away = true;
                 }
             }
             let (queue, j) = (self.clone(), job.clone());
@@ -316,12 +347,14 @@ impl Queue {
                 tracing::warn!(key = %job.key, error = %e, "local jobs: cannot record a job");
                 break;
             }
-            if waiting {
-                tracing::debug!(kind = %job.kind, "local model unreachable; jobs wait");
-                break;
-            }
         }
-        self.watch.lock().expect("local jobs watch").checked_at = Some(Utc::now());
+        let mut w = self.watch.lock().expect("local jobs watch");
+        if away {
+            w.waiting_since.get_or_insert(Utc::now());
+        } else {
+            w.waiting_since = None;
+        }
+        w.checked_at = Some(Utc::now());
         finished
     }
 
@@ -364,11 +397,13 @@ mod tests {
         away: AtomicBool,
         broken: AtomicBool,
         ran: Mutex<Vec<String>>,
+        offline: Mutex<Vec<bool>>,
     }
 
     #[async_trait]
     impl Handler for Mac {
         async fn run(&self, job: &Job) -> Result<Value> {
+            self.offline.lock().unwrap().push(job.offline);
             if self.away.load(Ordering::SeqCst) {
                 return Err(Error::Unavailable("queued: no local provider".into()));
             }
@@ -426,6 +461,11 @@ mod tests {
         );
 
         assert_eq!(q.pass().await, 0);
+        assert_eq!(
+            *mac.offline.lock().unwrap(),
+            [false, true, true],
+            "after the first wait the others are told the Mac is away"
+        );
         let s = q.status().unwrap();
         assert_eq!(s.pending, 3);
         assert_eq!(s.kinds[0].kind, "email.classify");

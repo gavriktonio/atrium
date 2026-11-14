@@ -471,6 +471,7 @@ mod tests {
             labels: vec!["INBOX".into()],
             backfill_days: 2,
             retention_days: 90,
+            calendar: None,
         }
     }
 

@@ -84,6 +84,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/email/classify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Classify one email on the Mac's local models (ADR 0033): skipped with a label and reason, or the items it asks for; nothing is stored. 503 while the Mac is away
+         * @description Scope: `inbox:add`. Effect: read.
+         */
+        post: operations["email.classify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/events": {
         parameters: {
             query?: never;
@@ -1033,8 +1053,25 @@ export interface components {
              */
             title: string | null;
         };
+        /** @description A name and an address. */
+        Address: {
+            email: string;
+            name?: string | null;
+        };
         ApiError: {
             error: string;
+        };
+        /** @description How Apple Mail categorised a message on the Mac (work mail). */
+        AppleCategory: {
+            /**
+             * Format: int64
+             * @description 0 Primary, 1 Transactions, 2 Updates, 3 Promotions.
+             */
+            category?: number | null;
+            /** @default false */
+            high_impact: boolean;
+            /** @default false */
+            urgent: boolean;
         };
         /** @description One calendar in [`CalendarStatus`]. */
         CalendarInfo: {
@@ -1356,6 +1393,84 @@ export interface components {
             writable: boolean;
         };
         /**
+         * @description Who decided.
+         * @enum {string}
+         */
+        DecidedBy: "rule" | "scorer" | "triage" | "extractor";
+        /** @description What became of one email. */
+        Decision: {
+            /** @description True when it has items. */
+            actionable: boolean;
+            by: components["schemas"]["DecidedBy"];
+            /** @default [] */
+            items: components["schemas"]["Item"][];
+            leaf: components["schemas"]["Leaf"];
+            /** @description Which models answered. */
+            models?: string[];
+            /**
+             * Format: float
+             * @description The scorer's chance that it needs the recipient, when it scored.
+             */
+            p_actionable?: number | null;
+            /** @description One line: why it was skipped, or what it asks. */
+            reason: string;
+        };
+        /** @description One email to classify. */
+        Email: {
+            /**
+             * @description Apple Mail's category, for work mail.
+             * @default null
+             */
+            apple: components["schemas"]["AppleCategory"] | null;
+            /**
+             * @description The plain-text body.
+             * @default
+             */
+            body: string;
+            /** @default [] */
+            cc: components["schemas"]["Address"][];
+            /** @default null */
+            from: components["schemas"]["Address"] | null;
+            /**
+             * @description Headers, names lowercased: `list-unsubscribe`, `precedence`, ...
+             * @default {}
+             */
+            headers: {
+                [key: string]: string;
+            };
+            /**
+             * @description Gmail's labels: `INBOX`, `CATEGORY_PROMOTIONS`, `SPAM`, ...
+             * @default []
+             */
+            labels: string[];
+            /**
+             * @description A link that opens the message, if there is one.
+             * @default null
+             */
+            link: string | null;
+            /**
+             * @description The mail account: a Gmail account id (`personal`), `work`.
+             * @default
+             */
+            mailbox: string;
+            /**
+             * @description The message's id in its mailbox (Gmail's id, or the `Message-ID`).
+             * @default
+             */
+            message_id: string;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            received_at: string | null;
+            /** @default  */
+            subject: string;
+            /** @default null */
+            thread_id: string | null;
+            /** @default [] */
+            to: components["schemas"]["Address"][];
+        };
+        /**
          * @description What a calendar entry is. Mappings translate source values (a Notion
          *     `Type` select, a Google event type) to these.
          */
@@ -1673,6 +1788,33 @@ export interface components {
             steps?: components["schemas"]["NoteSteps"] | null;
             title: string;
         };
+        /** @description One thing an email asks of the recipient. */
+        Item: {
+            assignee?: string | null;
+            /**
+             * Format: date
+             * @description The deadline, resolved from `due_phrase`.
+             */
+            due?: string | null;
+            due_phrase?: string | null;
+            kind: components["schemas"]["ItemKind2"];
+            /** Format: uint32 */
+            minutes?: number | null;
+            priority?: components["schemas"]["Priority"] | null;
+            project?: string | null;
+            /** @description The sentence that asks for it. */
+            quote?: string | null;
+            reason: string;
+            /**
+             * Format: date-time
+             * @description For a meeting: the proposed start, in the recipient's time zone.
+             */
+            start?: string | null;
+            status?: components["schemas"]["TaskStatus"] | null;
+            /** @description For a task change: the task's key. */
+            task?: string | null;
+            title: string;
+        };
         /** @description The agent thread an item was handed off to. */
         ItemHandoff: {
             /** Format: date-time */
@@ -1689,7 +1831,17 @@ export interface components {
             thread_id?: string | null;
         };
         ItemKind: "suggestion" | "meeting_note";
+        /**
+         * @description What an item does.
+         * @enum {string}
+         */
+        ItemKind2: "task" | "reply" | "meeting" | "task_change";
         ItemState: "dismissed" | "ready" | "processing" | "done";
+        /**
+         * @description What an email is: four labels that need the recipient, seven that don't.
+         * @enum {string}
+         */
+        Leaf: "ask" | "reply" | "meeting" | "task_change" | "newsletter" | "promotion" | "receipt" | "notification" | "fyi" | "calendar_echo" | "spam";
         /**
          * @description The task-guessing request exactly as the hub sends it to the model:
          *     rendered from the capture and the current project registry.
@@ -2870,6 +3022,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LlmInput"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "email.classify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Email"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Decision"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

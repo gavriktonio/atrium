@@ -417,6 +417,14 @@ impl Classifier {
         }
     }
 
+    /// What can be decided while the Mac is known to be away: bulk mail by
+    /// a rule; anything else is [`Error::Unavailable`].
+    pub fn classify_offline(e: &Email) -> Result<Decision> {
+        rules::prefilter(e)
+            .map(|(leaf, reason)| Decision::skip(leaf, reason, DecidedBy::Rule))
+            .ok_or_else(|| Error::Unavailable("waiting for the Mac".into()))
+    }
+
     /// Classifies one email. `head` is the mailbox's scorer, if it has a
     /// trusted one.
     pub async fn classify(

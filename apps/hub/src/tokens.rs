@@ -653,10 +653,8 @@ fn check_scopes(config: &Config, scopes: &[Scope]) -> anyhow::Result<()> {
                     eprintln!("warning: account {a:?} is read-only; {s} allows nothing yet");
                 }
             }
-            Scope::MessagesRead(Some(a)) => {
-                if !config.gmail.iter().any(|g| &g.id == a) {
-                    bail!("scope {s}: no gmail account {a:?} in the config");
-                }
+            Scope::MessagesRead(Some(a)) if !config.gmail.iter().any(|g| &g.id == a) => {
+                bail!("scope {s}: no gmail account {a:?} in the config");
             }
             _ => {}
         }

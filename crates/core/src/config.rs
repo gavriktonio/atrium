@@ -125,6 +125,9 @@ pub struct GmailAccount {
     /// summary. Default 90.
     #[serde(default = "default_retention_days")]
     pub retention_days: u32,
+    /// A writable calendar ref (from `calendar.status`) for meetings the
+    /// classifier proposes; without one they become tasks "Schedule …".
+    pub calendar: Option<String>,
 }
 
 fn default_gmail_labels() -> Vec<String> {
@@ -234,6 +237,13 @@ pub struct AiConfig {
     /// Path to the `codex` binary; defaults to `codex` on `PATH`.
     pub codex_bin: Option<String>,
     pub codex_model: Option<String>,
+    /// Email classification (ADR 0033), always on `ollama_url`: the model
+    /// for emails the scorer isn't sure of (default `qwen3.5:4b-mxfp8`),
+    /// the one that writes items (default `qwen3.8:27b-dflash2-nvfp4`) and
+    /// the embedding model (default `qwen3-embedding:0.6b`).
+    pub email_triage_model: Option<String>,
+    pub email_extract_model: Option<String>,
+    pub email_embedding_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

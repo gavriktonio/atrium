@@ -85,6 +85,8 @@ pub struct Api {
     pub local_jobs: crate::local_jobs::Queue,
     /// Email the hub read from Gmail (M8).
     pub messages: crate::messages::Store,
+    /// Classifies email on the Mac's Ollama (ADR 0033); None without `ai`.
+    pub classifier: Option<Arc<crate::classify::MailClassifier>>,
     /// Projects the user archived (hidden unless asked for).
     pub archive: crate::projects::Archive,
     /// Agent threads tasks were handed off to (ADR 0023).
@@ -183,6 +185,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "sync.status" => on(m, sync_status),
         "local_jobs.status" => on(m, local_jobs_status),
         "messages.list" => on(m, list_messages),
+        "email.classify" => on(m, classify_email),
         "messages.get" => on(m, get_message),
         "meetings.list" => on(m, list_meetings),
         "meetings.get" => on(m, get_meeting),
@@ -1132,6 +1135,15 @@ async fn list_messages(
     Ok(Json(list))
 }
 
+async fn classify_email(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    body: Result<Json<atrium_ai::email::Email>, JsonRejection>,
+) -> ApiResult<atrium_ai::email::Decision> {
+    let Json(email) = body?;
+    Ok(Json(service::classify_email(&api, &caller, email).await?))
+}
+
 async fn get_message(
     State(api): State<Arc<Api>>,
     caller: Principal,
@@ -1476,6 +1488,7 @@ mod tests {
             inbox: inbox::Store::new(db.clone()),
             local_jobs: crate::local_jobs::Queue::new(db.clone()),
             messages: crate::messages::Store::new(db.clone()),
+            classifier: None,
             archive: crate::projects::Archive::new(db.clone()),
             handoffs: crate::handoffs::Handoffs::new(db.clone()),
             registry,
@@ -1788,6 +1801,7 @@ mod tests {
             inbox: s.api.inbox.clone(),
             local_jobs: s.api.local_jobs.clone(),
             messages: s.api.messages.clone(),
+            classifier: s.api.classifier.clone(),
             archive: s.api.archive.clone(),
             handoffs: s.api.handoffs.clone(),
             registry: s.api.registry.clone(),

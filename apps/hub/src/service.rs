@@ -1898,6 +1898,27 @@ pub fn sync_status(api: &Api, p: &Principal) -> Result<Vec<SyncStatus>> {
         .collect())
 }
 
+/// Classifies one email on the Mac's models, storing nothing (ADR 0033).
+pub async fn classify_email(
+    api: &Api,
+    p: &Principal,
+    email: atrium_ai::email::Email,
+) -> Result<atrium_ai::email::Decision> {
+    p.require(&Scope::InboxAdd)?;
+    if email.subject.trim().is_empty() && email.body.trim().is_empty() {
+        return Err(Error::BadInput(
+            "give the email's `subject` or `body`".into(),
+        ));
+    }
+    let classifier = api.classifier.clone().ok_or_else(|| {
+        Error::Unavailable("the hub has no ai section: nothing to classify with".into())
+    })?;
+    classifier.classify(api, &email).await.map_err(|e| match e {
+        atrium_core::Error::Unavailable(m) => Error::Unavailable(format!("the Mac's models: {m}")),
+        other => Error::Internal(anyhow::anyhow!(other.to_string())),
+    })
+}
+
 /// How many local-only jobs wait for the Mac. Counts only, so anyone who
 /// may read the Inbox may see them.
 pub fn local_jobs_status(api: &Api, p: &Principal) -> Result<LocalJobsStatus> {

@@ -4,6 +4,7 @@ mod api;
 mod backup;
 mod calendar;
 mod checks;
+mod classify;
 mod db;
 mod events;
 mod gmail;
@@ -147,6 +148,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(time_tracking::MIGRATIONS)?;
     db.migrate(local_jobs::MIGRATIONS)?;
     db.migrate(messages::MIGRATIONS)?;
+    db.migrate(classify::MIGRATIONS)?;
     Ok(())
 }
 
@@ -270,6 +272,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         inbox: inbox::Store::new(db.clone()),
         local_jobs: local_jobs.clone(),
         messages: messages::Store::new(db.clone()),
+        classifier: classify::MailClassifier::open(config, db.clone()).map(Arc::new),
         archive: projects::Archive::new(db.clone()),
         handoffs: handoffs::Handoffs::new(db.clone()),
         registry: registry.clone(),
@@ -297,6 +300,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         tokio::spawn(service::inbox::wake(api.clone())),
         tokio::spawn(local_jobs.clone().run()),
     ];
+    local_jobs.add_handler(gmail::CLASSIFY, Arc::new(classify::GmailJobs::new(&api)));
     let mail = messages::Store::new(db.clone());
     for mailbox in gmail::open_all(config, &mail, &local_jobs, &events) {
         jobs.push(tokio::spawn(mailbox.run()));

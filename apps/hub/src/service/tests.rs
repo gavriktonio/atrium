@@ -433,6 +433,10 @@ async fn setup() -> Setup {
         inbox: crate::inbox::Store::new(db.clone()),
         local_jobs: crate::local_jobs::Queue::new(db.clone()),
         messages: crate::messages::Store::new(db.clone()),
+        classifier: Some(Arc::new(crate::classify::MailClassifier::with_ollama(
+            &server.uri(),
+            db.clone(),
+        ))),
         archive: crate::projects::Archive::new(db.clone()),
         handoffs: crate::handoffs::Handoffs::new(db.clone()),
         registry,
@@ -3284,4 +3288,178 @@ async fn an_inbox_item_handed_off_to_another_machine_leaves_the_inbox_once_start
     assert_eq!(got["handoff"]["by"], "phone");
     let (_, list) = s.call("GET", "/v1/inbox", &phone, None).await;
     assert!(list.as_array().unwrap().is_empty(), "{list}");
+}
+
+/// Gmail through the classifier (ADR 0033), against a fake Ollama on the
+/// test server.
+mod email_classify {
+    use super::*;
+    use crate::classify::GmailJobs;
+    use crate::gmail::CLASSIFY;
+    use atrium_google::gmail;
+    use std::collections::BTreeMap;
+    use wiremock::matchers::body_string_contains;
+
+    fn message(id: &str, subject: &str, body: &str, headers: &[(&str, &str)]) -> gmail::Message {
+        gmail::Message {
+            id: id.into(),
+            thread_id: format!("t-{id}"),
+            history_id: Some(1),
+            labels: vec!["INBOX".into()],
+            received_at: Utc::now(),
+            from: Some(gmail::Address {
+                name: Some("Priya Nair".into()),
+                email: "priya@harbor.example".into(),
+            }),
+            to: vec![],
+            cc: vec![],
+            subject: subject.into(),
+            snippet: body.chars().take(40).collect(),
+            body: body.into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+            attachments: vec![],
+        }
+    }
+
+    async fn mac_is_back(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/api/embed"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"embeddings": [vec![0.03_f32; 1024]]})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/ps"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": []})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": [
+                {"name": "qwen3.5:4b-mxfp8"}, {"name": "qwen3.8:27b-dflash2-nvfp4"},
+                {"name": "qwen3-embedding:0.6b"}
+            ]})))
+            .mount(server)
+            .await;
+        let chat = |answer: Value| {
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"message": {"content": answer.to_string()}}))
+        };
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .and(body_string_contains("You sort one email"))
+            .respond_with(chat(
+                json!({"label": "ask", "reason": "Priya asks for two things"}),
+            ))
+            .mount(server)
+            .await;
+        let item = |kind: &str, title: &str, project: Value| {
+            json!({"kind": kind, "title": title, "project": project, "assignee": "anton",
+                   "priority": "medium", "due": null, "task": null, "status": null,
+                   "start": null, "minutes": null, "quote": "Could you…", "reason": "Priya needs it"})
+        };
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .and(body_string_contains("You read one email"))
+            .respond_with(chat(json!({"items": [
+                item("task", "Send Priya the October invoice", json!("harbor")),
+                item("reply", "Reply to Priya about the release notes", Value::Null),
+            ]})))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn two_asks_become_two_items_and_a_newsletter_is_skipped_once_the_mac_is_back() {
+        let s = setup().await;
+        let api = &s.api;
+        api.local_jobs
+            .add_handler(CLASSIFY, Arc::new(GmailJobs::new(api)));
+        let mail = |m: gmail::Message| {
+            api.messages.insert("personal", &m).unwrap();
+            api.local_jobs
+                .enqueue(
+                    CLASSIFY,
+                    &format!("{CLASSIFY}:personal:{}", m.id),
+                    Some("personal"),
+                    &json!({"account": "personal", "message": m.id}),
+                )
+                .unwrap();
+        };
+        mail(message(
+            "m1",
+            "Invoice and release notes",
+            "Could you send the October invoice? And can you tell me what you think of the notes?",
+            &[],
+        ));
+        mail(message(
+            "news",
+            "Marina monthly",
+            "News from the marina.",
+            &[("list-unsubscribe-post", "List-Unsubscribe=One-Click")],
+        ));
+
+        // The Mac is away: the newsletter is decided by a rule, the email
+        // that asks something waits.
+        api.local_jobs.pass().await;
+        let status = api.local_jobs.status().unwrap();
+        assert_eq!(status.pending, 1, "{status:?}");
+        assert!(status.waiting_since.is_some());
+        let skipped = api
+            .inbox
+            .skipped(Utc::now() - chrono::Duration::days(1), 10)
+            .unwrap();
+        assert_eq!(skipped.len(), 1);
+        assert!(
+            skipped[0].reason.starts_with("newsletter"),
+            "{}",
+            skipped[0].reason
+        );
+        assert_eq!(skipped[0].subject.as_deref(), Some("Marina monthly"));
+
+        mac_is_back(&s.server).await;
+        api.local_jobs.pass().await;
+        assert_eq!(api.local_jobs.status().unwrap().pending, 0);
+        let p = crate::tokens::Principal::legacy();
+        let items =
+            crate::service::inbox::list(api, &p, atrium_core::inbox::InboxListQuery::default())
+                .unwrap();
+        let from_mail: Vec<_> = items
+            .iter()
+            .filter(|i| i.source_key == "email:personal:m1")
+            .collect();
+        assert_eq!(from_mail.len(), 2, "one item per ask");
+        let mut titles: Vec<&str> = from_mail.iter().map(|i| i.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(
+            titles,
+            [
+                "Reply to Priya about the release notes",
+                "Send Priya the October invoice"
+            ]
+        );
+        // Decisions are kept for the scorer to learn from; the newsletter,
+        // decided while the Mac was away, without an embedding.
+        let rows: Vec<(String, String, bool)> =
+            s.db.conn()
+                .unwrap()
+                .prepare("SELECT key, leaf, embedding IS NOT NULL FROM email_labels ORDER BY key")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("email:personal:m1".into(), "ask".into(), true),
+                ("email:personal:news".into(), "newsletter".into(), false),
+            ]
+        );
+    }
 }
