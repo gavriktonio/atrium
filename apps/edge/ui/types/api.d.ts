@@ -244,6 +244,254 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inbox items, newest first: ready ones unless `state` says otherwise, snoozed ones with `snoozed_until` set
+         * @description Scope: `inbox:read`. Effect: read.
+         */
+        get: operations["inbox.list"];
+        put?: never;
+        /**
+         * Add one thing for the user to decide: a suggestion with one action (create a task, change a task, create a calendar event), or a meeting note. Agents propose here instead of writing
+         * @description Scope: `inbox:add`. Effect: local.
+         */
+        post: operations["inbox.add"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/skipped": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The Skipped log: email the classifier found nothing to do in, newest first
+         * @description Scope: `inbox:read`. Effect: read.
+         */
+        get: operations["inbox.skipped"];
+        put?: never;
+        /**
+         * Log an email with nothing to do in it, and why
+         * @description Scope: `inbox:add`. Effect: local.
+         */
+        post: operations["inbox.skip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/skipped/{skipped}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make an inbox item from a skipped email the classifier missed
+         * @description Scope: `inbox:review`. Effect: local.
+         */
+        post: operations["inbox.promote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One inbox item
+         * @description Scope: `inbox:read`. Effect: read.
+         */
+        get: operations["inbox.get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a suggestion: writes exactly what it shows, with the user's edits
+         * @description Scope: `inbox:review`. Effect: external.
+         */
+        post: operations["inbox.accept"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply an item handed off to you, with the changes the user asked for in their comment; nothing else
+         * @description Scope: `inbox:add`. Effect: external.
+         */
+        post: operations["inbox.complete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss an item
+         * @description Scope: `inbox:review`. Effect: local.
+         */
+        post: operations["inbox.dismiss"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it
+         * @description Scope: `inbox:review`. Effect: local.
+         */
+        post: operations["inbox.handoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/process": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Have an agent read a meeting note and add one item per action it finds (comes with Meeting notes: 501 until then)
+         * @description Scope: `inbox:review`. Effect: local.
+         */
+        post: operations["inbox.process_note"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Push a meeting note's summary to Notion, under AI Summary (comes with Meeting notes: 501 until then)
+         * @description Scope: `inbox:review`. Effect: external.
+         */
+        post: operations["inbox.push_note"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give an item handed off to you back to the Inbox, saying why
+         * @description Scope: `inbox:add`. Effect: local.
+         */
+        post: operations["inbox.return"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/{id}/snooze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hide a ready item until a time, or bring it back
+         * @description Scope: `inbox:review`. Effect: local.
+         */
+        post: operations["inbox.snooze"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/meetings": {
         parameters: {
             query?: never;
@@ -384,13 +632,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Suggestions by status, newest first
+         * Suggestions by status, newest first. An alias of inbox.list for items that create a task, until every client uses inbox.*
          * @description Scope: `suggestions:review`. Effect: read.
          */
         get: operations["suggestions.list"];
         put?: never;
         /**
-         * Propose a task the user did not ask for; it waits for review
+         * Propose a task the user did not ask for; it waits for review. An alias of inbox.add
          * @description Scope: `suggestions:write`. Effect: local.
          */
         post: operations["suggestions.create"];
@@ -430,7 +678,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Accept a suggestion as the user submitted it: writes the task
+         * Accept a suggestion as the user submitted it: writes the task. An alias of inbox.accept
          * @description Scope: `suggestions:review`. Effect: external.
          */
         post: operations["suggestions.accept"];
@@ -450,7 +698,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Dismiss a suggestion
+         * Dismiss a suggestion. An alias of inbox.dismiss
          * @description Scope: `suggestions:review`. Effect: local.
          */
         post: operations["suggestions.dismiss"];
@@ -636,6 +884,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description `POST /v1/inbox/{id}/accept`. */
+        AcceptItemRequest: {
+            /**
+             * @description The action as the user edited it, of the same kind; absent: the
+             *     item's own.
+             * @default null
+             */
+            action: components["schemas"]["Action"] | null;
+        };
         AcceptRequest: {
             /** @description The task as the user submitted it. `target` is required. */
             draft: components["schemas"]["TaskDraft"];
@@ -646,7 +903,56 @@ export interface components {
             /** @description Link to the created task, once sent. */
             url?: string | null;
         };
-        Action: components["schemas"]["TaskDraft"];
+        Action: components["schemas"]["TaskDraft"] | {
+            /** @constant */
+            action: "update_task";
+            /**
+             * @description What changes, as `tasks.update` takes it. Its
+             *     `idempotency_key` is ignored: the hub keys the write by the item.
+             */
+            change: components["schemas"]["UpdateTaskRequest"];
+            /**
+             * @description The task's ref (a key is resolved to its ref when the item is
+             *     added).
+             */
+            task: string;
+        } | components["schemas"]["CreateMeetingRequest"];
+        /**
+         * @description `POST /v1/inbox`: one item. A suggestion gives `action`; a meeting note
+         *     gives `note`.
+         */
+        AddInboxItemRequest: {
+            /**
+             * @description Exactly one action. To propose three things, add three items with
+             *     the same `source_key`.
+             * @default null
+             */
+            action: components["schemas"]["Action"] | null;
+            /** @default [] */
+            guesses: components["schemas"]["FieldGuess"][];
+            /**
+             * @description Sending the same key again returns the item already added.
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** @default null */
+            note: components["schemas"]["MeetingNote"] | null;
+            /**
+             * @description Default: the calling agent.
+             * @default null
+             */
+            source: components["schemas"]["Origin"] | null;
+            /**
+             * @description Groups items from one source. Default: worked out from `source`.
+             * @default null
+             */
+            source_key: string | null;
+            /**
+             * @description Default: the action's title, or the note's.
+             * @default null
+             */
+            title: string | null;
+        };
         ApiError: {
             error: string;
         };
@@ -721,6 +1027,18 @@ export interface components {
              */
             guess_error?: string | null;
             suggestion: components["schemas"]["Suggestion"];
+        };
+        /**
+         * @description `POST /v1/inbox/{id}/complete`: what the agent an item was handed off
+         *     to applies.
+         */
+        CompleteItemRequest: {
+            /**
+             * @description The action with the changes the user asked for, of the same kind;
+             *     absent: the item's own.
+             * @default null
+             */
+            action: components["schemas"]["Action"] | null;
         };
         /**
          * @description A container that holds entities in a source system,
@@ -1172,9 +1490,106 @@ export interface components {
             /** @constant */
             type: "handoff.changed";
         } | {
+            /** @description The account it is about, when the hub can tell. */
+            account?: string | null;
+            /** Format: uuid */
+            id: string;
+            state: components["schemas"]["ItemState"];
+            /** @constant */
+            type: "inbox.changed";
+        } | {
             /** @constant */
             type: "resync";
         };
+        /** @description The outcome of accepting or completing an item. */
+        InboxDecision: {
+            item: components["schemas"]["InboxItem"];
+            /**
+             * Format: int64
+             * @description The outbox entry of the write.
+             */
+            outbox_id?: number | null;
+            /** @description Where its write stands. */
+            write: components["schemas"]["AcceptResponse"];
+        };
+        /** @description `POST /v1/inbox/{id}/handoff`: the T3 thread an item was handed to. */
+        InboxHandoffRequest: {
+            /**
+             * @description What the user asked to change.
+             * @default
+             */
+            comment: string;
+            /** @default null */
+            link: string | null;
+            /** @default null */
+            machine: string | null;
+            /** @default null */
+            model: string | null;
+            /** @default null */
+            thread_id: string | null;
+        };
+        InboxItem: {
+            /** @description The account it is about, when the hub can tell. */
+            account?: string | null;
+            /** @description What a suggestion would do. */
+            action?: components["schemas"]["Action"] | null;
+            /** @description The token that added it. */
+            added_by: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            decided_at?: string | null;
+            decided_by?: string | null;
+            /**
+             * @description The hub's guesses for a suggestion's fields, with how sure it was.
+             * @default []
+             */
+            guesses: components["schemas"]["FieldGuess"][];
+            handoff?: components["schemas"]["ItemHandoff"] | null;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["ItemKind"];
+            /** @description A meeting note's content. */
+            note?: components["schemas"]["MeetingNote"] | null;
+            /** @description The write it made, once accepted or completed. */
+            result?: components["schemas"]["AcceptResponse"] | null;
+            /** @description Why the agent it was handed off to gave it back. */
+            returned?: string | null;
+            /**
+             * Format: date-time
+             * @description Out of the Inbox's count until then.
+             */
+            snoozed_until?: string | null;
+            /** @description Where it came from: a capture, an email, a meeting note, an agent. */
+            source: components["schemas"]["Origin"];
+            /**
+             * @description Items with the same key come from the same source and are shown
+             *     together: `email:<account>:<message>`, `note:<id>`,
+             *     `capture:<id>`, `agent:<client>`, or a key the adder chose.
+             */
+            source_key: string;
+            state: components["schemas"]["ItemState"];
+            /** @description A meeting note's steps. */
+            steps?: components["schemas"]["NoteSteps"] | null;
+            title: string;
+        };
+        /** @description The agent thread an item was handed off to. */
+        ItemHandoff: {
+            /** Format: date-time */
+            at: string;
+            /** @description The token that handed it off. */
+            by: string;
+            /** @description What the user asked to change. */
+            comment: string;
+            /** @description Opens the thread in T3 on any device. */
+            link?: string | null;
+            /** @description The machine it runs on (a machine id from `handoff.machines`). */
+            machine?: string | null;
+            model?: string | null;
+            thread_id?: string | null;
+        };
+        ItemKind: "suggestion" | "meeting_note";
+        ItemState: "dismissed" | "ready" | "processing" | "done";
         /**
          * @description The task-guessing request exactly as the hub sends it to the model:
          *     rendered from the capture and the current project registry.
@@ -1268,6 +1683,41 @@ export interface components {
             /** @description More entries matched than `limit`. */
             truncated: boolean;
         };
+        /** @description A meeting note, as the OpenWhispr watcher found it. */
+        MeetingNote: {
+            /**
+             * @description The calendar entry it belongs to (a meeting ref), when one matched.
+             * @default null
+             */
+            meeting: string | null;
+            /**
+             * Format: uint32
+             * @default null
+             */
+            minutes: number | null;
+            /**
+             * @description The note's id in its source.
+             * @default
+             */
+            note_id: string;
+            /**
+             * @description Who took part, as names.
+             * @default []
+             */
+            people: string[];
+            /**
+             * Format: date-time
+             * @default null
+             */
+            started_at: string | null;
+            /**
+             * @description The summary that Push to Notion adds under "AI Summary".
+             * @default
+             */
+            summary: string;
+            /** @default  */
+            title: string;
+        };
         /** @description The outcome of a calendar write. */
         MeetingWriteResult: {
             error?: string | null;
@@ -1277,15 +1727,50 @@ export interface components {
             outbox_id: number;
             status: components["schemas"]["WriteStatus"];
         };
+        /** @description A meeting note's two steps; it is done when both are. */
+        NoteSteps: {
+            /**
+             * Format: uint32
+             * @description Items processing added.
+             * @default 0
+             */
+            made: number;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            processed_at: string | null;
+            /**
+             * Format: date-time
+             * @description Set while an agent is processing the note.
+             * @default null
+             */
+            processing_since: string | null;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            pushed_at: string | null;
+        };
         Origin: components["schemas"]["CapturePayload"] | {
             event_id?: string | null;
             /** @constant */
             kind: "meeting";
             note_id: string;
         } | {
+            /** @description The mail account it came to (a Gmail account id, `work`). */
+            account?: string | null;
+            /** @description The passage that asks for the action. */
+            excerpt?: string | null;
+            /** @description Who sent it, as the message names them. */
+            from?: string | null;
             /** @constant */
             kind: "email";
+            /** @description A link that opens the message. */
+            link?: string | null;
             message_id: string;
+            subject?: string | null;
+            thread_id?: string | null;
         } | {
             client: string;
             /** @constant */
@@ -1410,6 +1895,14 @@ export interface components {
             /** @description Whether `properties` in a task write can set it. */
             writable: boolean;
         };
+        /** @description `POST /v1/inbox/{id}/return`. */
+        ReturnItemRequest: {
+            /**
+             * @description Why the agent could not apply it; shown with the item.
+             * @default
+             */
+            reason: string;
+        };
         /** @description Open tasks in a [`TaskReview`] by status and by what they lack. */
         ReviewCounts: {
             /** Format: uint */
@@ -1517,6 +2010,56 @@ export interface components {
         SearchResponse: {
             /** @description Best first. */
             hits: components["schemas"]["SearchHit"][];
+        };
+        /** @description `POST /v1/inbox/skipped`. */
+        SkipEmailRequest: {
+            /** @default  */
+            account: string;
+            /** @default null */
+            from: string | null;
+            /** @default  */
+            message_id: string;
+            /** @default  */
+            reason: string;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            received_at: string | null;
+            /** @default null */
+            subject: string | null;
+            /** @default null */
+            thread_id: string | null;
+        };
+        /** @description An email the classifier found nothing to do in. */
+        SkippedEmail: {
+            account: string;
+            /** Format: date-time */
+            created_at: string;
+            from?: string | null;
+            /** Format: int64 */
+            id: number;
+            message_id: string;
+            /**
+             * Format: uuid
+             * @description The item made from it, once promoted.
+             */
+            promoted?: string | null;
+            /** @description Why it was skipped: `newsletter`, `receipt`, `no ask`... */
+            reason: string;
+            /** Format: date-time */
+            received_at?: string | null;
+            subject?: string | null;
+            thread_id?: string | null;
+        };
+        /** @description `POST /v1/inbox/{id}/snooze`. */
+        SnoozeRequest: {
+            /**
+             * Format: date-time
+             * @description RFC 3339 with an offset; absent or past: back in the Inbox now.
+             * @default null
+             */
+            until: string | null;
         };
         /** @description One option of a task database's status property. */
         StatusOption: {
@@ -2386,6 +2929,492 @@ export interface operations {
             };
         };
     };
+    "inbox.list": {
+        parameters: {
+            query?: {
+                /**
+                 * @description Leave out items snoozed now. Default false: snoozed items come with
+                 *     `snoozed_until` set.
+                 */
+                hide_snoozed?: boolean;
+                /** @description `suggestion` or `meeting_note`. */
+                kind?: components["schemas"]["ItemKind"] | null;
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                /** @description Only items from this source (a `source_key`). */
+                source_key?: string;
+                /**
+                 * @description `ready` (the default), `processing`, `done`, `dismissed`, or several
+                 *     separated by commas.
+                 */
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"][];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.add": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddInboxItemRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.skipped": {
+        parameters: {
+            query?: {
+                /** @description Emails skipped in the last this many days (default 1, at most 30). */
+                days?: number;
+                /** @description Default 100, at most 500. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkippedEmail"][];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipEmailRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkippedEmail"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A skipped email's id from inbox.skipped. */
+                skipped: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptItemRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxDecision"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteItemRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxDecision"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InboxHandoffRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.process_note": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.push_note": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReturnItemRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.snooze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnoozeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     "meetings.list": {
         parameters: {
             query?: {
@@ -2779,7 +3808,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A suggestion id. */
+                /** @description A suggestion's or an inbox item's id. */
                 id: string;
             };
             cookie?: never;
@@ -2811,7 +3840,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A suggestion id. */
+                /** @description A suggestion's or an inbox item's id. */
                 id: string;
             };
             cookie?: never;
@@ -2847,7 +3876,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A suggestion id. */
+                /** @description A suggestion's or an inbox item's id. */
                 id: string;
             };
             cookie?: never;

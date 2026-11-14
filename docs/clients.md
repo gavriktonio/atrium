@@ -30,7 +30,7 @@ for the full `runuser` incantation):
 ```sh
 atrium-hub token create agents-mac \
   --scope tasks:read --scope tasks:write:personal --scope tasks:write:work \
-  --scope suggestions:write --scope search
+  --scope inbox:add --scope inbox:read --scope search
 ```
 
 It prints the token once. Store it in the client machine's keychain or a
@@ -40,14 +40,18 @@ Suggested tokens:
 
 | Client | Name | Scopes |
 |---|---|---|
-| Claude Code, Codex and T3 on the Mac | `agents-mac` | `tasks:read tasks:write:personal tasks:write:work suggestions:write search meetings:read meetings:write:personal meetings:write:work` |
+| Claude Code, Codex and T3 on the Mac | `agents-mac` | `tasks:read tasks:write:personal tasks:write:work inbox:add inbox:read search meetings:read meetings:write:personal meetings:write:work` |
 | Claude Code / Codex on the PC | `agents-pc` | same |
 | Hermes | `hermes` | same (ADR 0004: Hermes is owner-only, so a normal token) |
 | Edge app | (the `hub.api_token_env` token) | `*` |
-| Background jobs that should only propose | e.g. `rules` | `tasks:read suggestions:write` |
+| Background jobs that should only propose | e.g. `rules` | `tasks:read inbox:add` |
 
-Agents never get `suggestions:review`: accepting a suggestion is for you,
-in the edge app or the dashboard.
+Agents never get `inbox:review` (or `suggestions:review`): accepting an
+inbox item is for you, in the app. An agent writes from the Inbox only
+when you hand an item off to it, with `inbox.complete`
+([ADR 0030](adr/0030-inbox-items.md)). The older `suggestions:write` and
+`suggestions:review` cover `inbox:add`/`inbox:read` and
+`inbox:review`/`inbox:read`, so existing tokens keep working.
 
 ```sh
 atrium-hub token list
@@ -247,7 +251,15 @@ The Rust types live in `crates/core/src/api.rs`. The common routes:
 | `PATCH /v1/meetings/{ref}` | `meetings:write:<account>` | `UpdateMeetingRequest` | `MeetingWriteResult` |
 | `DELETE /v1/meetings/{ref}` | `meetings:write:<account>` | `?idempotency_key=` | `MeetingWriteResult` |
 | `GET /v1/calendar-status` | `meetings:read` | | `CalendarStatus` |
-| `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` |
+| `GET /v1/inbox` | `inbox:read` | `?state=&kind=&source_key=&hide_snoozed=&limit=` | `InboxItem[]` |
+| `GET /v1/inbox/{id}` | `inbox:read` | | `InboxItem` |
+| `POST /v1/inbox` | `inbox:add` | `AddInboxItemRequest` (one `action`, or a `note`) | `InboxItem` |
+| `POST /v1/inbox/{id}/accept` | `inbox:review` + the target's write scope | `AcceptItemRequest` | `InboxDecision` |
+| `POST /v1/inbox/{id}/complete` | `inbox:add` + the target's write scope | `CompleteItemRequest` | `InboxDecision` |
+| `POST /v1/inbox/{id}/return` | `inbox:add` | `ReturnItemRequest` (`reason`) | `InboxItem` |
+| `POST /v1/inbox/{id}/dismiss`, `/snooze`, `/handoff` | `inbox:review` | none, `SnoozeRequest`, `InboxHandoffRequest` | `InboxItem` |
+| `GET /v1/inbox/skipped`, `POST /v1/inbox/skipped` | `inbox:read`, `inbox:add` | `?days=&limit=`, `SkipEmailRequest` | `SkippedEmail[]`, `SkippedEmail` |
+| `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` (an alias of `inbox.add`) |
 | `GET /v1/search` | `search` | `?q=&project=&include_archived=&limit=` | `SearchResponse` |
 | `GET /v1/sync-status` | `tasks:read` | | sync state per task database |
 | `GET /v1/events` | `events` | | Server-Sent Events |
@@ -274,6 +286,7 @@ events of accounts it may read (events without an account go to every
 |---|---|
 | `suggestion.created` | `id`, `account` (of the draft's database, or null) |
 | `suggestion.updated` | `id`, `status` (`accepted`/`dismissed`), `account` |
+| `inbox.changed` | `id`, `state` (`ready`/`processing`/`done`/`dismissed`), `account` (or null): an item was added, decided, snoozed, woke up, handed off or given back. Items that create a task also send the `suggestion.*` events |
 | `task.changed` | `account`, `database` (ref), `task` (ref, or null when a sync pass changed the database) |
 | `write.finished` | `outbox_id`, `account`, `status` (`sent`/`failed`), `task` (ref) |
 | `project.changed` | `project` (id), `account` (or null): archived or restored, so what is hidden changed |

@@ -32,7 +32,7 @@ flowchart TB
   subgraph state["SQLite (WAL), one file"]
     cache[("task cache<br/>tasks.rs")]
     reg[("registry + people<br/>registry.rs")]
-    sug[("suggestions<br/>suggestions.rs")]
+    sug[("inbox items, Skipped log<br/>inbox.rs")]
     meet[("meeting cache<br/>meetings.rs")]
     kb[("knowledge base<br/>knowledge.rs → atrium-kb")]
     outbox[("outbox + audit log<br/>atrium-store")]
@@ -45,6 +45,7 @@ flowchart TB
     ingest["knowledge ingest, 6 h"]
     cal["calendars, 60 s<br/>calendar.rs"]
     time["time tracking, 30 min<br/>time_tracking.rs"]
+    wake["snoozed items waking, 1 min<br/>service/inbox.rs"]
   end
   ops -. "mounts" .-> rest & sse
   ops -. "names" .-> mcp
@@ -56,6 +57,7 @@ flowchart TB
   ingest --> kb
   cal --> meet & outbox
   time --> tt & outbox
+  wake --> sug
   time -- "read" --> toggl["Toggl Track"]
   outbox -- "notion.rs, calendar.rs" --> notion["Notion"]
   outbox -- "calendar.rs" --> google["Google Calendar"]
@@ -288,7 +290,8 @@ Each module registers its own migrations in `atrium-store`, named
 | `hub/0001_audit_log`, `hub/0002_outbox` | `atrium-store` (outbox, audit) |
 | `tasks/0001_cache`, `tasks/0002_local_seq` | task cache |
 | `registry/0001_snapshot`, `registry/0002_assignees` | registry and people |
-| `suggestions/0001_init`, `suggestions/0002_decided_by` | suggestions |
+| `suggestions/0001_init`, `suggestions/0002_decided_by` | suggestions, read-only since `inbox/0002` copied them into inbox items |
+| `inbox/0001_init`, `inbox/0002_from_suggestions` | inbox items and the Skipped log ([ADR 0030](../adr/0030-inbox-items.md)) |
 | `tokens/0001_init` | tokens |
 | `knowledge/0001_pages`, `kb/0001_init` | knowledge base |
 | `notion/0001_idempotency` | Notion idempotency store |

@@ -7,6 +7,7 @@ mod checks;
 mod db;
 mod events;
 mod handoffs;
+mod inbox;
 mod knowledge;
 mod mcp;
 mod meetings;
@@ -129,6 +130,7 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(notion::MIGRATIONS)?;
     db.migrate(registry::MIGRATIONS)?;
     db.migrate(suggestions::MIGRATIONS)?;
+    db.migrate(inbox::MIGRATIONS)?;
     db.migrate(tokens::MIGRATIONS)?;
     db.migrate(tasks::MIGRATIONS)?;
     db.migrate(atrium_kb::MIGRATIONS)?;
@@ -256,7 +258,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
     let api = Arc::new(api::Api {
         calendars: calendars.clone(),
         hub: hub.clone(),
-        suggestions: suggestions::Store::new(db.clone()),
+        inbox: inbox::Store::new(db.clone()),
         archive: projects::Archive::new(db.clone()),
         handoffs: handoffs::Handoffs::new(db.clone()),
         registry: registry.clone(),
@@ -274,7 +276,10 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
     });
     let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone(), events));
 
-    let mut jobs = vec![tokio::spawn(calendars.run())];
+    let mut jobs = vec![
+        tokio::spawn(calendars.run()),
+        tokio::spawn(service::inbox::wake(api.clone())),
+    ];
     match time_tracking::TimeTracking::open(config, hub.clone(), db.clone(), timezone) {
         Ok(Some(t)) => jobs.push(tokio::spawn(Arc::new(t).run())),
         Ok(None) => {}

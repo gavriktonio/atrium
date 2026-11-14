@@ -30,7 +30,8 @@ use atrium_core::model::{
     ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
 };
 
-use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
+use atrium_core::inbox::AddInboxItemRequest;
+use atrium_core::suggestion::{Action, Suggestion};
 use atrium_store::outbox::Enqueued;
 use chrono::{NaiveDate, Utc};
 use chrono_tz::Tz;
@@ -43,13 +44,13 @@ use crate::db;
 use crate::knowledge::SearchFilter;
 use crate::notion::Write;
 use crate::registry::{Registry, Target};
-use crate::suggestions::GuessMeta;
 use crate::tasks::{Cache, KeyPrefix, SyncStatus, TaskFilter, valid_prefix};
 use crate::tokens::{Forbidden, Principal, Scope};
 
 pub mod dependencies;
 pub mod family;
 pub mod handoff;
+pub mod inbox;
 pub mod meetings;
 
 pub use handoff::handoff_task;
@@ -82,15 +83,19 @@ pub enum Error {
     /// A read-only account, or a database the hub cannot write to.
     Conflict(String),
     Unavailable(String),
+    /// Not built yet.
+    NotImplemented(String),
     Internal(anyhow::Error),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadInput(m) | Self::NotFound(m) | Self::Conflict(m) | Self::Unavailable(m) => {
-                f.write_str(m)
-            }
+            Self::BadInput(m)
+            | Self::NotFound(m)
+            | Self::Conflict(m)
+            | Self::Unavailable(m)
+            | Self::NotImplemented(m) => f.write_str(m),
             Self::Forbidden(e) => e.fmt(f),
             Self::Internal(e) => write!(f, "{e:#}"),
         }
@@ -271,18 +276,8 @@ fn reads_every_account(api: &Api, p: &Principal) -> bool {
         .all(|a| p.allows(&Scope::TasksRead(Some(a.id.clone()))))
 }
 
-/// The account a suggestion belongs to: its draft's database's, or else
-/// its project's (through the registry). None when neither resolves.
-pub fn suggestion_account(reg: &Registry, s: &Suggestion) -> Option<String> {
-    let Action::CreateTask(d) = &s.action;
-    d.target
-        .as_ref()
-        .map(|t| t.account.clone())
-        .or_else(|| d.project.as_deref().and_then(|p| reg.project_account(p)))
-}
-
-/// Whether the caller may see a suggestion of `account` (from
-/// [`suggestion_account`]) and its events. Reviewing needs
+/// Whether the caller may see an inbox item of `account` (from
+/// [`inbox::item_account`]) and its events. Reviewing needs
 /// `suggestions:review` on top; this is the account half, the same rule as
 /// for tasks: read access to the suggestion's account. A suggestion whose
 /// account cannot be resolved (no database and no known project, e.g. a
@@ -300,9 +295,8 @@ pub fn may_see_suggestion(api: &Api, p: &Principal, account: Option<&str>) -> bo
 pub fn visible(api: &Api, p: &Principal, event: &HubEvent) -> bool {
     match event {
         HubEvent::SuggestionCreated { account, .. }
-        | HubEvent::SuggestionUpdated { account, .. } => {
-            may_see_suggestion(api, p, account.as_deref())
-        }
+        | HubEvent::SuggestionUpdated { account, .. }
+        | HubEvent::InboxChanged { account, .. } => may_see_suggestion(api, p, account.as_deref()),
         HubEvent::MeetingsChanged { account, .. } => {
             p.allows(&Scope::MeetingsRead(Some(account.clone())))
         }
@@ -1244,9 +1238,9 @@ async fn written(api: &Api, outbox_id: i64, w: &Write) -> Result<Option<TaskItem
     let Some(container) = container else {
         return Ok(None);
     };
-    let (suggestions, tasks) = (api.suggestions.clone(), api.tasks.clone());
+    let (inbox, tasks) = (api.inbox.clone(), api.tasks.clone());
     let task = db::blocking(move || -> anyhow::Result<Option<Task>> {
-        let Some((Some(external_id), _)) = suggestions.sent(outbox_id)? else {
+        let Some((Some(external_id), _)) = inbox.sent(outbox_id)? else {
             return Ok(None);
         };
         tasks.get(&SourceRef {
@@ -1736,7 +1730,9 @@ fn collapse(s: &str) -> String {
         .to_lowercase()
 }
 
-/// A pending suggestion from an agent, for the user to accept or dismiss.
+/// A pending suggestion from an agent, for the user to accept or dismiss:
+/// an inbox item that creates a task (the `suggestions.create` alias of
+/// `inbox.add`).
 pub fn create_suggestion(
     api: &Api,
     p: &Principal,
@@ -1762,34 +1758,17 @@ pub fn create_suggestion(
         source_link: req.source_link,
         ..TaskDraft::default()
     };
-    let draft = check_draft(api, &reg, draft, false)?;
-    let key = match req.idempotency_key.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(k) if k.chars().count() > MAX_KEY => {
-            return bad(format!("the idempotency key is over {MAX_KEY} characters"));
-        }
-        Some(k) => Some(format!("agent:{}:{k}", p.name)),
-    };
-    let suggestion = Suggestion {
-        id: Uuid::new_v4(),
-        action: Action::CreateTask(draft),
-        origin: Origin::Agent {
-            client: p.name.clone(),
+    let item = inbox::add(
+        api,
+        p,
+        AddInboxItemRequest {
+            action: Some(Action::CreateTask(draft)),
+            idempotency_key: req.idempotency_key,
+            ..AddInboxItemRequest::default()
         },
-        guesses: Vec::new(),
-        status: SuggestionStatus::Pending,
-        created_at: Utc::now(),
-    };
-    let row = api
-        .suggestions
-        .insert_keyed(&suggestion, key.as_deref(), &GuessMeta::default())?;
-    if row.suggestion.id == suggestion.id {
-        api.events.emit(HubEvent::SuggestionCreated {
-            id: suggestion.id,
-            account: suggestion_account(&reg, &suggestion),
-        });
-    }
-    Ok(row.suggestion)
+    )?;
+    inbox::to_suggestion(&item)
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("item {} creates no task", item.id)))
 }
 
 /// Searches the knowledge base, limited to documents of accounts the caller

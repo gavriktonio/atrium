@@ -69,6 +69,14 @@ pub enum Scope {
     SuggestionsWrite,
     /// `suggestions:review`: list, get, accept and dismiss suggestions.
     SuggestionsReview,
+    /// `inbox:read`: list and get inbox items and the Skipped log (ADR 0030).
+    InboxRead,
+    /// `inbox:add`: add inbox items, log skipped email, and complete or
+    /// return items handed off.
+    InboxAdd,
+    /// `inbox:review`: what the user does with items: accept, dismiss,
+    /// snooze, hand off, push and process notes, promote skipped email.
+    InboxReview,
     /// `capture`: form options, captures and the debug model input.
     Capture,
     /// `search`: knowledge base search.
@@ -107,6 +115,9 @@ impl FromStr for Scope {
             "tasks:write" => Self::TasksWrite(None),
             "suggestions:write" => Self::SuggestionsWrite,
             "suggestions:review" => Self::SuggestionsReview,
+            "inbox:read" => Self::InboxRead,
+            "inbox:add" => Self::InboxAdd,
+            "inbox:review" => Self::InboxReview,
             "capture" => Self::Capture,
             "search" => Self::Search,
             "events" => Self::Events,
@@ -125,6 +136,7 @@ impl FromStr for Scope {
                     return Err(format!(
                         "unknown scope {s:?} (known: *, tasks:read[:<account>], \
                          tasks:write[:<account>], suggestions:write, suggestions:review, \
+                         inbox:read, inbox:add, inbox:review, \
                          capture, search, events, meetings:read[:<account>], \
                          meetings:write[:<account>])"
                     ));
@@ -144,6 +156,9 @@ impl fmt::Display for Scope {
             Self::TasksWrite(Some(a)) => write!(f, "tasks:write:{a}"),
             Self::SuggestionsWrite => f.write_str("suggestions:write"),
             Self::SuggestionsReview => f.write_str("suggestions:review"),
+            Self::InboxRead => f.write_str("inbox:read"),
+            Self::InboxAdd => f.write_str("inbox:add"),
+            Self::InboxReview => f.write_str("inbox:review"),
             Self::Capture => f.write_str("capture"),
             Self::Search => f.write_str("search"),
             Self::Events => f.write_str("events"),
@@ -157,10 +172,15 @@ impl fmt::Display for Scope {
 
 impl Scope {
     /// Whether holding `self` grants `wanted`. An account-wide `tasks:read`
-    /// covers `tasks:read:<any>`, but not the other way round.
+    /// covers `tasks:read:<any>`, but not the other way round. The
+    /// suggestion scopes from before inbox items cover their inbox ones, so
+    /// older tokens keep working (ADR 0030).
     pub fn covers(&self, wanted: &Scope) -> bool {
         match (self, wanted) {
             (Self::All, _) => true,
+            (Self::SuggestionsWrite, Self::InboxAdd | Self::InboxRead)
+            | (Self::SuggestionsReview, Self::InboxReview | Self::InboxRead)
+            | (Self::InboxReview, Self::InboxRead) => true,
             (Self::TasksRead(None), Self::TasksRead(_))
             | (Self::TasksWrite(None), Self::TasksWrite(_))
             | (Self::MeetingsRead(None), Self::MeetingsRead(_))
@@ -849,6 +869,18 @@ mod tests {
             err.to_string(),
             "token \"t\" lacks the scope suggestions:review"
         );
+
+        // The suggestion scopes cover the inbox ones; agents still cannot
+        // review.
+        let agent = principal(&["suggestions:write"]);
+        assert!(agent.allows(&Scope::InboxAdd) && agent.allows(&Scope::InboxRead));
+        assert!(!agent.allows(&Scope::InboxReview));
+        let edge = principal(&["suggestions:review"]);
+        assert!(edge.allows(&Scope::InboxReview) && edge.allows(&Scope::InboxRead));
+        assert!(!edge.allows(&Scope::InboxAdd));
+        let p = principal(&["inbox:review"]);
+        assert!(p.allows(&Scope::InboxRead) && !p.allows(&Scope::SuggestionsReview));
+        assert_eq!("inbox:add".parse::<Scope>().unwrap(), Scope::InboxAdd);
     }
 
     #[test]

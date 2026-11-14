@@ -430,7 +430,7 @@ async fn setup() -> Setup {
     let api = Arc::new(Api {
         calendars,
         hub,
-        suggestions: crate::suggestions::Store::new(db.clone()),
+        inbox: crate::inbox::Store::new(db.clone()),
         archive: crate::projects::Archive::new(db.clone()),
         handoffs: crate::handoffs::Handoffs::new(db.clone()),
         registry,
@@ -2699,4 +2699,383 @@ async fn a_hand_off_asked_of_another_machine_is_claimed_once_and_recorded() {
     let (_, task) = s.call("GET", "/v1/tasks/TAS-1", &reader, None).await;
     assert_eq!(task["thread"]["machine"], "DESKTOP-1");
     assert_eq!(task["thread"]["started_by"], "pc");
+}
+
+#[tokio::test]
+async fn inbox_items_wait_for_a_decision_one_action_each() {
+    let s = setup().await;
+    let agent = s.token("rules", &["inbox:add", "tasks:read"]);
+    let me = s.token(
+        "atrium-app",
+        &["inbox:review", "tasks:read", "tasks:write:personal"],
+    );
+    let email = json!({
+        "kind": "email", "message_id": "m1", "account": "personal",
+        "from": "Mara", "subject": "Lease renewal",
+    });
+    // One email that asks for three things makes three items.
+    let new_task = json!({
+        "action": { "action": "create_task", "title": "Send the signed lease back",
+                    "project": "home" },
+        "source": email, "idempotency_key": "lease-1",
+    });
+    let (status, a) = s
+        .call("POST", "/v1/inbox", &agent, Some(new_task.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{a}");
+    assert_eq!(a["kind"], "suggestion");
+    assert_eq!(a["state"], "ready");
+    assert_eq!(a["source_key"], "email:personal:m1");
+    assert_eq!(a["account"], "personal");
+    assert_eq!(a["added_by"], "rules");
+    assert_eq!(
+        a["action"]["target"]["container_id"],
+        s.personal.container_id.as_str()
+    );
+    let (_, again) = s.call("POST", "/v1/inbox", &agent, Some(new_task)).await;
+    assert_eq!(again["id"], a["id"]);
+
+    let (status, b) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &agent,
+            Some(json!({
+                "action": { "action": "update_task", "task": s.old_ref(),
+                            "change": { "priority": "high" } },
+                "source": email,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["title"], "Fix the gutter");
+    assert_eq!(b["action"]["task"], s.old_ref());
+    let (status, c) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &agent,
+            Some(json!({
+                "action": { "action": "create_event", "title": "Flat inspection",
+                            "calendar": "notion:personal:cal1",
+                            "start": "2026-11-20T10:00:00+00:00" },
+                "source": email,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert_eq!(c["account"], "personal");
+
+    // An item is one action or one note, never both or neither.
+    for bad in [
+        json!({ "title": "Nothing to do" }),
+        json!({ "action": { "action": "create_task", "title": "x" },
+                "note": { "note_id": "n1", "title": "y" } }),
+    ] {
+        let (status, body) = s.call("POST", "/v1/inbox", &agent, Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    let (status, list) = s.call("GET", "/v1/inbox", &me, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["source_key"] == "email:personal:m1")
+    );
+
+    // Agents propose; only the user accepts.
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/pages/{OLD_PAGE}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_page(OLD_PAGE)))
+        .mount(&s.server)
+        .await;
+    let b_id = b["id"].as_str().unwrap();
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{b_id}/accept"),
+            &agent,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, done) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{b_id}/accept"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["item"]["state"], "done");
+    assert_eq!(done["item"]["decided_by"], "atrium-app");
+    assert_eq!(done["write"]["status"], "sent", "{done}");
+    let (_, repeat) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{b_id}/accept"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(repeat["outbox_id"], done["outbox_id"]);
+    assert_eq!(
+        s.requests("PATCH", &format!("/v1/pages/{OLD_PAGE}")).await,
+        1
+    );
+
+    // The edited action keeps the item's kind.
+    let a_id = a["id"].as_str().unwrap();
+    let (status, body) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{a_id}/accept"),
+            &me,
+            Some(json!({ "action": { "action": "create_event", "title": "x",
+                                     "calendar": "notion:personal:cal1" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, done) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{a_id}/accept"),
+            &me,
+            Some(
+                json!({ "action": { "action": "create_task", "title": "Send the lease back",
+                                     "target": s.personal, "due": "2026-11-21" } }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["write"]["status"], "sent", "{done}");
+    assert_eq!(s.audited_actor(), "atrium-app");
+
+    let c_id = c["id"].as_str().unwrap();
+    let (status, body) = s
+        .call("POST", &format!("/v1/inbox/{c_id}/dismiss"), &me, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "dismissed");
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{c_id}/accept"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, list) = s.call("GET", "/v1/inbox", &me, None).await;
+    assert!(list.as_array().unwrap().is_empty(), "{list}");
+    let (_, list) = s
+        .call("GET", "/v1/inbox?state=done,dismissed", &me, None)
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn handed_off_items_leave_the_inbox_until_the_agent_completes_them() {
+    let s = setup().await;
+    let agent = s.token(
+        "claude-mac",
+        &["inbox:add", "tasks:read", "tasks:write:personal"],
+    );
+    let me = s.token("atrium-app", &["inbox:review", "tasks:read", "events"]);
+    let add = |title: &str| json!({ "action": { "action": "create_task", "title": title, "project": "home" } });
+    let (_, item) = s
+        .call("POST", "/v1/inbox", &agent, Some(add("Reply to Lena")))
+        .await;
+    let id = item["id"].as_str().unwrap().to_owned();
+    let uri = |verb: &str| format!("/v1/inbox/{id}/{verb}");
+
+    // Completing needs a hand-off first.
+    let (status, _) = s
+        .call("POST", &uri("complete"), &agent, Some(json!({})))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let res = open_events(&s, &me).await;
+    let (status, body) = s
+        .call(
+            "POST",
+            &uri("handoff"),
+            &me,
+            Some(
+                json!({ "comment": "Due Monday", "link": "https://app.t3.codes/threads/x",
+                         "machine": "mac" }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "processing");
+    assert_eq!(body["handoff"]["comment"], "Due Monday");
+    assert_eq!(body["handoff"]["by"], "atrium-app");
+    let got = sse_events(res.into_body(), 2).await;
+    assert_eq!(got[1].0, "inbox.changed");
+    assert_eq!(got[1].1["state"], "processing");
+
+    let (_, list) = s.call("GET", "/v1/inbox", &me, None).await;
+    assert!(list.as_array().unwrap().is_empty(), "{list}");
+    let (_, list) = s.call("GET", "/v1/inbox?state=processing", &me, None).await;
+    assert_eq!(list[0]["id"], id.as_str());
+
+    // The agent can give it back, saying why.
+    let (status, _) = s
+        .call(
+            "POST",
+            &uri("return"),
+            &agent,
+            Some(json!({ "reason": " " })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = s
+        .call(
+            "POST",
+            &uri("return"),
+            &agent,
+            Some(json!({ "reason": "Lena's address is not in the email" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "ready");
+    assert_eq!(body["returned"], "Lena's address is not in the email");
+
+    // Handed off again, the agent applies it with the change asked for.
+    s.call(
+        "POST",
+        &uri("handoff"),
+        &me,
+        Some(json!({ "comment": "Due Monday" })),
+    )
+    .await;
+    let (status, done) = s
+        .call(
+            "POST",
+            &uri("complete"),
+            &agent,
+            Some(
+                json!({ "action": { "action": "create_task", "title": "Reply to Lena",
+                                     "target": s.personal, "due": "2026-11-16" } }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["item"]["state"], "done");
+    assert_eq!(done["write"]["status"], "sent");
+    assert_eq!(s.audited_actor(), "claude-mac");
+
+    // Snoozed items stay listed, with their time, unless left out.
+    let (_, other) = s
+        .call("POST", "/v1/inbox", &agent, Some(add("Renew the domain")))
+        .await;
+    let other = other["id"].as_str().unwrap();
+    let until = (Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let (status, body) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{other}/snooze"),
+            &me,
+            Some(json!({ "until": until })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["snoozed_until"].is_string(), "{body}");
+    let (_, list) = s.call("GET", "/v1/inbox", &me, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (_, list) = s
+        .call("GET", "/v1/inbox?hide_snoozed=true", &me, None)
+        .await;
+    assert!(list.as_array().unwrap().is_empty(), "{list}");
+    let (_, body) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{other}/snooze"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert!(body.get("snoozed_until").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn meeting_notes_and_skipped_email_come_into_the_inbox() {
+    let s = setup().await;
+    let watcher = s.token("watcher", &["inbox:add"]);
+    let me = s.token("atrium-app", &["inbox:review", "tasks:read"]);
+    let (status, note) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &watcher,
+            Some(
+                json!({ "note": { "note_id": "n1", "title": "Atrium planning",
+                                   "summary": "Ship the inbox before email." } }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{note}");
+    assert_eq!(note["kind"], "meeting_note");
+    assert_eq!(note["source_key"], "note:n1");
+    assert_eq!(note["steps"]["made"], 0);
+    let id = note["id"].as_str().unwrap();
+    let (status, _) = s
+        .call("POST", &format!("/v1/inbox/{id}/push"), &me, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/accept"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/handoff"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let skip = json!({ "account": "personal", "message_id": "m9", "from": "Bank",
+                       "subject": "Your statement is ready", "reason": "notification" });
+    let (status, skipped) = s
+        .call("POST", "/v1/inbox/skipped", &watcher, Some(skip))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{skipped}");
+    let (_, log) = s.call("GET", "/v1/inbox/skipped", &me, None).await;
+    assert_eq!(log[0]["subject"], "Your statement is ready");
+    let sid = skipped["id"].as_i64().unwrap();
+    let (status, item) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/skipped/{sid}/promote"),
+            &me,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{item}");
+    assert_eq!(item["title"], "Follow up: Your statement is ready");
+    assert_eq!(item["source_key"], "email:personal:m9");
+    let (_, again) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/skipped/{sid}/promote"),
+            &me,
+            None,
+        )
+        .await;
+    assert_eq!(again["id"], item["id"]);
+    let (_, log) = s.call("GET", "/v1/inbox/skipped", &me, None).await;
+    assert_eq!(log[0]["promoted"], item["id"]);
 }

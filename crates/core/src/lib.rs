@@ -1,5 +1,5 @@
 //! Shared contracts for atrium: the canonical model, connector traits,
-//! mapping file format, capture payloads, suggestions, the HTTP API's
+//! mapping file format, capture payloads, suggestions and inbox items, the HTTP API's
 //! request and response types, and config.
 //!
 //! Every other crate depends on this one; this crate depends on no
@@ -11,6 +11,7 @@ pub mod config;
 pub mod connector;
 pub mod context;
 pub mod error;
+pub mod inbox;
 pub mod mapping;
 pub mod model;
 pub mod suggestion;

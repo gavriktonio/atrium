@@ -1408,6 +1408,15 @@ pub enum HubEvent {
         task: String,
         account: AccountId,
     },
+    /// An inbox item was added, decided, snoozed, woke up or handed off
+    /// (ADR 0030).
+    #[serde(rename = "inbox.changed")]
+    InboxChanged {
+        id: Uuid,
+        state: crate::inbox::ItemState,
+        /// The account it is about, when the hub can tell.
+        account: Option<AccountId>,
+    },
     /// Events were missed (a slow reader): reload what you show.
     #[serde(rename = "resync")]
     Resync,
@@ -1423,6 +1432,7 @@ impl HubEvent {
             Self::MeetingsChanged { .. } => "meetings.changed",
             Self::ProjectChanged { .. } => "project.changed",
             Self::HandoffChanged { .. } => "handoff.changed",
+            Self::InboxChanged { .. } => "inbox.changed",
             Self::Resync => "resync",
         }
     }
@@ -1431,6 +1441,7 @@ impl HubEvent {
         match self {
             Self::SuggestionCreated { account, .. }
             | Self::SuggestionUpdated { account, .. }
+            | Self::InboxChanged { account, .. }
             | Self::ProjectChanged { account, .. } => account.as_deref(),
             Self::TaskChanged { account, .. }
             | Self::WriteFinished { account, .. }
