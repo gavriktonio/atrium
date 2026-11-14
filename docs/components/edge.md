@@ -161,12 +161,16 @@ Calendar merges the month views it shows.
   pane's edits (`dash_accept` with the edited action); Hand off opens the
   hand-off popup with *What should change* (`dash_handoff_item`); Dismiss
   and Snooze (`dash_dismiss`, `dash_snooze`) have Undo. A meeting note
-  shows the Notion entry it matched and has Push to Notion
-  (`dash_push_note`) and Process, each ticked once done
-  ([ADR 0031](../adr/0031-meeting-notes.md)). Push goes to the matched
-  entry, or another one that day from the pane; a note that matched
-  none has Add to Notion, which opens the New entry sheet filled from
-  the note (Notion calendars only). Process opens the hand-off popup
+  has a *Goes to* picker, on the card and in the pane, and Push to
+  Notion (`dash_push_note`) and Process, each ticked once done
+  ([ADR 0031](../adr/0031-meeting-notes.md)). The picker lists the
+  Notion entries that day, the matched one chosen, and *Create a new
+  calendar entry* (chosen when nothing matched); the choice is kept on
+  the device until the note is pushed. Push goes to the chosen entry;
+  with a new entry chosen it reads Add to Notion and opens the New entry
+  sheet filled from the note (Notion calendars only). The pane shows the
+  summary formatted (headings, lists, bold), under *Where it came from*;
+  the card a one-line preview. Process opens the hand-off popup
   with *Anything to look out for*; the note stays, "Processing…", until
   the agent completes it. Snoozed items sit in a folded section at the bottom and don't
   count. The Skipped log (`dash_skipped`, `dash_promote`) is reached from

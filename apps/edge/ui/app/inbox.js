@@ -11,6 +11,8 @@ import { html, useEffect, useState } from "../vendor/preact-htm.js";
 import { api, message } from "./bridge.js";
 import { dueLabel, PRIORITY, STATUS, word, pl, short, toRfc } from "./format.js";
 import { Editable } from "./calendar.js";
+import { plainText } from "./blocks.js";
+import { Markdown } from "./notes.js";
 import { Avatars, Head, ICON, None, PendingTag, pcolor, PMark, PriBars } from "./parts.js";
 
 /**
@@ -109,7 +111,8 @@ export function Quote({ s }) {
  * it is decided.
  * @typedef {Ctx & { drafts: Map<string, InboxAction>, edited: Map<string, Set<string>>, setDraft: (id: string, a: InboxAction, field: string) => void,
  *   accept: (s: InboxItem) => void, dismiss: (s: InboxItem) => void, snooze: (s: InboxItem, at: HTMLElement) => void,
- *   wake: (s: InboxItem) => void, handoffItem?: (s: InboxItem) => void, step: (s: InboxItem, step: "push"|"process", meeting?: string, fresh?: boolean) => void, meetings?: import("../types/views").MeetingItem[],
+ *   wake: (s: InboxItem) => void, handoffItem?: (s: InboxItem) => void, step: (s: InboxItem, step: "push"|"process") => void, meetings?: import("../types/views").MeetingItem[],
+ *   noteTo: Map<string, string>, setNoteTo: (id: string, to: string) => void,
  *   calName?: (ref: string) => string }} InboxCtx
  */
 
@@ -223,7 +226,7 @@ function Actions({ s, ctx, keys }) {
           : html`<button class="step" onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.step(s, which); }}><span class="box"></span>${label}${k(key)}</button>`;
     const left = [!st.pushed_at && "push", !st.processed_at && "process"].filter(Boolean);
     return html`<div class="actions">
-      ${step("push", s.note?.meeting ? "Push to Notion" : "Add to Notion", "Pushed to Notion", !!st.pushed_at, false, "P")}
+      ${step("push", noteTarget(ctx, s).to === "new" ? "Add to Notion" : "Push to Notion", "Pushed to Notion", !!st.pushed_at, false, "P")}
       ${step("process", "Process", `Processed${st.made ? ` · ${st.made} ${pl(st.made, "item")}` : ""}`, !!st.processed_at, !!st.processing_since, "R")}
       <button class="btn quiet" onClick=${act(ctx.dismiss)}>Dismiss${k("E")}</button>${snooze}
       ${left.length === 1 && html`<span class="hint">Leaves the Inbox once it is ${left[0] === "push" ? "pushed" : "processed"}</span>`}
@@ -276,10 +279,43 @@ function Body({ s, ctx }) {
   }
   const n = s.note;
   return html`<div class="origin">${[n?.started_at && timeWords(n.started_at), n?.minutes && `${n.minutes} min`, n?.people?.join(", ")].filter(Boolean).join(" · ")}</div>
-    <div class="target"><span class="faint">${s.steps?.pushed_at ? "Pushed to" : "Goes to"}</span> ${n?.meeting
-      ? html`${ICON.meeting}${n.meeting_title ?? "its Notion entry"}`
-      : html`<span class="faint">no Notion entry yet; Add to Notion asks where</span>`}</div>
-    ${n?.summary && html`<div class="summary">${n.summary.replace(/^#+\s.*$/gm, "").trim()}</div>`}`;
+    <div class="target"><span class="faint">${s.steps?.pushed_at ? "Pushed to" : "Goes to"}</span> <${GoesTo} s=${s} ctx=${ctx} /></div>
+    ${n?.summary && html`<div class="summary">${preview(n.summary)}</div>`}`;
+}
+
+/** A summary's text without headings or Markdown, for the card. @param {string} md */
+const preview = (md) => md.split("\n").filter((l) => l.trim() && !/^\s*#/.test(l)).map((l) => plainText(l.replace(/^\s*(?:[-*+]|\d+\.)\s+/, ""))).join(" · ");
+
+/**
+ * Where a meeting note's summary goes: the Notion entries recorded that
+ * day (the one it matched first, if the views lack it), and what is
+ * chosen, an entry's ref or "new" for a new calendar entry.
+ * @param {InboxCtx} ctx @param {InboxItem} s
+ */
+export function noteTarget(ctx, s) {
+  const n = s.note;
+  const day = n?.started_at ? new Date(n.started_at).toDateString() : null;
+  /** @type {{ ref: string, title: string, start?: string, url?: string|null }[]} */
+  const list = (ctx.meetings ?? [])
+    .filter((x) => x.ref.startsWith("notion:") && x.writable && !x.all_day && day && new Date(x.start).toDateString() === day)
+    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+    .map((x) => ({ ref: x.ref, title: x.title, start: x.start, url: x.url }));
+  if (n?.meeting && !list.some((x) => x.ref === n.meeting)) list.unshift({ ref: n.meeting, title: n.meeting_title ?? "Its Notion entry", url: n.meeting_url });
+  const to = ctx.noteTo.get(s.id) ?? n?.meeting ?? "new";
+  return { list, to, entry: list.find((x) => x.ref === to) };
+}
+
+/** Where a note goes, as a picker; once pushed, where it went. @param {{ s: InboxItem, ctx: InboxCtx }} p */
+function GoesTo({ s, ctx }) {
+  const n = s.note;
+  if (s.steps?.pushed_at) return html`<span class="target">${ICON.meeting}${n?.meeting_title ?? "its Notion entry"}</span>`;
+  const { list, to, entry } = noteTarget(ctx, s);
+  const pick = (/** @type {Event} */ e) => {
+    e.stopPropagation();
+    ctx.menu({ kind: "n-to", at: /** @type {HTMLElement} */ (e.currentTarget), options: list, value: to, set: (/** @type {string} */ v) => ctx.setNoteTo(s.id, v) });
+  };
+  return html`<button class=${`pill${entry ? "" : " ghost"}`} title="Choose where the summary goes" onClick=${pick}>
+    ${entry ? ICON.meeting : ICON.plus}<span class="ell">${entry ? entry.title || "Untitled" : "A new calendar entry"}</span>${ICON.down}</button>`;
 }
 
 /** One item as a card. @param {{ s: InboxItem, ctx: InboxCtx }} p */
@@ -478,25 +514,17 @@ export function ItemPane({ s, items, ctx, onClose }) {
   } else if (s.kind === "meeting_note") {
     const n = s.note;
     const pushed = !!s.steps?.pushed_at;
-    // Other Notion entries that day, to push to instead.
-    const day = n?.started_at ? new Date(n.started_at).toDateString() : null;
-    const others = (ctx.meetings ?? []).filter((x) => x.ref.startsWith("notion:") && x.writable && x.ref !== n?.meeting && !x.all_day && day && new Date(x.start).toDateString() === day);
+    const { entry } = noteTarget(ctx, s);
+    const url = pushed ? n?.meeting_url : entry?.url;
     form = html`<div class="caps faint">The Notion entry</div>
       <dl class="props">
         <dt class="caps">${pushed ? "Pushed to" : "Goes to"}</dt>
-        <dd>${n?.meeting
-          ? html`${n.meeting_url ? html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (n.meeting_url))}>${n.meeting_title ?? "Its Notion page"}</button>` : n.meeting_title ?? n.meeting}`
-          : html`<span class="faint">No entry in Notion matches this meeting.</span>`}</dd>
+        <dd><${GoesTo} s=${s} ctx=${ctx} />${url && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (url))}>Open in Notion</button>`}</dd>
         ${n?.started_at && html`<dt class="caps">Recorded</dt><dd>${timeWords(n.started_at)}${n.minutes ? ` · ${n.minutes} min` : ""}</dd>`}
         ${n?.people?.length ? html`<dt class="caps">With</dt><dd>${n.people.join(", ")}</dd>` : null}
       </dl>
-      ${!pushed && html`<div class="sibs">
-        ${others.map((x) => html`<button class="sib" key=${x.ref} onClick=${() => ctx.step(s, "push", x.ref)}>
-          ${ICON.meeting}<span class="ell">Push to ${x.title}</span><span class="faint small">${timeWords(x.start)}</span></button>`)}
-        <button class="sib" onClick=${() => ctx.step(s, "push", undefined, true)}>${ICON.plus}<span class="ell">${n?.meeting ? "Add it to Notion as a new entry instead" : "Add it to Notion…"}</span></button>
-      </div>`}
       <div class="caps faint">Two things to do with it</div><div class="hist">
-      <div><b>Push to Notion</b> adds the summary under “AI Summary” on the meeting's Notion page. Correct the summary in OpenWhispr first: it follows here until it is pushed.</div>
+      <div><b>Push to Notion</b> adds the summary under “AI Summary” on the Notion entry chosen above, or adds a new entry with it. Correct the summary in OpenWhispr first: it follows here until it is pushed.</div>
       <div><b>Process</b> has an agent read the note and add one item per action it finds, under this note.</div>
       <div>The note leaves the Inbox when both are ticked, or when you dismiss it.</div></div>`;
   }
@@ -504,7 +532,7 @@ export function ItemPane({ s, items, ctx, onClose }) {
   const src = o.kind === "email"
     ? html`<div class="src"><div class="origin">${ICON.mail}<b>${o.from ?? "An email"}</b>${o.subject ? ` · ${o.subject}` : ""}</div><${Quote} s=${s} />${o.link && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.link))}>Open the email</button>`}</div>`
     : s.kind === "meeting_note" || o.kind === "meeting"
-      ? html`<div class="src"><div class="origin">${ICON.meeting}<b>${s.note?.title ?? "A meeting note"}</b></div>${s.note?.summary && html`<div class="quote">${s.note.summary}</div>`}</div>`
+      ? html`<div class="src"><div class="origin">${ICON.meeting}<b>${s.note?.title ?? "A meeting note"}</b></div>${s.note?.summary && html`<${Markdown} md=${s.note.summary} ctx=${ctx} />`}</div>`
       : o.kind === "capture"
         ? html`<div class="src"><div class="origin">${ic}${text}</div><${Quote} s=${s} />${o.url && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.url))}>Open where it was captured</button>`}</div>`
         : html`<div class="src"><div class="origin">${ic}${text}</div>${a?.action === "create_task" && a.body ? html`<div class="quote">${short(a.body, 400)}</div>` : null}</div>`;

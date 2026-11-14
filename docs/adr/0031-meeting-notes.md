@@ -49,10 +49,11 @@ offer adding the meeting to Notion, choosing where.
   queue of the outbox (`meeting.add_section`, `meeting.create`); a page
   that already holds the summary's first block is left alone, so a retry
   never adds it twice.
-- The app shows the matched entry on the card. The pane offers the other
-  Notion entries that day and "Add it to Notion as a new entry"; a note
-  that matched nothing has **Add to Notion**, which opens the New entry
-  sheet filled from the note, Notion calendars only.
+- The card and the pane have a **Goes to** picker: the Notion entries
+  that day, the matched one chosen, and *Create a new calendar entry*,
+  chosen when nothing matched. With that chosen the button reads **Add
+  to Notion** and opens the New entry sheet filled from the note, Notion
+  calendars only. The choice stays on the device until the push.
 
 ### Process
 - Process is the hand-off of a note: the same popup (machine, agent, an
