@@ -72,7 +72,7 @@ pub enum Scope {
     /// `inbox:read`: list and get inbox items and the Skipped log (ADR 0030).
     InboxRead,
     /// `inbox:add`: add inbox items, log skipped email, and complete or
-    /// return items handed off.
+    /// return items handed off. Covers `inbox:read`.
     InboxAdd,
     /// `inbox:review`: what the user does with items: accept, dismiss,
     /// snooze, hand off, push and process notes, promote skipped email.
@@ -180,7 +180,7 @@ impl Scope {
             (Self::All, _) => true,
             (Self::SuggestionsWrite, Self::InboxAdd | Self::InboxRead)
             | (Self::SuggestionsReview, Self::InboxReview | Self::InboxRead)
-            | (Self::InboxReview, Self::InboxRead) => true,
+            | (Self::InboxReview | Self::InboxAdd, Self::InboxRead) => true,
             (Self::TasksRead(None), Self::TasksRead(_))
             | (Self::TasksWrite(None), Self::TasksWrite(_))
             | (Self::MeetingsRead(None), Self::MeetingsRead(_))
@@ -880,6 +880,8 @@ mod tests {
         assert!(!edge.allows(&Scope::InboxAdd));
         let p = principal(&["inbox:review"]);
         assert!(p.allows(&Scope::InboxRead) && !p.allows(&Scope::SuggestionsReview));
+        let p = principal(&["inbox:add"]);
+        assert!(p.allows(&Scope::InboxRead) && !p.allows(&Scope::InboxReview));
         assert_eq!("inbox:add".parse::<Scope>().unwrap(), Scope::InboxAdd);
     }
 

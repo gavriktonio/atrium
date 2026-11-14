@@ -6,7 +6,8 @@
 //! on stdout, so it pipes.
 //!
 //! - Shortcuts for the common operations: `today`, `tasks ...`,
-//!   `projects`, `suggest`, `search`, `meetings ...`, `calendars`, `events`.
+//!   `projects`, `inbox ...`, `search`, `meetings ...`, `calendars`,
+//!   `events`.
 //! - `ops` lists every operation the hub offers, read live from
 //!   `/v1/openapi.json`, and `ops <id>` shows one with its types.
 //! - `call <id> key=value ...` calls any operation by id, so new hub
@@ -39,8 +40,12 @@ use atrium_core::api::{
     TaskLink, TaskListQuery, TaskReview, TaskReviewQuery, UpdateMeetingRequest,
     UpdateProjectRequest, UpdateTaskRequest,
 };
-use atrium_core::model::{EventKind, Priority, TaskSize, TaskStatus};
-use atrium_core::suggestion::SuggestionStatus;
+use atrium_core::inbox::{
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxItem, InboxListQuery,
+    ItemKind, ReturnItemRequest, SkippedQuery, SnoozeRequest,
+};
+use atrium_core::model::{EventKind, Priority, TaskDraft, TaskSize, TaskStatus};
+use atrium_core::suggestion::{Action, SuggestionStatus};
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
@@ -105,11 +110,16 @@ enum Command {
         /// A database ref from `atrium projects`.
         db_ref: String,
     },
-    /// Propose a task the user did not ask for; it waits for review
-    /// (suggestions.create).
-    Suggest(SuggestArgs),
-    /// Read suggestions (needs the suggestions:review scope).
+    /// The Inbox: propose things for the user to decide, one action each,
+    /// and apply items handed off to you (inbox.*).
     #[command(subcommand)]
+    Inbox(InboxCommand),
+    /// Propose a task the user did not ask for (suggestions.create, an
+    /// alias of `inbox add task`).
+    #[command(hide = true)]
+    Suggest(SuggestArgs),
+    /// Read suggestions (an alias of `inbox list`).
+    #[command(subcommand, hide = true)]
     Suggestions(SuggestionsCommand),
     /// Search the knowledge base for background on a project or topic
     /// (knowledge.search).
@@ -658,6 +668,184 @@ struct MeetingUpdateArgs {
 }
 
 #[derive(Subcommand)]
+enum InboxCommand {
+    /// Items, newest first: ready ones (snoozed ones too, with
+    /// `snoozed_until`) unless `--state` says otherwise.
+    List {
+        /// ready, processing, done, dismissed, or several comma-separated.
+        #[arg(long)]
+        state: Option<String>,
+        /// suggestion or meeting_note.
+        #[arg(long, value_parser = parse_enum::<ItemKind>)]
+        kind: Option<ItemKind>,
+        /// Only items from this source (a `source_key`).
+        #[arg(long)]
+        source: Option<String>,
+        /// Leave out snoozed items.
+        #[arg(long)]
+        hide_snoozed: bool,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long, value_enum, default_value_t = Format::Json)]
+        format: Format,
+    },
+    /// One item, with its action, source and hand-off.
+    Get { id: Uuid },
+    /// Propose one thing the user did not ask for: a task, a change to a
+    /// task or a calendar entry. Nothing is written until they accept it.
+    #[command(subcommand)]
+    Add(Box<InboxAddCommand>),
+    /// Accept an item (the user's call): writes exactly what it shows.
+    Accept {
+        id: Uuid,
+        /// The action as edited, as JSON (`-` for stdin); default the
+        /// item's own.
+        #[arg(long)]
+        action_file: Option<PathBuf>,
+    },
+    /// Apply an item handed off to you, with the changes the user asked
+    /// for, and nothing else. `--set due=2026-11-24` changes one field of
+    /// its action (of `change` for a task change).
+    Complete {
+        id: Uuid,
+        /// `field=value`, read as JSON when it parses; repeat for several.
+        #[arg(long = "set", value_name = "FIELD=VALUE")]
+        set: Vec<String>,
+        /// The whole changed action, as JSON (`-` for stdin).
+        #[arg(long, conflicts_with = "set")]
+        action_file: Option<PathBuf>,
+    },
+    /// Give an item handed off to you back to the Inbox, saying why.
+    Return {
+        id: Uuid,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Dismiss an item (the user's call).
+    Dismiss { id: Uuid },
+    /// Hide a ready item until a time (the user's call); without `--until`,
+    /// bring it back now.
+    Snooze {
+        id: Uuid,
+        /// RFC 3339 with an offset.
+        #[arg(long, value_parser = parse_time)]
+        until: Option<DateTime<FixedOffset>>,
+    },
+    /// The Skipped log: email with nothing to do in it.
+    Skipped {
+        /// The last this many days (default 1, at most 30).
+        #[arg(long)]
+        days: Option<i64>,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+}
+
+/// Fields every `inbox add` takes.
+#[derive(Args)]
+struct AddCommon {
+    /// Groups items from one source, e.g. one conversation; default your
+    /// client's name.
+    #[arg(long)]
+    source_key: Option<String>,
+    /// What the item is called in the Inbox; default the action's title.
+    #[arg(long = "item-title")]
+    item_title: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum InboxAddCommand {
+    /// A task to create.
+    Task {
+        #[command(flatten)]
+        draft: DraftArgs,
+        #[command(flatten)]
+        common: AddCommon,
+    },
+    /// A change to one existing task.
+    Change {
+        /// The task's key (`VOP-42`) or ref.
+        task_ref: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// todo, in_progress, blocked, done or cancelled.
+        #[arg(long, value_parser = parse_enum::<TaskStatus>)]
+        status: Option<TaskStatus>,
+        /// urgent, high, medium or low.
+        #[arg(long, value_parser = parse_enum::<Priority>)]
+        priority: Option<Priority>,
+        #[arg(long, conflicts_with = "clear_due")]
+        due: Option<NaiveDate>,
+        #[arg(long)]
+        clear_due: bool,
+        /// Replace the assignees (person id; repeat for several).
+        #[arg(long = "assignee")]
+        assignees: Vec<String>,
+        /// Markdown added at the end of its notes.
+        #[arg(long)]
+        append_body: Option<String>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[command(flatten)]
+        common: AddCommon,
+    },
+    /// A calendar entry to create (nobody is invited).
+    Event {
+        #[command(flatten)]
+        meeting: MeetingCreateArgs,
+        #[command(flatten)]
+        common: AddCommon,
+    },
+    /// Any item, as `inbox.add` takes it (JSON, `-` for stdin): for an email
+    /// or note source, guesses, or a meeting note.
+    Json { file: PathBuf },
+}
+
+/// The changed action for `inbox complete`: `action` with each
+/// `field=value` set, in `change` for a task change.
+fn changed_action(action: &Action, set: &[String]) -> anyhow::Result<Action> {
+    let mut v = serde_json::to_value(action)?;
+    let target = if matches!(action, Action::UpdateTask { .. }) {
+        &mut v["change"]
+    } else {
+        &mut v
+    };
+    for s in set {
+        let (field, value) = s
+            .split_once('=')
+            .with_context(|| format!("--set {s:?}: give FIELD=VALUE"))?;
+        let value = serde_json::from_str(value).unwrap_or_else(|_| Value::from(value));
+        target[field.trim()] = value;
+    }
+    serde_json::from_value(v).context("the changed action is not valid")
+}
+
+/// One tab-separated line per item: id, kind, title, source, state.
+fn inbox_table(items: &[InboxItem]) -> String {
+    let mut out = vec!["id\tkind\ttitle\tsource\tstate".to_owned()];
+    for i in items {
+        let kind = match &i.action {
+            Some(a) => a.name().to_owned(),
+            None => "meeting_note".into(),
+        };
+        let state = match i.snoozed_until {
+            Some(t) if t > chrono::Utc::now() => format!("snoozed until {}", t.to_rfc3339()),
+            _ => i.state.as_str().to_owned(),
+        };
+        out.push(format!(
+            "{}\t{kind}\t{}\t{}\t{state}",
+            i.id, i.title, i.source_key
+        ));
+    }
+    out.join("\n")
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &PathBuf) -> anyhow::Result<T> {
+    let text = read_file(path)?;
+    serde_json::from_str(&text).with_context(|| format!("{} is not valid JSON", path.display()))
+}
+
+#[derive(Subcommand)]
 enum SuggestionsCommand {
     /// Suggestions by status, newest first.
     List {
@@ -1084,6 +1272,164 @@ fn token(cli: &Cli) -> anyhow::Result<String> {
     )
 }
 
+async fn inbox(hub: &HubClient, out: &Out, c: InboxCommand) -> anyhow::Result<()> {
+    match c {
+        InboxCommand::List {
+            state,
+            kind,
+            source,
+            hide_snoozed,
+            limit,
+            format,
+        } => {
+            let q = InboxListQuery {
+                state,
+                kind,
+                source_key: source,
+                hide_snoozed,
+                limit,
+            };
+            let items = hub.inbox(&q).await?;
+            match format {
+                Format::Json => out.print(&items)?,
+                Format::Table => println!("{}", inbox_table(&items)),
+            }
+        }
+        InboxCommand::Get { id } => out.print(&hub.inbox_item(id).await?)?,
+        InboxCommand::Add(a) => {
+            let req = match *a {
+                InboxAddCommand::Task { draft, common } => {
+                    let body = draft.body()?;
+                    let target = match &draft.database {
+                        Some(d) => Some(
+                            atrium_core::api::parse_database_ref(d)
+                                .with_context(|| format!("{d:?} is not a database ref"))?,
+                        ),
+                        None => None,
+                    };
+                    AddInboxItemRequest {
+                        title: common.item_title,
+                        action: Some(Action::CreateTask(TaskDraft {
+                            title: draft.title,
+                            target,
+                            priority: draft.priority,
+                            due: draft.due,
+                            project: draft.project,
+                            assignees: draft.assignees,
+                            body,
+                            source_link: draft.source_link,
+                            ..TaskDraft::default()
+                        })),
+                        source_key: common.source_key,
+                        idempotency_key: draft.idempotency_key,
+                        ..AddInboxItemRequest::default()
+                    }
+                }
+                InboxAddCommand::Change {
+                    task_ref,
+                    title,
+                    status,
+                    priority,
+                    due,
+                    clear_due,
+                    assignees,
+                    append_body,
+                    idempotency_key,
+                    common,
+                } => AddInboxItemRequest {
+                    title: common.item_title,
+                    action: Some(Action::UpdateTask {
+                        task: task_ref,
+                        change: UpdateTaskRequest {
+                            title,
+                            status,
+                            priority,
+                            due,
+                            clear_due,
+                            assignees: (!assignees.is_empty()).then_some(assignees),
+                            append_body,
+                            ..UpdateTaskRequest::default()
+                        },
+                    }),
+                    source_key: common.source_key,
+                    idempotency_key,
+                    ..AddInboxItemRequest::default()
+                },
+                InboxAddCommand::Event { meeting, common } => {
+                    let key = meeting.idempotency_key.clone();
+                    AddInboxItemRequest {
+                        title: common.item_title,
+                        action: Some(Action::CreateEvent(meeting_request(meeting)?)),
+                        source_key: common.source_key,
+                        idempotency_key: key,
+                        ..AddInboxItemRequest::default()
+                    }
+                }
+                InboxAddCommand::Json { file } => read_json(&file)?,
+            };
+            out.print(&hub.add_inbox_item(&req).await?)?;
+        }
+        InboxCommand::Accept { id, action_file } => {
+            let action = action_file.map(|f| read_json(&f)).transpose()?;
+            out.print(&hub.accept_item(id, &AcceptItemRequest { action }).await?)?;
+        }
+        InboxCommand::Complete {
+            id,
+            set,
+            action_file,
+        } => {
+            let action = match action_file {
+                Some(f) => Some(read_json(&f)?),
+                None if set.is_empty() => None,
+                None => {
+                    let item = hub.inbox_item(id).await?;
+                    let own = item
+                        .action
+                        .context("a meeting note has no action to complete")?;
+                    Some(changed_action(&own, &set)?)
+                }
+            };
+            let req = CompleteItemRequest { action };
+            out.print(&hub.complete_item(id, &req).await?)?;
+        }
+        InboxCommand::Return { id, reason } => {
+            out.print(&hub.return_item(id, &ReturnItemRequest { reason }).await?)?;
+        }
+        InboxCommand::Dismiss { id } => out.print(&hub.dismiss_item(id).await?)?,
+        InboxCommand::Snooze { id, until } => {
+            out.print(&hub.snooze_item(id, &SnoozeRequest { until }).await?)?;
+        }
+        InboxCommand::Skipped { days, limit } => {
+            out.print(&hub.skipped(&SkippedQuery { days, limit }).await?)?;
+        }
+    }
+    Ok(())
+}
+
+/// A calendar entry as `meetings.create` takes it.
+fn meeting_request(a: MeetingCreateArgs) -> anyhow::Result<CreateMeetingRequest> {
+    let body = match (&a.body, &a.body_file) {
+        (Some(b), _) => Some(b.clone()),
+        (None, Some(f)) => Some(read_file(f)?),
+        (None, None) => None,
+    };
+    Ok(CreateMeetingRequest {
+        title: a.title,
+        calendar: a.calendar,
+        start: a.start,
+        end: a.end,
+        date: a.date,
+        end_date: a.end_date,
+        timezone: a.timezone,
+        kind: a.kind,
+        project: a.project,
+        attendees: a.attendees,
+        location: a.location,
+        body,
+        idempotency_key: a.idempotency_key,
+    })
+}
+
 async fn run(cli: Cli) -> anyhow::Result<()> {
     let token = token(&cli)?;
     let hub = HubClient::with_agent(
@@ -1397,6 +1743,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Suggestions(SuggestionsCommand::Get { id }) => {
             out.print(&hub.get_suggestion(id).await?)?;
         }
+        Command::Inbox(c) => inbox(&hub, &out, c).await?,
         Command::Search {
             query,
             project,
@@ -1446,27 +1793,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             out.print(&hub.get_meeting(&meeting_ref).await?)?;
         }
         Command::Meetings(MeetingsCommand::Create(a)) => {
-            let body = match (&a.body, &a.body_file) {
-                (Some(b), _) => Some(b.clone()),
-                (None, Some(f)) => Some(read_file(f)?),
-                (None, None) => None,
-            };
-            let req = CreateMeetingRequest {
-                title: a.title,
-                calendar: a.calendar,
-                start: a.start,
-                end: a.end,
-                date: a.date,
-                end_date: a.end_date,
-                timezone: a.timezone,
-                kind: a.kind,
-                project: a.project,
-                attendees: a.attendees,
-                location: a.location,
-                body,
-                idempotency_key: a.idempotency_key,
-            };
-            out.print(&hub.create_meeting(&req).await?)?;
+            out.print(&hub.create_meeting(&meeting_request(a)?).await?)?;
         }
         Command::Meetings(MeetingsCommand::Update(a)) => {
             let req = UpdateMeetingRequest {
@@ -1838,5 +2165,64 @@ mod tests {
             Ok(TaskStatus::InProgress)
         );
         assert!(parse_enum::<Priority>("P1").is_err());
+    }
+
+    #[test]
+    fn complete_sets_fields_of_the_action_or_its_change() {
+        let change = Action::UpdateTask {
+            task: "notion:personal:db:p".into(),
+            change: UpdateTaskRequest::default(),
+        };
+        let set = ["due=2026-11-24".to_owned(), "priority=high".to_owned()];
+        let Action::UpdateTask { change, .. } = changed_action(&change, &set).unwrap() else {
+            panic!("kept its kind");
+        };
+        assert_eq!(change.due, "2026-11-24".parse().ok());
+        assert_eq!(change.priority, Some(Priority::High));
+
+        let task = Action::CreateTask(TaskDraft {
+            title: "Reply to Lena".into(),
+            ..TaskDraft::default()
+        });
+        let set = ["title=Reply to Lena about VAT".to_owned()];
+        let Action::CreateTask(d) = changed_action(&task, &set).unwrap() else {
+            panic!("kept its kind");
+        };
+        assert_eq!(d.title, "Reply to Lena about VAT");
+        assert!(changed_action(&task, &["due=Monday".to_owned()]).is_err());
+        assert!(changed_action(&task, &["no-equals".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn the_inbox_parses_its_commands() {
+        let cli = Cli::try_parse_from([
+            "atrium",
+            "inbox",
+            "add",
+            "change",
+            "TAS-12",
+            "--due",
+            "2026-11-28",
+            "--source-key",
+            "email:personal:m1",
+        ])
+        .unwrap();
+        let Command::Inbox(InboxCommand::Add(add)) = cli.command else {
+            panic!("an inbox add");
+        };
+        assert!(matches!(*add, InboxAddCommand::Change { .. }));
+        let id = Uuid::new_v4().to_string();
+        assert!(
+            Cli::try_parse_from([
+                "atrium",
+                "inbox",
+                "complete",
+                &id,
+                "--set",
+                "due=2026-11-24"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["atrium", "inbox", "return", &id]).is_err());
     }
 }

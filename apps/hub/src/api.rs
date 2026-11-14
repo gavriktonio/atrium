@@ -38,8 +38,8 @@ use atrium_core::api::{
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, ItemKind, ItemState, ReturnItemRequest, SkipEmailRequest,
-    SkippedEmail, SnoozeRequest,
+    InboxHandoffRequest, InboxItem, InboxListQuery, ItemKind, ItemState, ReturnItemRequest,
+    SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::model::{Task, TaskDraft};
 use atrium_core::suggestion::{Action, Origin, Suggestion};
@@ -66,7 +66,6 @@ use crate::notion::{self, Sent};
 use crate::ops;
 use crate::registry::Registry;
 use crate::service;
-use crate::service::inbox::{InboxQuery, SkippedQuery};
 use crate::tasks::SyncStatus;
 use crate::tokens::{self, Forbidden, Principal, Scope};
 
@@ -691,7 +690,7 @@ async fn dismiss(
 async fn list_inbox(
     State(api): State<Arc<Api>>,
     caller: Principal,
-    q: Result<Query<InboxQuery>, QueryRejection>,
+    q: Result<Query<InboxListQuery>, QueryRejection>,
 ) -> ApiResult<Vec<InboxItem>> {
     let q = q?.0;
     Ok(Json(

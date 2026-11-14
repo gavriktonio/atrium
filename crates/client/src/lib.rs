@@ -19,6 +19,11 @@ use atrium_core::api::{
     UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::capture::CapturePayload;
+use atrium_core::inbox::{
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
+    InboxHandoffRequest, InboxItem, InboxListQuery, ReturnItemRequest, SkipEmailRequest,
+    SkippedEmail, SkippedQuery, SnoozeRequest,
+};
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Suggestion, SuggestionStatus};
 use reqwest::{Method, StatusCode};
@@ -389,6 +394,81 @@ impl HubClient {
     /// `sync.status` (diagnostics; its shape belongs to the hub).
     pub async fn sync_status(&self) -> Result<Value> {
         self.get("/v1/sync-status").await
+    }
+
+    // ---- The Inbox (ADR 0030) ----
+
+    /// `inbox.list`
+    pub async fn inbox(&self, q: &InboxListQuery) -> Result<Vec<InboxItem>> {
+        self.call::<_, (), _>(Method::GET, "/v1/inbox", Some(q), None)
+            .await
+    }
+
+    /// `inbox.get`
+    pub async fn inbox_item(&self, id: Uuid) -> Result<InboxItem> {
+        self.get(&format!("/v1/inbox/{id}")).await
+    }
+
+    /// `inbox.add`
+    pub async fn add_inbox_item(&self, req: &AddInboxItemRequest) -> Result<InboxItem> {
+        self.post("/v1/inbox", req).await
+    }
+
+    /// `inbox.accept`
+    pub async fn accept_item(&self, id: Uuid, req: &AcceptItemRequest) -> Result<InboxDecision> {
+        self.post(&format!("/v1/inbox/{id}/accept"), req).await
+    }
+
+    /// `inbox.complete`
+    pub async fn complete_item(
+        &self,
+        id: Uuid,
+        req: &CompleteItemRequest,
+    ) -> Result<InboxDecision> {
+        self.post(&format!("/v1/inbox/{id}/complete"), req).await
+    }
+
+    /// `inbox.dismiss`
+    pub async fn dismiss_item(&self, id: Uuid) -> Result<InboxItem> {
+        self.call::<(), (), _>(Method::POST, &format!("/v1/inbox/{id}/dismiss"), None, None)
+            .await
+    }
+
+    /// `inbox.snooze`
+    pub async fn snooze_item(&self, id: Uuid, req: &SnoozeRequest) -> Result<InboxItem> {
+        self.post(&format!("/v1/inbox/{id}/snooze"), req).await
+    }
+
+    /// `inbox.handoff`
+    pub async fn handoff_item(&self, id: Uuid, req: &InboxHandoffRequest) -> Result<InboxItem> {
+        self.post(&format!("/v1/inbox/{id}/handoff"), req).await
+    }
+
+    /// `inbox.return`
+    pub async fn return_item(&self, id: Uuid, req: &ReturnItemRequest) -> Result<InboxItem> {
+        self.post(&format!("/v1/inbox/{id}/return"), req).await
+    }
+
+    /// `inbox.skipped`
+    pub async fn skipped(&self, q: &SkippedQuery) -> Result<Vec<SkippedEmail>> {
+        self.call::<_, (), _>(Method::GET, "/v1/inbox/skipped", Some(q), None)
+            .await
+    }
+
+    /// `inbox.skip`
+    pub async fn skip_email(&self, req: &SkipEmailRequest) -> Result<SkippedEmail> {
+        self.post("/v1/inbox/skipped", req).await
+    }
+
+    /// `inbox.promote`
+    pub async fn promote_skipped(&self, id: i64) -> Result<InboxItem> {
+        self.call::<(), (), _>(
+            Method::POST,
+            &format!("/v1/inbox/skipped/{id}/promote"),
+            None,
+            None,
+        )
+        .await
     }
 
     // ---- Suggestions and capture ----

@@ -26,8 +26,8 @@ use atrium_core::api::{
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, ReturnItemRequest, SkipEmailRequest, SkippedEmail,
-    SnoozeRequest,
+    InboxHandoffRequest, InboxItem, InboxListQuery, ReturnItemRequest, SkipEmailRequest,
+    SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -36,7 +36,6 @@ use schemars::{JsonSchema, Schema};
 use serde_json::{Map, Value, json};
 
 use crate::api::{SearchQuery, SuggestionListQuery};
-use crate::service::inbox::{InboxQuery, SkippedQuery};
 use crate::tasks::SyncStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -441,7 +440,7 @@ pub const OPS: &[Op] = &[
             Json(s::<Vec<InboxItem>>),
             "Inbox items, newest first: ready ones unless `state` says otherwise, snoozed ones with `snoozed_until` set",
         ),
-        inline::<InboxQuery>,
+        inline::<InboxListQuery>,
     ),
     op(
         "inbox.get",

@@ -52,7 +52,13 @@ atrium tasks list --project <id> --blocked | --ready              # blocked by a
 atrium tasks create --title "..." --project <id> --blocked-by K1,K2   # it waits until those are done
 atrium tasks update <key> --add-blocker K | --remove-blocker K | --no-blockers   # or --blocked-by K1,K2 for the whole list
 atrium tasks delete <key> --expect-title "<part of its title>"   # to Notion's trash; prefer --status done or cancelled
-atrium suggest --title "..." --body "why" [--project <id>]   # a task the user did NOT ask for
+atrium inbox add task --title "..." --body "why" [--project <id> --source-key K]   # a task the user did NOT ask for
+atrium inbox add change <key> --due YYYY-MM-DD [--priority high --status done]     # a change they did not ask for
+atrium inbox add event --title "..." --calendar <ref> --start ...                  # a calendar entry they did not ask for
+atrium inbox list --format table               # what already waits for the user (check before adding)
+atrium inbox get <id>                          # an item, with handoff.comment once it is handed off to you
+atrium inbox complete <id> --set due=2026-11-24 --set priority=high   # apply an item handed off to you, changed as asked
+atrium inbox return <id> --reason "..."        # give it back when you cannot apply it as asked
 atrium search <words> [--project <id>]         # background from project pages
 atrium meetings list [--from YYYY-MM-DD --to YYYY-MM-DD | --days N] [--kind meeting --project <id> --text ...]
 atrium calendars                               # calendar refs, writable or not, which fields they take
@@ -136,15 +142,24 @@ need updating or are out of date:
 | asks you to move a task to another project | `atrium tasks update <id> --project <id>` |
 | asks you to delete a task (not just finish it) | `atrium tasks delete <id> --expect-title "..."` |
 | wants a task's notes or details, or asks you to add to them | `atrium tasks body <id>`; `atrium tasks update <id> --append "..."` |
-| didn't ask, but you noticed a follow-up, a TODO or an action item | `atrium suggest` |
+| didn't ask, but you noticed a follow-up, a TODO, an action item, a task to change or a meeting to set up | `atrium inbox add task`, `change` or `event`: one item each |
+| handed an inbox item off to you | `atrium inbox get <id>`, then `atrium inbox complete <id>` with the changes in its comment, or `atrium inbox return` |
 | wants background on a project | `atrium search` |
 | asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
 | asks you to schedule, move or cancel something | `atrium calendars` for the calendar, then `atrium meetings create`, `update` or `delete` |
 
 - The user asking for a task is the confirmation. Don't ask again unless the
   project or database is genuinely ambiguous.
-- Never turn something the user did not ask for into a task. Make it a
-  suggestion; the user reviews suggestions in the Atrium app.
+- Never write something the user did not ask for. Add it to their Inbox
+  instead (`atrium inbox add`), where they accept, hand off or dismiss
+  it in the Atrium app. One item is one action: notes that call for three
+  things make three items. Give items from the same source (an email, a
+  conversation, a document) the same `--source-key` so they show
+  together.
+- An item handed off to you comes with what the user wants changed
+  (`handoff.comment`). Apply exactly that with `atrium inbox complete`,
+  and nothing else; if you can't, `atrium inbox return` with the reason.
+  Never accept, dismiss or snooze items: those are the user's.
 
 ## Rules
 
@@ -168,8 +183,8 @@ need updating or are out of date:
   entry with `repeats: true` changes for that occurrence only. Set `--kind`, `--project`, `--attendee` and
   `--location` only when `atrium calendars` lists them in the calendar's
   `fields`.
-- Read-only databases refuse writes (exit 2): say so and offer a suggestion
-  or a writable database instead.
+- Read-only databases refuse writes (exit 2): say so and offer an inbox
+  item or a writable database instead.
 - A write can answer `"status": "queued"`: the hub will retry it. Tell the
   user it is queued, not that it failed. When you retry a write yourself,
   pass the same `--idempotency-key` so nothing is written twice.
@@ -214,4 +229,5 @@ need updating or are out of date:
   build"). Put detail in `--body`.
 - Don't paste task lists wholesale; summarise what matters for the question.
 - If `atrium` is not installed but an `atrium` MCP server is connected, its
-  tools do the same (`today`, `list_tasks`, `create_task`, ...).
+  tools do the same (`today`, `list_tasks`, `create_task`, `inbox_add`,
+  `inbox_complete`, ...).

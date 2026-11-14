@@ -14,7 +14,7 @@ pipeline instead of making one MCP call per step ([ADR 0012](../adr/0012-connect
 | Track | M4 (API) |
 | Decisions | [0010](../adr/0010-api-access-and-mcp.md) tokens and scopes, [0012](../adr/0012-connection-layer-and-code-mode.md) connection layer, API as the contract |
 | Talks to | the hub's `/v1` API, with a token from an env var |
-| Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, suggestions, search, meetings and events |
+| Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, the Inbox, search, meetings and events |
 
 ## How it fits
 
@@ -155,8 +155,18 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium handoff start <key> [--machine --model --mode plan\|do\|research --note --repo \| --no-project --wait]` | `tasks.handoff.request`: hand the task off on a machine (default: the one used last) |
 | `atrium handoff job <id>` | `handoff.jobs.get` |
 | `atrium database <ref>` | `databases.get`: every property, its type, field, writability and options |
-| `atrium suggest --title ...` (same fields as create, no status) | `suggestions.create` |
-| `atrium suggestions list [--status pending] \| get <id>` | `suggestions.list`, `suggestions.get` |
+| `atrium inbox list [--state ready --kind --source <key> --hide-snoozed --limit --format table]` | `inbox.list` |
+| `atrium inbox get <id>` | `inbox.get`: the item, its action, source and hand-off comment |
+| `atrium inbox add task --title ... [--project --database --due --priority --assignee --body --source-link]` | `inbox.add`: a task the user did not ask for |
+| `atrium inbox add change <key> [--title --status --priority --due \| --clear-due --assignee --append-body]` | `inbox.add`: a change to one task |
+| `atrium inbox add event --title ... --calendar <ref> (--start \| --date) [...]` | `inbox.add`: a calendar entry |
+| `atrium inbox add json <file \| ->` | `inbox.add` with anything it takes (an email source, guesses, a meeting note) |
+| (each `add`: `--source-key <key> --item-title ... --idempotency-key`) | items with the same source key are grouped |
+| `atrium inbox complete <id> [--set field=value ... \| --action-file]` | `inbox.complete`: apply an item handed off to you, with the changes asked for |
+| `atrium inbox return <id> --reason "..."` | `inbox.return`: give it back |
+| `atrium inbox accept <id> [--action-file]`, `dismiss <id>`, `snooze <id> [--until]` | `inbox.accept`, `inbox.dismiss`, `inbox.snooze` (the user's; need `inbox:review`) |
+| `atrium inbox skipped [--days --limit]` | `inbox.skipped`: the Skipped log |
+| `atrium suggest ...`, `atrium suggestions list \| get` (hidden) | the `suggestions.*` aliases |
 | `atrium search <words> [--project --include-archived --limit]` | `knowledge.search` |
 | `atrium meetings list [--from --to \| --days N --account --project --kind --calendar --text --include-archived --limit]` | `meetings.list` |
 | `atrium meetings get <ref>` | `meetings.get` |
@@ -182,9 +192,9 @@ atrium tasks list --account personal --due-before 2026-11-08 \
   | xargs -I{} atrium tasks update {} --due 2026-11-13
 
 # Discover, then call an operation the shortcuts don't cover
-atrium ops suggestions
-atrium ops suggestions.dismiss
-atrium call suggestions.dismiss id=0b3f...
+atrium ops inbox
+atrium ops inbox.snooze
+atrium call inbox.snooze id=0b3f... --body '{"until":"2026-11-17T09:00:00+01:00"}'
 
 # This week's meetings, and a new one in the project's Notion calendar
 atrium meetings list --days 7 --kind meeting | jq -r '.meetings[] | "\(.start_date) \(.title)"'

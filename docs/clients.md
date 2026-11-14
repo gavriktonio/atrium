@@ -50,8 +50,9 @@ Agents never get `inbox:review` (or `suggestions:review`): accepting an
 inbox item is for you, in the app. An agent writes from the Inbox only
 when you hand an item off to it, with `inbox.complete`
 ([ADR 0030](adr/0030-inbox-items.md)). The older `suggestions:write` and
-`suggestions:review` cover `inbox:add`/`inbox:read` and
-`inbox:review`/`inbox:read`, so existing tokens keep working.
+`suggestions:review` cover `inbox:add` and `inbox:review`, so existing
+tokens keep working; `inbox:add` and `inbox:review` each cover
+`inbox:read`.
 
 ```sh
 atrium-hub token list
@@ -198,7 +199,12 @@ REST reach all of them.
 | `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status` or `status_option`, `priority`, `due`, `assignees`, `size`, `parent` (a subtask, in its parent's database), `blocked_by` (tasks in its database to finish first), `properties`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
 | `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status` or `status_option`, `priority`, `due`, `clear_due`, `assignees`, `project`, `size` or `clear_size`, `parent` or `clear_parent`, `subtasks` (in order), `blocked_by` (the whole list; `[]` clears it), `properties`, `body` (with `body_version`) or `append_body`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text. `project` moves it, only where its database has `project_field`; size and subtasks only where it has `size_field` and `subtask_field`, blockers where it has `dependency_field` |
 | `delete_task` | `tasks:write:<account>` | `ref`, `expect_title`, `idempotency_key` | Deletes a task (Notion: to the trash, where it can be restored) |
-| `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app |
+| `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app (an alias of `inbox_add`) |
+| `inbox_list` | `inbox:read` | `state`, `kind`, `source_key`, `limit` | What waits in the Inbox, newest first ([ADR 0030](adr/0030-inbox-items.md)) |
+| `inbox_get` | `inbox:read` | `id` | One item, with its action, source and `handoff.comment` |
+| `inbox_add` | `inbox:add` | one `action` (`create_task`, `update_task` or `create_event`) or a `note`, `title`, `source`, `source_key`, `guesses`, `idempotency_key` | Proposes one thing the user did not ask for; three things make three items with the same `source_key` |
+| `inbox_complete` | `inbox:add` + the target's write scope | `id`, `action` (changed, same kind) | Applies an item handed off to the agent, through the outbox |
+| `inbox_return` | `inbox:add` | `id`, `reason` | Gives a handed-off item back to the Inbox |
 | `search_context` | `search` | `query`, `project`, `include_archived`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
 | `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `include_archived`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
 | `list_calendars` | `meetings:read` | none | Calendars: `ref`, name, account, time zone, `writable`, optional `fields`; the projection |

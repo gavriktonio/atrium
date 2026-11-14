@@ -32,7 +32,12 @@ use atrium_core::api::{
     DeleteTaskQuery, MeetingListQuery, ProjectsQuery, TaskListQuery, TaskReviewQuery,
     UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
 };
+use atrium_core::inbox::{
+    AddInboxItemRequest, CompleteItemRequest, InboxListQuery, ItemKind, MeetingNote,
+    ReturnItemRequest,
+};
 use atrium_core::model::{EventKind, PersonId, Priority, ProjectId, TaskSize, TaskStatus};
+use atrium_core::suggestion::{Action, FieldGuess, Origin};
 use axum::http::request::Parts;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use rmcp::model::{
@@ -61,8 +66,12 @@ in Notion, and Atrium caches them, writes to Notion through an audited outbox, a
 project pages. Call `today` for the user's tasks due today or overdue; it also gives today's \
 date and the user's time zone, so resolve relative dates (\"Friday\") against it. Dates are \
 YYYY-MM-DD. Calendar entries (meetings) come from `list_meetings`; create one with \
-`create_meeting` in a calendar from `list_calendars`. Use `create_task` only for tasks the user asked for, and `create_suggestion` for \
-ones they did not. Some accounts are read-only in the hub's config: writes to them are \
+`create_meeting` in a calendar from `list_calendars`. Use `create_task`, `update_task` and \
+`create_meeting` only for what the user asked for in this conversation. Anything they did not \
+ask for goes to their Inbox with `inbox_add`: one action per item (create a task, change a task, \
+create a calendar entry); three things to do make three items with the same `source_key`. When \
+an item is handed off to you, read it with `inbox_get`, apply it with the changes in its \
+`handoff.comment` through `inbox_complete`, or give it back with `inbox_return`. Some accounts are read-only in the hub's config: writes to them are \
 refused, and `list_projects` shows which task databases are writable. Each task has a short \
 `key` (e.g. VOP-42) and a long `ref`; pass either to `get_task` and `update_task` unchanged. \
 When you write to the user about a task, name it by its title, linked to its `url` (its Notion \
@@ -309,6 +318,70 @@ struct CreateSuggestionArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct InboxListArgs {
+    /// ready (the default), processing, done or dismissed; several
+    /// comma-separated.
+    state: Option<String>,
+    /// suggestion or meeting_note.
+    kind: Option<ItemKind>,
+    /// Only items from this source.
+    source_key: Option<String>,
+    /// Default 100, at most 500.
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InboxItemArgs {
+    /// The item's id.
+    id: uuid::Uuid,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InboxAddArgs {
+    /// Exactly one action: `{"action": "create_task", "title", "project", "due", ...}` (fields
+    /// as in create_task, with `target` a database's container instead of `database`),
+    /// `{"action": "update_task", "task": "<key or ref>", "change": {...update_task fields}}`,
+    /// or `{"action": "create_event", "title", "calendar", "start", ...}` (fields as in
+    /// create_meeting).
+    action: Option<Action>,
+    /// A meeting note instead of an action (the note watcher).
+    note: Option<MeetingNote>,
+    /// What the item is called in the Inbox; default the action's title.
+    title: Option<String>,
+    /// Where it came from; default you. For an email: `{"kind": "email", "message_id",
+    /// "account", "from", "subject", "excerpt"}`.
+    source: Option<Origin>,
+    /// Groups items from one source (an email, a conversation); default worked out from
+    /// `source`.
+    source_key: Option<String>,
+    /// Your guesses for fields, with how sure you are.
+    #[serde(default)]
+    guesses: Vec<FieldGuess>,
+    /// The same key never adds a second item.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InboxCompleteArgs {
+    id: uuid::Uuid,
+    /// The item's action with the changes the user asked for, of the same kind; omit to
+    /// apply it as it is.
+    action: Option<Action>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InboxReturnArgs {
+    id: uuid::Uuid,
+    /// Why you cannot apply it; the user sees this with the item.
+    reason: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ReviewTasksArgs {
     /// A project id from list_projects.
     project: ProjectId,
@@ -458,6 +531,11 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("update_task", "tasks.update"),
     ("delete_task", "tasks.delete"),
     ("create_suggestion", "suggestions.create"),
+    ("inbox_list", "inbox.list"),
+    ("inbox_get", "inbox.get"),
+    ("inbox_add", "inbox.add"),
+    ("inbox_complete", "inbox.complete"),
+    ("inbox_return", "inbox.return"),
     ("search_context", "knowledge.search"),
     ("list_meetings", "meetings.list"),
     ("list_calendars", "calendar.status"),
@@ -617,7 +695,55 @@ fn tools() -> Vec<Tool> {
              code, an action item in a document. It waits in the Atrium app until the user \
              accepts or dismisses it; nothing is written to Notion. Fields as in create_task, \
              with database and project optional. Reuse idempotency_key to avoid proposing the \
-             same thing twice.",
+             same thing twice. inbox_add does the same and can also propose a change to a task \
+             or a calendar entry.",
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .open_world(false),
+        ),
+        tool::<InboxListArgs>(
+            "inbox_list",
+            "What waits in the user's Inbox: one thing to decide per item, newest first, each \
+             with its `action` (or `note`), `source` and `source_key`. Snoozed items come with \
+             `snoozed_until`. Call it before inbox_add to avoid proposing something already \
+             there.",
+        )
+        .with_annotations(read_only()),
+        tool::<InboxItemArgs>(
+            "inbox_get",
+            "One inbox item by id, with its action, source and, once handed off to you, \
+             `handoff.comment`: what the user wants changed before it is applied.",
+        )
+        .with_annotations(read_only()),
+        tool::<InboxAddArgs>(
+            "inbox_add",
+            "Propose ONE thing the user did not ask for: a task to create, a change to one task, \
+             or a calendar entry. It waits in the Atrium app until the user accepts, hands off \
+             or dismisses it; nothing is written before. An email or a document that calls for \
+             three things makes three items, each with the same `source` or `source_key`. Reuse \
+             idempotency_key to avoid proposing the same thing twice.",
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .open_world(false),
+        ),
+        tool::<InboxCompleteArgs>(
+            "inbox_complete",
+            "Apply an inbox item the user handed off to you, with the changes in its \
+             `handoff.comment` (inbox_get shows it) and nothing else: pass its action, changed, \
+             of the same kind. Writes through the outbox like create_task; returns the item, \
+             now done, and the write's status. Only items handed off can be completed.",
+        )
+        .with_annotations(writes()),
+        tool::<InboxReturnArgs>(
+            "inbox_return",
+            "Give an inbox item handed off to you back to the user's Inbox when you cannot apply \
+             it as asked, saying why.",
         )
         .with_annotations(
             ToolAnnotations::new()
@@ -951,6 +1077,56 @@ impl Server {
                     self.blocking(p, move |api, p| service::create_suggestion(api, p, r))
                         .await
                         .map(|s| serde_json::json!({ "id": s.id, "status": s.status })),
+                )
+            }
+            "inbox_list" => {
+                let a: InboxListArgs = args(req)?;
+                let q = InboxListQuery {
+                    state: a.state,
+                    kind: a.kind,
+                    source_key: a.source_key,
+                    hide_snoozed: false,
+                    limit: a.limit,
+                };
+                json_result(
+                    self.blocking(p, move |api, p| service::inbox::list(api, p, q))
+                        .await,
+                )
+            }
+            "inbox_get" => {
+                let a: InboxItemArgs = args(req)?;
+                json_result(
+                    self.blocking(p, move |api, p| service::inbox::get(api, p, a.id))
+                        .await,
+                )
+            }
+            "inbox_add" => {
+                let a: InboxAddArgs = args(req)?;
+                let r = AddInboxItemRequest {
+                    title: a.title,
+                    action: a.action,
+                    note: a.note,
+                    source: a.source,
+                    source_key: a.source_key,
+                    guesses: a.guesses,
+                    idempotency_key: a.idempotency_key,
+                };
+                json_result(
+                    self.blocking(p, move |api, p| service::inbox::add(api, p, r))
+                        .await,
+                )
+            }
+            "inbox_complete" => {
+                let a: InboxCompleteArgs = args(req)?;
+                let r = CompleteItemRequest { action: a.action };
+                json_result(service::inbox::complete(api, p, a.id, r).await)
+            }
+            "inbox_return" => {
+                let a: InboxReturnArgs = args(req)?;
+                let r = ReturnItemRequest { reason: a.reason };
+                json_result(
+                    self.blocking(p, move |api, p| service::inbox::give_back(api, p, a.id, r))
+                        .await,
                 )
             }
             "search_context" => {
