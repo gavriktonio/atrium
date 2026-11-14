@@ -140,6 +140,16 @@ fn emlx(dir: &Path, account: &str, rowid: i64) -> Option<PathBuf> {
     None
 }
 
+/// ROWID, date received, address, display name, subject, mailbox URL.
+type Row = (
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
 fn recent(conn: &Connection, dir: &Path, account: &str, after: i64, n: i64) -> Result<i64, String> {
     let mut stmt = conn
         .prepare(
@@ -152,14 +162,7 @@ fn recent(conn: &Connection, dir: &Path, account: &str, after: i64, n: i64) -> R
              ORDER BY m.ROWID DESC LIMIT ?3",
         )
         .map_err(|e| format!("messages are not as expected: {e}"))?;
-    let rows: Vec<(
-        i64,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-    )> = stmt
+    let rows: Vec<Row> = stmt
         .query_map(params![account, after, n], |r| {
             Ok((
                 r.get(0)?,

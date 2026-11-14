@@ -401,10 +401,13 @@ dependencies = [
 name = "atrium-edge-client"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "atrium-ai",
  "atrium-client",
  "atrium-core",
  "axum",
  "chrono",
+ "chrono-tz",
  "futures-util",
  "mail-parser",
  "rusqlite",

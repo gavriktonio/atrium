@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use atrium_ai::email::head::Head;
 use atrium_ai::email::inbox::{Target, requests, skip_request};
 use atrium_ai::email::{
-    Address, Classifier, Context, Decision, Email, Leaf, Models, PersonHint, ProjectHint, TaskHint,
+    Address, Classifier, Context, Decision, Email, Models, PersonHint, ProjectHint, TaskHint,
     labels,
 };
 use atrium_core::api::task_ref;
@@ -207,45 +207,30 @@ fn internal(e: anyhow::Error) -> Error {
     Error::Other(e.into())
 }
 
-/// What the user did since: a promoted skip says it needed them; an
-/// item accepted says its label was right; every item dismissed says it
-/// didn't need them after all.
+/// What the user did since: promoted skips and the items' states.
 fn corrections(conn: &rusqlite::Connection, mailbox: &str) -> anyhow::Result<()> {
-    let now = Utc::now();
     let mut promoted = conn.prepare(
         "SELECT message_id FROM inbox_skipped WHERE account = ?1 AND promoted IS NOT NULL",
     )?;
-    let ids: Vec<String> = promoted
-        .query_map([mailbox], |r| r.get(0))?
+    let promoted: Vec<String> = promoted
+        .query_map([mailbox], |r| r.get::<_, String>(0))?
+        .map(|id| id.map(|id| format!("email:{mailbox}:{id}")))
         .collect::<rusqlite::Result<_>>()?;
-    for id in ids {
-        labels::correct(
-            conn,
-            &format!("email:{mailbox}:{id}"),
-            Leaf::Ask,
-            labels::STRONG,
-            now,
-        )?;
-    }
     let mut items = conn.prepare(
         "SELECT source_key, SUM(state = 'done'), SUM(state = 'dismissed'), COUNT(*)
          FROM inbox_items WHERE source_key LIKE ?1 GROUP BY source_key",
     )?;
-    let rows: Vec<(String, i64, i64, i64)> = items
+    let outcomes: Vec<labels::Outcome> = items
         .query_map(params![format!("email:{mailbox}:%")], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok(labels::Outcome {
+                key: r.get(0)?,
+                done: r.get::<_, i64>(1)? as usize,
+                dismissed: r.get::<_, i64>(2)? as usize,
+                total: r.get::<_, i64>(3)? as usize,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    for (key, done, dismissed, all) in rows {
-        if done > 0 {
-            let leaf = labels::label_of(conn, &key)?
-                .filter(|l| l.actionable())
-                .unwrap_or(Leaf::Ask);
-            labels::correct(conn, &key, leaf, labels::STRONG, now)?;
-        } else if dismissed == all {
-            labels::correct(conn, &key, Leaf::Fyi, labels::WEAK, now)?;
-        }
-    }
+    labels::apply_outcomes(conn, &promoted, &outcomes, Utc::now())?;
     Ok(())
 }
 
@@ -400,7 +385,7 @@ fn apply(api: &Api, c: &MailClassifier, e: &Email, d: &Decision) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atrium_ai::email::DecidedBy;
+    use atrium_ai::email::{DecidedBy, Leaf};
 
     fn conn() -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();

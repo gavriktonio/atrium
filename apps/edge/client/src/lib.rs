@@ -13,7 +13,8 @@
 //!   dashboard's display settings. Archiving is on the hub.
 //! - [`widget`]: what the Today widget shows, and its taps as writes.
 //! - [`openwhispr`], [`applemail`]: the meeting-note and work-mail
-//!   watchers' readers (read-only).
+//!   watchers' readers (read-only); `workmail` (feature `mail`) classifies
+//!   work mail on the Mac and sends the items to the hub.
 
 pub mod applemail;
 pub mod chat;
@@ -26,6 +27,8 @@ mod settings;
 pub mod store;
 pub mod views;
 pub mod widget;
+#[cfg(feature = "mail")]
+pub mod workmail;
 pub mod writes;
 
 pub use atrium_client::{ClientError, HubClient};

@@ -14,6 +14,7 @@
 //!
 //! Nothing here writes to Mail's files.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +24,50 @@ use serde::{Deserialize, Serialize};
 
 /// Bodies longer than this are cut (a classifier reads the start).
 pub const MAX_BODY: usize = 64 * 1024;
+
+/// Work mail from Apple Mail into the Inbox (`work_mail` in `edge.yaml`,
+/// ADR 0033). Off until an account is chosen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkMailSettings {
+    pub enabled: bool,
+    /// The Mail account's UUID (Settings lists them).
+    pub account: Option<String>,
+    /// The mailbox name items and skips carry on the hub.
+    pub mailbox: String,
+    /// The Mac's Ollama.
+    pub ollama_url: String,
+    /// Models; None takes the classifier's defaults.
+    pub triage_model: Option<String>,
+    pub extract_model: Option<String>,
+    pub embed_model: Option<String>,
+    /// Days of mail read the first time.
+    pub backfill_days: u32,
+    /// A writable calendar ref for proposed meetings; without one they
+    /// become tasks "Schedule …".
+    pub calendar: Option<String>,
+    /// Where the classifier answers other tools (`POST
+    /// /v1/email/classify`); empty turns it off. Loopback by default: it
+    /// takes no token, like Ollama.
+    pub endpoint: String,
+}
+
+impl Default for WorkMailSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            account: None,
+            mailbox: "work".into(),
+            ollama_url: "http://127.0.0.1:11434".into(),
+            triage_model: None,
+            extract_model: None,
+            embed_model: None,
+            backfill_days: 3,
+            calendar: None,
+            endpoint: "127.0.0.1:7412".into(),
+        }
+    }
+}
 
 /// A Mail account, for the Settings picker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +133,9 @@ pub struct Mail {
     pub apple: AppleCategory,
     /// The plain-text body; None when its file isn't there (yet).
     pub body: Option<String>,
+    /// Bulk-mail headers from the message file ([`KEPT_HEADERS`]), names
+    /// lowercased.
+    pub headers: BTreeMap<String, String>,
 }
 
 /// The newest `V<n>` folder under `~/Library/Mail`.
@@ -277,6 +325,7 @@ pub fn read_new(
                         unsubscribe: r.get(12)?,
                     },
                     body: None,
+                    headers: BTreeMap::new(),
                 })
             },
         )
@@ -305,7 +354,10 @@ pub fn read_new(
                 _ => {}
             }
         }
-        m.body = find_emlx(&dir.join(account), m.rowid).and_then(|p| read_emlx(&p));
+        if let Some(parsed) = find_emlx(&dir.join(account), m.rowid).and_then(|p| read_emlx(&p)) {
+            m.body = Some(parsed.body);
+            m.headers = parsed.headers;
+        }
     }
     Ok((out, top))
 }
@@ -334,13 +386,63 @@ fn find_emlx(root: &Path, rowid: i64) -> Option<PathBuf> {
     None
 }
 
-/// The plain-text body of an `.emlx` file.
-pub fn read_emlx(path: &Path) -> Option<String> {
-    let data = std::fs::read(path).ok()?;
-    body_of_emlx(&data)
+/// Headers kept for the classifier's rules.
+pub const KEPT_HEADERS: &[&str] = &[
+    "list-id",
+    "list-unsubscribe",
+    "list-unsubscribe-post",
+    "precedence",
+    "auto-submitted",
+];
+
+/// The [`KEPT_HEADERS`] of a raw message, unfolded, names lowercased.
+fn kept_headers(raw: &[u8]) -> BTreeMap<String, String> {
+    let text = String::from_utf8_lossy(raw);
+    let head = text
+        .split("\r\n\r\n")
+        .next()
+        .and_then(|h| h.split("\n\n").next())
+        .unwrap_or_default();
+    let mut out = BTreeMap::new();
+    let mut current: Option<(String, String)> = None;
+    let mut keep = |c: Option<(String, String)>| {
+        if let Some((n, v)) = c
+            && KEPT_HEADERS.contains(&n.as_str())
+        {
+            out.entry(n).or_insert_with(|| v.trim().to_owned());
+        }
+    };
+    for line in head.lines() {
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, v)) = current.as_mut() {
+                v.push(' ');
+                v.push_str(line.trim());
+            }
+            continue;
+        }
+        keep(current.take());
+        current = line
+            .split_once(':')
+            .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.to_owned()));
+    }
+    keep(current);
+    out
 }
 
-fn body_of_emlx(data: &[u8]) -> Option<String> {
+/// What an `.emlx` file holds that the watcher reads.
+#[derive(Debug, Clone, Default)]
+pub struct Parsed {
+    pub body: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+/// The plain-text body and bulk-mail headers of an `.emlx` file.
+pub fn read_emlx(path: &Path) -> Option<Parsed> {
+    let data = std::fs::read(path).ok()?;
+    parse_emlx(&data)
+}
+
+fn parse_emlx(data: &[u8]) -> Option<Parsed> {
     let nl = data.iter().position(|b| *b == b'\n')?;
     let len: usize = std::str::from_utf8(&data[..nl]).ok()?.trim().parse().ok()?;
     let start = nl + 1;
@@ -357,7 +459,11 @@ fn body_of_emlx(data: &[u8]) -> Option<String> {
         }
         text.truncate(end);
     }
-    Some(text)
+    let headers = kept_headers(raw);
+    Some(Parsed {
+        body: text,
+        headers,
+    })
 }
 
 #[cfg(test)]
@@ -457,7 +563,11 @@ mod tests {
     fn html_bodies_become_text() {
         let raw = "Content-Type: text/html\r\n\r\n<p>Hello <b>there</b></p>";
         let emlx = format!("{}\n{raw}", raw.len());
-        let text = body_of_emlx(emlx.as_bytes()).unwrap();
+        let text = parse_emlx(emlx.as_bytes()).unwrap().body;
         assert!(text.contains("Hello") && !text.contains("<p>"), "{text}");
+        let raw = "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nPrecedence: bulk\r\n\r\nhi";
+        let p = parse_emlx(format!("{}\n{raw}", raw.len()).as_bytes()).unwrap();
+        assert_eq!(p.headers["precedence"], "bulk");
+        assert!(p.headers.contains_key("list-unsubscribe-post"));
     }
 }

@@ -106,6 +106,43 @@ pub fn correct(
     Ok(n > 0)
 }
 
+/// What the user did with one email's items.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    /// The email's key (`email:<mailbox>:<message id>`).
+    pub key: String,
+    /// Items accepted or completed.
+    pub done: usize,
+    pub dismissed: usize,
+    /// Every item, whatever its state.
+    pub total: usize,
+}
+
+/// Records what the user did as corrections: a skipped email promoted to
+/// an item (`promoted`, keys) needed them; an accepted item says its label
+/// was right; every item dismissed says the email didn't need them.
+pub fn apply_outcomes(
+    conn: &Connection,
+    promoted: &[String],
+    outcomes: &[Outcome],
+    now: DateTime<Utc>,
+) -> rusqlite::Result<()> {
+    for key in promoted {
+        correct(conn, key, Leaf::Ask, STRONG, now)?;
+    }
+    for o in outcomes {
+        if o.done > 0 {
+            let leaf = label_of(conn, &o.key)?
+                .filter(|l| l.actionable())
+                .unwrap_or(Leaf::Ask);
+            correct(conn, &o.key, leaf, STRONG, now)?;
+        } else if o.total > 0 && o.dismissed == o.total {
+            correct(conn, &o.key, Leaf::Fyi, WEAK, now)?;
+        }
+    }
+    Ok(())
+}
+
 /// The label an email was given (before corrections), if it was decided.
 pub fn label_of(conn: &Connection, key: &str) -> rusqlite::Result<Option<Leaf>> {
     Ok(conn

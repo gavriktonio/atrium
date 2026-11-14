@@ -18,6 +18,7 @@
  * @typedef {import("../types/views").Prefs} Prefs
  * @typedef {import("../types/views").SettingsInfo} SettingsInfo
  * @typedef {import("../types/views").EdgeSettings} EdgeSettings
+ * @typedef {import("../types/views").WorkMailInfo} WorkMailInfo
  * @typedef {import("../types/views").StartHandoff} StartHandoff
  * @typedef {import("../types/views").StartItemHandoff} StartItemHandoff
  * @typedef {import("../types/views").InboxAction} InboxAction
@@ -102,6 +103,10 @@ export const api = {
   saveSettings: (settings) => call("dash_save_settings", { settings }),
   /** The Accessibility permission; `ask` shows macOS's prompt and System Settings. @param {boolean} ask @returns {Promise<boolean|null>} */
   accessibility: (ask) => call("dash_accessibility", { ask }),
+  /** The work-mail watcher: its status, Mail's accounts, Full Disk Access (desktop). @returns {Promise<WorkMailInfo>} */
+  workMail: () => call("dash_work_mail"),
+  /** Opens System Settings at Full Disk Access. @returns {Promise<void>} */
+  fullDiskAccess: () => call("dash_full_disk_access"),
   /** Hands a task off to an agent in T3, here or on another machine (ADR 0023, 0025). @param {StartHandoff} request @returns {Promise<HandoffStarted>} */
   handoff: (request) => call("dash_handoff", { request }),
   /** The machines that can start a hand-off, and the project's repository. @param {string|null} project @returns {Promise<HandoffMachines>} */

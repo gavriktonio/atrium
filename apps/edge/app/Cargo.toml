@@ -39,6 +39,8 @@ uuid = { version = "1.29.1", features = ["v4", "serde"] }
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
+# Work mail from Apple Mail, classified on the Mac.
+atrium-edge-client = { workspace = true, features = ["mail"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }

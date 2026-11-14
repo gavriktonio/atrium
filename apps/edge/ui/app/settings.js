@@ -18,6 +18,8 @@ import { Head, ICON, PMark } from "./parts.js";
  * @typedef {import("../types/views").Prefs} Prefs
  * @typedef {import("../types/views").SettingsInfo} SettingsInfo
  * @typedef {import("../types/views").EdgeSettings} EdgeSettings
+ * @typedef {import("../types/views").WorkMailInfo} WorkMailInfo
+ * @typedef {import("../types/views").WorkMailSettings} WorkMailSettings
  * @typedef {import("../types/views").ChatModel} ChatModel
  * @typedef {import("../types/views").HandoffTarget} HandoffTarget
  * @typedef {import("./parts.js").Ctx} Ctx
@@ -389,7 +391,58 @@ function CapturePane({ ctx, info, error, save }) {
     <${Row} label="OpenWhispr's database" desc="Where OpenWhispr keeps its notes; ~/ is your home folder.">
       <${Commit} id="openwhispr-db" value=${s.meeting_notes?.db ?? OPENWHISPR_DB} label="OpenWhispr's database" onCommit=${(/** @type {string} */ v) =>
         v && save((d) => (d.meeting_notes = { enabled: d.meeting_notes?.enabled ?? true, db: v }), "OpenWhispr database changed")} /><//>
+    ${info.capture && html`<${WorkMail} ctx=${ctx} s=${s} save=${save} />`}
     <p class="sp sfile" style="margin-top:14px">Kept in <code>${info.file}</code>.</p>`;
+}
+
+/** What the work-mail watcher is doing, in words. @param {WorkMailInfo["status"]} st */
+function workMailState(st) {
+  switch (st.state) {
+    case "ok": return `Watching · ${pl(st.items, "item")} and ${st.skipped} skipped since the app started${st.checked_at ? ` · checked ${ago(st.checked_at)}` : ""}`;
+    case "choose_account": return "Choose the account to watch.";
+    case "needs_access": return "Atrium needs Full Disk Access to read Apple Mail.";
+    case "no_hub": return "Pair this app with the hub first.";
+    case "waiting_for_mac": return "Waiting for Ollama on this Mac; new mail is read once it answers.";
+    case "hub_unreachable": return "The hub can't be reached; trying again every minute.";
+    case "error": return st.message ?? "Something went wrong; trying again every minute.";
+    default: return "Off.";
+  }
+}
+
+/**
+ * Work mail from Apple Mail into the Inbox, classified on this Mac; the
+ * bodies stay here (ADR 0033).
+ * @param {{ ctx: Ctx, s: EdgeSettings, save: SaveSettings }} p
+ */
+function WorkMail({ ctx, s, save }) {
+  const [info, setInfo] = useState(/** @type {WorkMailInfo|null} */ (null));
+  useEffect(() => {
+    const load = () => api.workMail().then(setInfo, () => {});
+    load();
+    const t = setInterval(load, 15000);
+    addEventListener("focus", load);
+    return () => { clearInterval(t); removeEventListener("focus", load); };
+  }, []);
+  const w = /** @type {WorkMailSettings} */ ({ enabled: false, mailbox: "work", ollama_url: "http://127.0.0.1:11434", backfill_days: 3, endpoint: "127.0.0.1:7412", ...s.work_mail });
+  /** @param {Partial<WorkMailSettings>} patch @param {string} msg */
+  const put = (patch, msg) => save((d) => (d.work_mail = { ...w, ...d.work_mail, ...patch }), msg);
+  const accounts = info?.accounts ?? [];
+  /** @param {import("../types/views").MailAccount} a */
+  const name = (a) => [a.name ?? a.kind.toUpperCase(), a.address].filter(Boolean).join(" · ") + ` (${pl(a.inbox, "message")})`;
+  return html`<h2 class="sh" style="margin-top:30px">Work mail</h2>
+    <p class="sp">Mail of one Apple Mail account on this Mac becomes inbox items, one per thing an email asks; the rest goes to the Skipped log. It is classified here, on this Mac's Ollama: the hub only gets each item's title, sender, date and a one-line reason, never the email.</p>
+    <${Row} label="Bring work mail into the Inbox" desc=${info ? workMailState(info.status) : null}>
+      <${Switch} on=${w.enabled} label="Work mail" set=${(/** @type {boolean} */ v) => put({ enabled: v }, v ? "Work mail comes into the Inbox" : "Work mail stays out of the Inbox")} /><//>
+    <${Row} label="Full Disk Access" desc="macOS lets Atrium read Apple Mail's messages only with Full Disk Access. Atrium only reads them, and never changes Mail's files.">
+      <span class=${`access ${info?.access ? "ok" : "no"}`}>${info?.access ? html`${ICON.check}Allowed` : "Not allowed"}</span>
+      ${info && !info.access && html`<button class="btn" onClick=${() => api.fullDiskAccess().catch((e) => ctx.toast(message(e), true))}>Allow in System Settings…</button>`}<//>
+    <${Row} label="Account" desc="The Apple Mail account to watch. Mail that arrived while the Mac was off is read at the next start.">
+      ${accounts.length
+        ? html`<${Choice} ctx=${ctx} value=${w.account ?? ""} opts=${[["", "Choose…"], ...accounts.map((a) => /** @type {[string, string]} */ ([a.id, name(a)]))]}
+            set=${(/** @type {string} */ v) => put({ account: v || null }, v ? "Watching that account" : "No account watched")} />`
+        : html`<span class="faint small">${info?.access ? "No Mail accounts found" : "Allow Full Disk Access to list them"}</span>`}<//>
+    ${info?.status.endpoint && html`<${Row} label="For other tools" desc="The same classifier answers on this Mac, without a token, like Ollama.">
+      <code class="small">${info.status.endpoint}</code><//>`}`;
 }
 
 /**
