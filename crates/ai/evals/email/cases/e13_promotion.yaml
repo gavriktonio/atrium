@@ -1,0 +1,14 @@
+id: e13_promotion
+description: "Marketing without bulk headers."
+email:
+  from: {name: GearHaus, email: hello@gearhaus.example}
+  to: [{email: sam@rivera.example}]
+  subject: "Black Friday: 40% off all audio interfaces"
+  received_at: 2026-11-18T07:00:00Z
+  labels: [INBOX]
+  body: |
+    Our biggest sale of the year starts now. 40% off audio interfaces,
+    microphones and cables until Monday. Shop now before it's gone!
+expected:
+  actionable: false
+  leaf: [promotion]

@@ -1,0 +1,17 @@
+id: e02_newsletter_rule
+description: "A newsletter with one-click unsubscribe, skipped by a rule."
+email:
+  from: {name: Rust Weekly, email: digest@rustweekly.example}
+  to: [{email: sam@rivera.example}]
+  subject: "This week in Rust #612"
+  received_at: 2026-11-10T06:00:00Z
+  labels: [INBOX, CATEGORY_UPDATES]
+  headers:
+    list-unsubscribe: "<https://rustweekly.example/u/abc>"
+    list-unsubscribe-post: List-Unsubscribe=One-Click
+  body: |
+    Hello Rustaceans! This week: async closures stabilised, a new release of
+    tokio, and 14 jobs. Read online.
+expected:
+  actionable: false
+  leaf: [newsletter]

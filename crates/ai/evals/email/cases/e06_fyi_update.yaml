@@ -1,0 +1,17 @@
+id: e06_fyi_update
+description: "A colleague's update that asks nothing."
+email:
+  from: {name: Tom Okafor, email: tom@pixstudio.example}
+  to: [{email: sam@rivera.example}]
+  subject: Harbor beta is out
+  received_at: 2026-11-12T16:40:00Z
+  labels: [INBOX]
+  body: |
+    Hey Sam, just so you know: the Harbor beta went out to testers this
+    afternoon and the first crash reports look clean. Nothing needed from
+    you, enjoy the weekend!
+
+    Tom
+expected:
+  actionable: false
+  leaf: [fyi]

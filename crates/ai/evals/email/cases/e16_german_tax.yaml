@@ -1,0 +1,22 @@
+id: e16_german_tax
+description: "A request in German, answered in German."
+email:
+  from: {name: Steuerbüro Kranz, email: kanzlei@kranz-steuer.example}
+  to: [{email: sam@rivera.example}]
+  subject: Unterlagen für die Steuererklärung 2025
+  received_at: 2026-11-19T09:30:00Z
+  labels: [INBOX]
+  body: |
+    Guten Tag Herr Rivera,
+
+    bitte senden Sie uns die Belege für Ihre Arbeitsmittel und die
+    Nebenkostenabrechnung bis zum 15. Dezember, damit wir die
+    Steuererklärung fertigstellen können.
+
+    Mit freundlichen Grüßen
+    Steuerbüro Kranz
+expected:
+  actionable: true
+  leaf: [ask]
+  items: 1
+  kinds: [task]

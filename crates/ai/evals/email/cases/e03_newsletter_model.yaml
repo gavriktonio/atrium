@@ -1,0 +1,17 @@
+id: e03_newsletter_model
+description: "A blog digest with only a List-Id header; the model has to call it."
+email:
+  from: {name: The Indie Dev Letter, email: letter@indiedev.example}
+  to: [{email: sam@rivera.example}]
+  subject: Five lessons from shipping on Steam Deck
+  received_at: 2026-11-11T07:30:00Z
+  labels: [INBOX]
+  headers:
+    list-id: "<letter.indiedev.example>"
+  body: |
+    This month we talked to five studios about shipping on Steam Deck.
+    Lesson one: profile early. Lesson two: shader caches matter. Read the
+    full post on our site. You are receiving this because you subscribed.
+expected:
+  actionable: false
+  leaf: [newsletter, promotion, notification]

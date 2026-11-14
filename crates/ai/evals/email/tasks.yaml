@@ -1,0 +1,6 @@
+# Invented open tasks the extractor may change.
+- {key: HAR-12, title: Ship the Harbor 2.4 release, project: harbor, due: 2026-11-28, status: in_progress}
+- {key: HAR-15, title: Send the October invoice to Harbor, project: harbor, due: 2026-11-30, status: todo}
+- {key: PIX-40, title: Fix the shadow cascade flicker on Steam Deck, project: pixengine, status: in_progress}
+- {key: HOM-3, title: Renew the car insurance, project: home, due: 2026-12-01, status: todo}
+- {key: BND-8, title: Book the rehearsal room for December, project: band, status: todo}

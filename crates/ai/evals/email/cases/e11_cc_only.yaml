@@ -1,0 +1,16 @@
+id: e11_cc_only
+description: "A thread between others where the recipient is only in Cc."
+email:
+  from: {name: Mara Lind, email: mara@pixstudio.example}
+  to: [{name: Jonas Weber, email: jonas@pixstudio.example}]
+  cc: [{name: Sam Rivera, email: sam@rivera.example}]
+  subject: "Re: shader cache sizes"
+  received_at: 2026-11-17T11:00:00Z
+  labels: [INBOX]
+  body: |
+    Jonas, I measured the cache on the Deck: 180 MB after a full run. I
+    think we can ship with the current limit. Can you update the config
+    when you get to it?
+expected:
+  actionable: false
+  leaf: [fyi]

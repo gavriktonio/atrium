@@ -1,0 +1,20 @@
+id: e10_landlord
+description: "The landlord needs access and a confirmation."
+email:
+  from: {name: Hausverwaltung Mitte, email: service@hv-mitte.example}
+  to: [{email: sam@rivera.example}]
+  subject: Heating maintenance in your flat
+  received_at: 2026-11-16T08:15:00Z
+  labels: [INBOX]
+  body: |
+    Dear Mr Rivera,
+
+    the yearly heating maintenance is scheduled for Tuesday 25 November
+    between 10:00 and 12:00. Please make sure someone can let the
+    technician in, and confirm by replying to this email.
+
+    Kind regards
+expected:
+  actionable: true
+  leaf: [ask, reply, meeting]
+  items: [1, 2]

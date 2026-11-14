@@ -15,6 +15,9 @@ pub struct OllamaProvider {
     model: String,
     request_timeout: Duration,
     probe_timeout: Duration,
+    /// How long Ollama keeps the model loaded after a request (`60s`,
+    /// `10m`); Ollama's default when None.
+    keep_alive: Option<String>,
 }
 
 impl OllamaProvider {
@@ -29,7 +32,34 @@ impl OllamaProvider {
             // Generous: the first request may have to load a 27B model.
             request_timeout: Duration::from_secs(180),
             probe_timeout: Duration::from_secs(2),
+            keep_alive: None,
         }
+    }
+
+    pub fn with_keep_alive(mut self, keep_alive: &str) -> Self {
+        self.keep_alive = Some(keep_alive.to_owned());
+        self
+    }
+
+    /// The models Ollama has loaded now (`/api/ps`); empty when it can't
+    /// be reached.
+    pub async fn loaded(&self) -> Vec<String> {
+        let res = self
+            .client
+            .get(format!("{}/api/ps", self.base_url))
+            .timeout(self.probe_timeout)
+            .send()
+            .await;
+        let Ok(res) = res else { return Vec::new() };
+        let Ok(ps) = res.json::<Value>().await else {
+            return Vec::new();
+        };
+        ps["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["name"].as_str().map(str::to_owned))
+            .collect()
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -42,7 +72,7 @@ impl OllamaProvider {
     }
 
     pub(crate) fn chat_body(&self, req: &JsonRequest) -> Value {
-        json!({
+        let mut body = json!({
             "model": self.model,
             "messages": [
                 {"role": "system", "content": req.system},
@@ -52,7 +82,11 @@ impl OllamaProvider {
             "stream": false,
             "think": false,
             "options": {"temperature": 0},
-        })
+        });
+        if let Some(k) = &self.keep_alive {
+            body["keep_alive"] = k.as_str().into();
+        }
+        body
     }
 }
 
@@ -118,5 +152,8 @@ mod tests {
         assert_eq!(b["format"]["type"], "object");
         assert_eq!(b["messages"][1]["content"], "usr");
         assert_eq!(p.base_url, "http://x:11434");
+        assert!(b.get("keep_alive").is_none());
+        let b = p.with_keep_alive("60s").chat_body(&req);
+        assert_eq!(b["keep_alive"], "60s");
     }
 }

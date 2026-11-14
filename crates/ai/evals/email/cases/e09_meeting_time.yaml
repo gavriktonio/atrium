@@ -1,0 +1,16 @@
+id: e09_meeting_time
+description: "A rehearsal at a stated time."
+email:
+  from: {name: Kai Brandt, email: kai@nightshift.example}
+  to: [{email: sam@rivera.example}]
+  subject: Extra rehearsal
+  received_at: 2026-11-16T12:00:00Z
+  labels: [INBOX]
+  body: |
+    Can we squeeze in an extra rehearsal this Thursday at 19:00 at the
+    usual room? Two hours. Let me know if that works for you.
+expected:
+  actionable: true
+  leaf: [meeting]
+  items: 1
+  kinds: [meeting]

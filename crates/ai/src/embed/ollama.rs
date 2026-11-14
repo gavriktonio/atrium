@@ -19,6 +19,7 @@ pub struct OllamaEmbedder {
     space: String,
     dims: usize,
     query_instruction: Option<String>,
+    keep_alive: Option<String>,
 }
 
 impl OllamaEmbedder {
@@ -35,7 +36,14 @@ impl OllamaEmbedder {
             space: space.to_string(),
             dims,
             query_instruction: None,
+            keep_alive: None,
         }
+    }
+
+    /// How long Ollama keeps the model loaded after a request (`60s`).
+    pub fn with_keep_alive(mut self, keep_alive: &str) -> Self {
+        self.keep_alive = Some(keep_alive.to_owned());
+        self
     }
 
     pub fn with_query_instruction(mut self, instruction: Option<&str>) -> Self {
@@ -44,10 +52,14 @@ impl OllamaEmbedder {
     }
 
     async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let mut body = json!({"model": self.model, "input": texts, "truncate": true});
+        if let Some(k) = &self.keep_alive {
+            body["keep_alive"] = k.as_str().into();
+        }
         let res = self
             .client
             .post(format!("{}/api/embed", self.base_url))
-            .json(&json!({"model": self.model, "input": texts, "truncate": true}))
+            .json(&body)
             .send()
             .await
             .map_err(|e| http_err(&self.name, e))?;

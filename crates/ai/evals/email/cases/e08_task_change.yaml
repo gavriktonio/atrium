@@ -1,0 +1,19 @@
+id: e08_task_change
+description: "A deadline of a known task moves."
+email:
+  from: {name: Priya Nair, email: priya@harbor-marina.example}
+  to: [{email: sam@rivera.example}]
+  subject: Release date moved
+  received_at: 2026-11-14T09:00:00Z
+  labels: [INBOX]
+  body: |
+    Hi Sam, the marina board wants another round of testing, so the 2.4
+    release moves from November 28 to December 5. Please plan the Harbor
+    2.4 release for the 5th instead.
+
+    Priya
+expected:
+  actionable: true
+  leaf: [task_change, ask]
+  items: 1
+  kinds: [task_change]
