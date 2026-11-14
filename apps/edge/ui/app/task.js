@@ -1,21 +1,22 @@
 // @ts-check
-// One task: title, status, priority, date, people and project, its size
-// and parent task, then its subtasks (ADR 0022) and the tasks it is blocked
-// by and blocking (ADR 0028), its database's other
-// properties and its page body (ADR 0017, 0021), read from the hub when
-// the pane opens. Each change is its own write with an Undo,
-// shown at once and marked until the hub confirms.
+// One task: its project and parent task in the crumb, the title, then
+// chips for status, priority, size, date and people (only those set; +
+// adds the rest), its database's other properties as Details, its
+// subtasks (ADR 0022), the tasks it is blocked by and blocking (ADR 0028)
+// and its page body (ADR 0017, 0021), read from the hub when the pane
+// opens. Each change is its own write with an Undo, shown at once and
+// marked until the hub confirms.
 
 import { html, useEffect, useState } from "../vendor/preact-htm.js";
 import { api, message } from "./bridge.js";
-import { ago, daysFrom, dom, dueLabel, isOpen, MO, mon, PRIORITY, STATUS } from "./format.js";
+import { ago, daysFrom, dom, dueLabel, isOpen, MO, mon, PRIORITY, propLabel, shortDate, STATUS } from "./format.js";
 import { dueCls } from "./model.js";
 import { Editable } from "./calendar.js";
 import { normalize } from "./blocks.js";
 import { BodyEditor, checklist, Markdown } from "./notes.js";
 import { Avatars, chainOf, flagOk, ICON, PendingTag, PMark, PriBars } from "./parts.js";
 import { sizeName, StatusIcon } from "./sizes.js";
-import { Dependencies } from "./blockers.js";
+import { Dependencies, isBlocked } from "./blockers.js";
 import { Subtasks } from "./subtasks.js";
 
 /**
@@ -26,6 +27,7 @@ import { Subtasks } from "./subtasks.js";
  * @typedef {import("../types/views").UpdateTaskRequest} UpdateTaskRequest
  * @typedef {import("../types/views").TaskWarning} TaskWarning
  * @typedef {import("./parts.js").Ctx} Ctx
+ * @typedef {import("./parts.js").MenuReq} MenuReq
  */
 
 /** Property types whose values are people. */
@@ -57,6 +59,9 @@ export function TaskPane({ task: t, ctx, onClose }) {
       live = false;
     };
   }, [t.ref, t.updated_at]);
+  // Details added from + while still empty, shown until the pane moves on.
+  const [adding, setAdding] = useState(/** @type {string[]} */ ([]));
+  useEffect(() => setAdding([]), [t.ref]);
   const ro = !t.writable;
   const P = m.project(t.project);
   const open = isOpen(t.status);
@@ -64,26 +69,42 @@ export function TaskPane({ task: t, ctx, onClose }) {
   const warnings = open && !ctx.relevant.has(t.ref) ? m.flags.get(t.ref) ?? [] : [];
   /** @param {string} kind */
   const menu = (kind) => (/** @type {Event} */ e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), ref: t.ref });
-  const statuses = details?.database?.statuses ?? P.statuses;
   const who = t.assignees ?? [];
   const near = t.due ? Math.abs(daysFrom(t.due, m.today)) < 7 : false;
   const db = m.dbOf(t) ?? details?.database;
   const chain = chainOf(m, t);
-  const parent = t.parent ? m.task(t.parent.ref) ?? t.parent : null;
+  const fresh = t.ref.startsWith("new:");
+  const { values, rows } = propRows(t, details);
+  const visible = rows.filter((p) => !blank(values[p.name]) || adding.includes(p.name));
+  const addable = ro ? [] : rows.filter((p) => p.writable && EDITORS.includes(p.type) && blank(values[p.name]) && !adding.includes(p.name));
+  /** @param {PropertyInfo} p @returns {(v: unknown) => void} */
+  const setter = (p) => (v) => ctx.change(t, { properties: { [p.name]: v } }, `${propLabel(p.name)} changed`);
+  /** A detail picked from +: a menu for a choice or a date, a tick, or an empty line to type in. @param {PropertyInfo} p @param {MenuReq["at"]} at */
+  const addProp = (p, at) => {
+    if (MENUS.includes(p.type)) ctx.menu({ kind: "t-prop", at, ref: t.ref, prop: p, value: null, chosen: [], set: setter(p) });
+    else if (p.type === "checkbox") setter(p)(true);
+    else setAdding([...adding, p.name]);
+  };
+  const canMove = !ro && !fresh;
+  const canParent = !ro && !fresh && !!db?.subtask_field;
+  const blocked = isBlocked(t);
   return html`
     <div class="dbar">
       ${narrow && html`<button class="ib" onClick=${onClose} aria-label="Back">${ICON.back}</button>`}
       <span class="pcrumb">
         <${PMark} m=${m} id=${t.project} />
-        ${t.project ? html`<button class="lnk ell" onClick=${() => t.project && ctx.openProject(t.project)}>${P.name}</button>` : html`<span>No project</span>`}
-        ${chain.map((a) => html`<span class="sep" key=${`s${a.ref}`}>›</span><button key=${a.ref} class="lnk ell" title=${a.title} onClick=${() => ctx.select({ kind: "task", ref: a.ref })}>${a.title || "Untitled"}</button>`)}
+        ${t.project ? html`<button class="lnk ell" title=${P.alias ? `${P.full} in Notion` : P.name} onClick=${() => t.project && ctx.openProject(t.project)}>${P.name}</button>` : html`<span>No project</span>`}
+        ${canMove && html`<button class="cdn" id="task-project" onClick=${menu("t-move")} title="Move to another project (M)" aria-label="Move to another project">${ICON.down}</button>`}
+        ${chain.map((a, i) => html`<span class="sep" key=${`s${a.ref}`}>›</span><button key=${a.ref} class="lnk ell" title=${a.title} onClick=${() => ctx.select({ kind: "task", ref: a.ref })}>${a.title || "Untitled"}</button>
+          ${i === chain.length - 1 && canParent && html`<button class="cdn" id="task-parent" key="cdn" onClick=${menu("t-parent")} title="Make it a subtask of another task" aria-label="Change its parent task">${ICON.down}</button>`}`)}
       </span>
       <span class="grow"></span>
       <${PendingTag} mark=${ctx.mark(t.ref)} />
       ${t.thread && html`<button class="mini" title=${`The thread this task was handed off to${t.thread.model ? `, with ${t.thread.model}` : ""}${t.thread.machine ? `, on ${t.thread.machine}` : ""}, started ${ago(t.thread.started_at)}`}
         onClick=${() => t.thread && ctx.open(t.thread.link)}>Open in T3</button>`}
-      ${ctx.handoff && !ro && !t.ref.startsWith("new:") && html`<button class="mini" title="Hand the task off to an agent in T3 (H)" onClick=${() => ctx.handoff?.(t)}>Hand off</button>`}
-      ${t.url && html`<button class="ib" title="Open in Notion" aria-label="Open in Notion" onClick=${() => t.url && ctx.open(t.url)}>${ICON.ext}</button>`}
+      ${ctx.handoff && !ro && !fresh && html`<button class="ib" id="task-handoff" title="Hand off: give the task to an agent in T3 (H)" aria-label="Hand off" onClick=${() => ctx.handoff?.(t)}>${ICON.agent}</button>`}
+      ${!ro && html`<button class="dbtn" id="task-done" onClick=${() => ctx.finish(t)} title=${open ? "Mark done (X)" : "Reopen (X)"}>${open ? html`${ICON.check}Done` : "Reopen"}</button>`}
+      <button class="ib" onClick=${menu("ctx")} title="More" aria-label="More">${ICON.dots}</button>
       ${!narrow && html`<button class="ib" onClick=${onClose} title="Close (Esc)" aria-label="Close">${ICON.x}</button>`}
     </div>
     <div class="dscroll" data-sc=${`pane:${t.ref}`}>
@@ -91,49 +112,62 @@ export function TaskPane({ task: t, ctx, onClose }) {
       html`<div class="callout">${ICON.warn}<span>Flagged in Review: ${warnings.map((w) => WTXT[w] ?? w).join("; ")}.</span>
         <button class="mini" onClick=${() => ctx.act(`Still relevant: ${t.title.slice(0, 30)}`, flagOk(ctx, t.ref))}>Still relevant</button></div>`}
       ${ro && html`<div class="callout ro">${ICON.lock}<span>This task's account is read-only in Atrium. Change it in Notion.</span></div>`}
-      <${Editable} value=${t.title || "Untitled"} ro=${ro} id="task-title" onSave=${(/** @type {string} */ v) => ctx.change(t, { title: v }, "Task renamed")} />
-      <dl class="props">
-        <dt class="caps">Status</dt>
-        <dd>
-          <button class="pill" id="task-status" disabled=${ro} onClick=${menu("t-status")}><${StatusIcon} t=${t} sm />${t.status_option ?? STATUS[t.status ?? "todo"]}${!ro && ICON.down}</button>
-          ${open && !ro && html`<button class="mini" onClick=${() => ctx.finish(t)}>Mark done</button>`}
-          ${!open && !ro && html`<button class="mini" onClick=${() => ctx.finish(t)}>Reopen</button>`}
-          ${statuses.length > 0 && !ro && html`<span class="faint small">${statuses.length} statuses in this database</span>`}
-        </dd>
-        <dt class="caps">Priority</dt>
-        <dd><button class=${`pill${t.priority ? "" : " ghost"}`} id="task-priority" disabled=${ro} onClick=${menu("t-pri")}><${PriBars} p=${t.priority} />${PRIORITY[t.priority ?? "none"]}${!ro && ICON.down}</button></dd>
-        <dt class="caps">Due</dt>
-        <dd><button class=${`pill${t.due ? "" : " ghost"}`} id="task-due" disabled=${ro} onClick=${menu("t-due")}>
-          ${t.due ? html`<span class=${`due ${dueCls(t, m.today)}`}>${dueLabel(t.due, m.today)}</span>${near && html`<span class="faint">${dom(t.due)} ${MO[mon(t.due)]}</span>`}` : "No date"}${!ro && ICON.down}</button></dd>
-        ${(db?.size_field || t.size) &&
-        html`<dt class="caps">Size</dt>
-          <dd><button class=${`pill${t.size ? "" : " ghost"}`} id="task-size" disabled=${ro || !db?.size_field} onClick=${menu("t-size")} title="The task's own effort">
-            ${t.size && html`<${StatusIcon} t=${{ size: t.size }} sm plain />`}${sizeName(t.size)}${!ro && db?.size_field && ICON.down}</button></dd>`}
-        ${(db?.subtask_field || parent) &&
-        html`<dt class="caps">Part of</dt>
-          <dd><button class=${`pill${parent ? "" : " ghost"}`} id="task-parent" disabled=${ro || !db?.subtask_field || t.ref.startsWith("new:")} onClick=${menu("t-parent")} title="Make it a subtask of another task">
-            ${parent ? html`<${StatusIcon} t=${parent} sm /><span class="ell">${parent.title || "Untitled"}</span>` : "None"}${!ro && db?.subtask_field && ICON.down}</button>
-            ${parent && html`<button class="mini" onClick=${() => parent && ctx.select({ kind: "task", ref: parent.ref })}>Open</button>`}</dd>`}
-        <dt class="caps">People</dt>
-        <dd>
-          ${who.map((a) => html`<span class="person" key=${a}><${Avatars} ids=${[a]} m=${m} />${m.first(a)}${a === m.me ? " (me)" : ""}</span>`)}
-          ${P.people.length > 0 && !ro
-            ? html`<button class="pill ghost" id="task-people" onClick=${menu("t-who")}>${who.length ? "Change" : "Assign"}${ICON.down}</button>`
-            : !who.length && html`<span class="faint">${P.people.length || ro ? "Nobody" : "Yours: this database has no people field"}</span>`}
-        </dd>
-        <dt class="caps">Project</dt>
-        <dd>${ro
-          ? html`<${PMark} m=${m} id=${t.project} /> ${P.name}`
-          : html`<button class="pill" id="task-project" onClick=${menu("t-move")} title="Move to another project (M)"><${PMark} m=${m} id=${t.project} />${P.name}${ICON.down}</button>`}
-          ${P.alias && html`<span class="faint">· ${P.full} in Notion</span>`}<span class="faint">· ${t.account}</span></dd>
-        <${Properties} task=${t} details=${details} ro=${ro} ctx=${ctx} />
-      </dl>
-      <${Subtasks} key=${`subs:${t.ref}`} t=${t} ctx=${ctx} body=${details?.body} ro=${ro || t.ref.startsWith("new:")} canLink=${!!db?.subtask_field} />
-      <${Dependencies} key=${`deps:${t.ref}`} t=${t} ctx=${ctx} ro=${ro || t.ref.startsWith("new:")} can=${!!db?.dependency_field} />
+      <div class="dhead">
+        <${Editable} value=${t.title || "Untitled"} ro=${ro} id="task-title" onSave=${(/** @type {string} */ v) => ctx.change(t, { title: v }, "Task renamed")} />
+        <div class="chips">
+          <button class=${`chip${blocked ? " bad" : ""}`} id="task-status" disabled=${ro} onClick=${menu("t-status")} title="Status">
+            <${StatusIcon} t=${t} sm />${t.status_option ?? STATUS[t.status ?? "todo"]}</button>
+          ${t.priority && html`<button class=${`chip${t.priority === "urgent" ? " bad" : ""}`} id="task-priority" disabled=${ro} onClick=${menu("t-pri")} title="Priority (P)"><${PriBars} p=${t.priority} />${PRIORITY[t.priority]}</button>`}
+          ${t.size && html`<button class="chip" id="task-size" disabled=${ro || !db?.size_field} onClick=${menu("t-size")} title="Size: the task's own effort"><${StatusIcon} t=${{ size: t.size }} sm plain />${sizeName(t.size)}</button>`}
+          ${t.due && html`<button class="chip" id="task-due" disabled=${ro} onClick=${menu("t-due")} title="Due date (D)">${ICON.calendar}
+            <span class=${`due ${dueCls(t, m.today)}`}>${dueLabel(t.due, m.today)}</span>${near && html`<span class="sub">${dom(t.due)} ${MO[mon(t.due)]}</span>`}</button>`}
+          ${who.length > 0 && html`<button class="chip" id="task-people" disabled=${ro || !P.people.length} onClick=${menu("t-who")} title="People (A)">
+            <${Avatars} ids=${who} m=${m} /><span class="ell">${who.map((a) => (a === m.me ? `${m.first(a)} (me)` : m.first(a))).join(", ")}</span></button>`}
+          ${!ro && html`<button class="chip add" id="task-add" title="Add a property" aria-label="Add a property"
+            onClick=${(/** @type {Event} */ e) => ctx.menu({ kind: "t-add", at: /** @type {HTMLElement} */ (e.currentTarget), ref: t.ref, props: addable, add: addProp })}>${ICON.plus}</button>`}
+        </div>
+      </div>
+      ${visible.length > 0 &&
+      html`<section class="details">
+        <h4 class="caps">Details</h4>
+        <dl class="kv">
+          ${visible.map((p) => html`<dt key=${`dt-${p.name}`} title=${p.name}>${propLabel(p.name)}</dt>
+            <dd key=${`dd-${p.name}`}><${PropField} info=${p} value=${values[p.name]} ro=${ro || !p.writable} ctx=${ctx} task=${t}
+              fresh=${adding.includes(p.name) && blank(values[p.name])} set=${setter(p)} /></dd>`)}
+        </dl>
+      </section>`}
+      <div class="links">
+        <${Subtasks} key=${`subs:${t.ref}`} t=${t} ctx=${ctx} body=${details?.body} ro=${ro || fresh} canLink=${!!db?.subtask_field} />
+        <${Dependencies} key=${`deps:${t.ref}`} t=${t} ctx=${ctx} ro=${ro || fresh} can=${!!db?.dependency_field} />
+      </div>
       <${Notes} key=${t.ref} task=${t} details=${details} ro=${ro} ctx=${ctx} />
     </div>
-    <div class="dfoot"><span>Edited ${ago(t.updated_at)}</span><span class="grow">Notion · ${t.account}</span>
-      ${!ro && !t.ref.startsWith("new:") && html`<button class="mini danger" onClick=${() => ctx.remove(t)} title="Delete the task: it goes to Notion's trash (⌘⌫)">Delete</button>`}</div>`;
+    <div class="dfoot"><span class="grow">Edited ${ago(t.updated_at)}</span>
+      ${!ro && !fresh && html`<button class="mini danger" onClick=${() => ctx.remove(t)} title="Delete the task: it goes to Notion's trash (⌘⌫)">Delete</button>`}</div>`;
+}
+
+/** Property types the pane can write: chosen from a menu, or typed. */
+const MENUS = ["select", "status", "multi_select", "date"];
+const EDITORS = [...MENUS, "checkbox", "number", "rich_text", "url", "email", "phone_number"];
+
+/** Nothing set: no value, an empty list or text, or an unticked box. @param {unknown} v */
+const blank = (v) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && v.length === 0);
+
+/**
+ * The database's other properties and their values: the read, with the
+ * pending and confirmed writes on the cached task winning over it.
+ * @param {TaskItem} t @param {TaskDetails|null} details
+ */
+function propRows(t, details) {
+  /** @type {Record<string, unknown>} */
+  const values = { ...(details?.task?.properties ?? {}), ...(t.properties ?? {}) };
+  const info = (details?.database?.properties ?? []).filter((p) => !p.field);
+  /** @type {PropertyInfo[]} */
+  const rows = info.filter((p) => p.name in values);
+  for (const name of Object.keys(values)) {
+    if (!info.some((p) => p.name === name)) rows.push({ name, type: "", writable: false });
+  }
+  return { values, rows };
 }
 
 /** @param {unknown} v @param {string} type @param {Ctx} ctx @returns {string} */
@@ -143,86 +177,78 @@ function shown(v, type, ctx) {
   if (typeof v === "boolean") return v ? "Yes" : "No";
   if (typeof v === "object") {
     const d = /** @type {{ start?: string, end?: string }} */ (v);
-    return d.start ? `${d.start}${d.end ? ` → ${d.end}` : ""}` : JSON.stringify(v);
+    return d.start ? `${day(d.start)}${d.end ? ` → ${day(d.end)}` : ""}` : JSON.stringify(v);
   }
   if (PEOPLE.includes(type)) return ctx.m.person(String(v));
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) return shortDate(v);
   return String(v);
 }
 
-/** The database's other properties, editable where the hub can write them.
- * @param {{ task: TaskItem, details: TaskDetails|null, ro: boolean, ctx: Ctx }} p */
-function Properties({ task: t, details, ro, ctx }) {
-  // The pending and confirmed writes on the cached task win over the read.
-  /** @type {Record<string, unknown>} */
-  const values = { ...(details?.task?.properties ?? {}), ...(t.properties ?? {}) };
-  const info = (details?.database?.properties ?? []).filter((p) => !p.field);
-  /** @type {PropertyInfo[]} */
-  const rows = info.filter((p) => p.name in values);
-  for (const name of Object.keys(values)) {
-    if (!rows.some((p) => p.name === name) && !info.some((p) => p.name === name)) rows.push({ name, type: "", writable: false });
-  }
-  return rows.map(
-    (p) => html`<dt key=${`dt-${p.name}`} class="caps" title=${p.name}>${p.name}</dt>
-      <dd key=${`dd-${p.name}`}><${PropField} info=${p} value=${values[p.name]} ro=${ro || !p.writable} ctx=${ctx}
-        set=${(/** @type {unknown} */ v) => ctx.change(t, { properties: { [p.name]: v } }, `${p.name} changed`)} /></dd>`,
-  );
-}
+/** A date, or a date and time, as the pane writes it. @param {string} s */
+const day = (s) => (s.length === 10 ? shortDate(s) : `${shortDate(s.slice(0, 10))} ${s.slice(11, 16)}`);
 
-/** @param {{ info: PropertyInfo, value: unknown, ro: boolean, ctx: Ctx, set: (v: unknown) => void }} p */
-function PropField({ info, value, ro, ctx, set }) {
+/**
+ * One of the database's other properties, edited in place: a choice or a
+ * date opens a menu, text is typed into the line itself.
+ * @param {{ info: PropertyInfo, value: unknown, ro: boolean, ctx: Ctx, task: TaskItem, fresh: boolean, set: (v: unknown) => void }} p
+ */
+function PropField({ info, value, ro, ctx, task, fresh, set }) {
   const type = info.type;
-  const options = info.options ?? [];
+  const chosen = Array.isArray(value) ? value.map(String) : [];
+  const tags = chosen.map((c) => html`<span class="tag" key=${c}>${c}</span>`);
   if (ro) {
-    if (type === "url" && typeof value === "string" && value) return html`<button class="lnk" onClick=${() => ctx.open(value)}>${value}</button>`;
-    return html`<span class="pval">${shown(value, type, ctx)}</span>`;
+    if (type === "url" && typeof value === "string" && value) return html`<button class="lnk ell" onClick=${() => ctx.open(value)}>${value}</button>`;
+    if (type === "multi_select") return html`<span class="pv">${tags}</span>`;
+    return html`<span class="pv pval">${shown(value, type, ctx)}</span>`;
   }
+  /** @param {Event} e */
+  const pick = (e) => ctx.menu({ kind: "t-prop", at: /** @type {HTMLElement} */ (e.currentTarget), ref: task.ref, prop: info, value: value ?? null, chosen: [...chosen], set });
+  const none = (/** @type {string} */ s) => html`<span class="faint">${s}</span>`;
   switch (type) {
     case "checkbox":
-      return html`<input type="checkbox" checked=${value === true} onChange=${(/** @type {any} */ e) => set(e.currentTarget.checked)} />`;
+      return html`<label class="pv pchk"><input type="checkbox" checked=${value === true} onChange=${(/** @type {any} */ e) => set(e.currentTarget.checked)} />${value === true ? "Yes" : "No"}</label>`;
     case "select":
     case "status":
-      return html`<select class="field" onChange=${(/** @type {any} */ e) => set(e.currentTarget.value || null)}>
-        ${(type === "select" || !value) && html`<option value="" selected=${!value}>None</option>`}
-        ${options.map((o) => html`<option value=${o.name} selected=${o.name === value}>${o.name}</option>`)}
-      </select>`;
-    case "multi_select": {
-      const chosen = Array.isArray(value) ? value.map(String) : [];
-      const rest = options.filter((o) => !chosen.includes(o.name));
-      return html`${chosen.map(
-        (c) => html`<span class="person" key=${c}>${c}<button class="x" aria-label=${`Remove ${c}`} onClick=${() => set(chosen.filter((x) => x !== c))}>×</button></span>`,
-      )}
-      ${rest.length > 0 &&
-      html`<select class="field" value="" onChange=${(/** @type {any} */ e) => e.currentTarget.value && set([...chosen, e.currentTarget.value])}>
-        <option value="">Add…</option>
-        ${rest.map((o) => html`<option value=${o.name}>${o.name}</option>`)}
-      </select>`}`;
-    }
+      return html`<button class="pv" onClick=${pick}>${value ? String(value) : none("Choose…")}</button>`;
+    case "multi_select":
+      return html`<button class="pv" onClick=${pick}>${tags.length ? tags : none("Choose…")}</button>`;
     case "date":
       if (value === null || value === undefined || (typeof value === "string" && value.length === 10)) {
-        return html`<input type="date" class="field" value=${value ?? ""} onChange=${(/** @type {any} */ e) => set(e.currentTarget.value || null)} />
-          ${value && html`<button class="mini" onClick=${() => set(null)}>Clear</button>`}`;
+        return html`<button class="pv" onClick=${pick}>${value ? shortDate(String(value)) : none("Pick a date…")}</button>`;
       }
-      return html`<span class="pval">${shown(value, type, ctx)}</span>`;
+      return html`<span class="pv pval">${shown(value, type, ctx)}</span>`;
     case "number":
-      return html`<${TextField} value=${value == null ? "" : String(value)} kind="number" save=${(/** @type {string} */ v) => set(v.trim() === "" ? null : Number(v))} />`;
-    case "rich_text":
+      return html`<${TextField} value=${value == null ? "" : String(value)} kind="number" focus=${fresh} save=${(/** @type {string} */ v) => set(v.trim() === "" ? null : Number(v))} />`;
     case "url":
+      return html`<${TextField} value=${value == null ? "" : String(value)} kind="text" focus=${fresh} save=${(/** @type {string} */ v) => set(v.trim() === "" ? null : v)} />
+        ${typeof value === "string" && value && html`<button class="ib" title="Open the link" aria-label="Open the link" onClick=${() => ctx.open(value)}>${ICON.ext}</button>`}`;
+    case "rich_text":
     case "email":
     case "phone_number":
-      return html`<${TextField} value=${value == null ? "" : String(value)} kind="text" save=${(/** @type {string} */ v) => set(v.trim() === "" ? null : v)} />`;
+      return html`<${TextField} value=${value == null ? "" : String(value)} kind="text" focus=${fresh} save=${(/** @type {string} */ v) => set(v.trim() === "" ? null : v)} />`;
     default:
-      return html`<span class="pval">${shown(value, type, ctx)}</span>`;
+      return html`<span class="pv pval">${shown(value, type, ctx)}</span>`;
   }
 }
 
-/** A text input that saves on blur or Enter. @param {{ value: string, kind: string, save: (v: string) => void }} p */
-function TextField({ value, kind, save }) {
+/**
+ * Text typed into the line itself: saved on blur or Enter, Esc puts it back.
+ * @param {{ value: string, kind: string, focus?: boolean, save: (v: string) => void }} p
+ */
+function TextField({ value, kind, focus, save }) {
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
-  return html`<input type=${kind === "number" ? "number" : "text"} class="field" value=${v}
+  return html`<input type=${kind === "number" ? "number" : "text"} class="pv inl" value=${v} placeholder="Empty"
+    ref=${(/** @type {HTMLInputElement|null} */ el) => focus && el && !el.dataset.f && ((el.dataset.f = "1"), el.focus())}
     onInput=${(/** @type {any} */ e) => setV(e.currentTarget.value)}
     onBlur=${() => v !== value && save(v)}
-    onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && /** @type {HTMLElement} */ (e.currentTarget).blur()} />`;
+    onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+      if (e.key === "Enter") /** @type {HTMLElement} */ (e.currentTarget).blur();
+      else if (e.key === "Escape" && v !== value) {
+        e.stopPropagation();
+        setV(value);
+      }
+    }} />`;
 }
 
 /** The page body: rendered, with Edit for Markdown the hub can replace, or

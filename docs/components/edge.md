@@ -125,8 +125,8 @@ Calendar merges the month views it shows.
   (with the open count) folds it, and "d/n" sits beside the progress bar. A list never
   repeats a subtask whose parent it shows; a subtask alone names its
   parent. A parent task sits in its status group like any other task, the
-  board shows a parent as one card, and the pane has Size,
-  Part of and a Subtasks section (`ui/app/subtasks.js`): drag to reorder
+  board shows a parent as one card, and the pane has a Size chip, the
+  parent in its crumb and a Subtasks section (`ui/app/subtasks.js`): drag to reorder
   (`dash_update_task` with `subtasks`), add one inline, add an existing
   task, turn the notes' to-dos into subtasks. Finishing a parent's last
   open subtask offers to finish the parent. The row menu has "Make a
@@ -178,13 +178,22 @@ Calendar merges the month views it shows.
   count. The Skipped log (`dash_skipped`, `dash_promote`) is reached from
   the bottom of the list. Keys: ↵ accept, H hand off, E dismiss, S
   snooze, P push, R process.
-- The task pane also reads the task's details from the hub when it opens
+- The task pane (`ui/app/task.js`) has the project and parent task in
+  its crumb, each with a ▾ to change it (Move to project…, Make a subtask
+  of…), and Done, Hand off and ⋯ (the row menu) beside it. Under the
+  title, chips without labels show the status, priority, size, due date
+  and people; only the ones set appear, and + adds the rest (with the P, D
+  and A keys of the row menu). An empty Subtasks or Dependencies section is
+  a line of links (Add subtasks, Blocked by…, Blocks a task…).
+- The pane also reads the task's details from the hub when it opens
   (`dash_task_details`: `tasks.get`, `tasks.body` and `databases.get`).
-  It shows the database's own status options, every other property with
-  an editor for its type, and the page body to edit (saved with its
-  version) or, when Notion has blocks the dialect cannot hold, to read and
-  add to ([ADR 0017](../adr/0017-rich-tasks.md)). Offline it shows the
-  cached task and says what it could not read.
+  It shows the database's own status options; every other property with
+  a value as Details, edited in place (a choice or date opens a menu, text
+  is typed into the line; empty ones are under +), with Notion's names in
+  sentence case ("Earliest Start" reads "Starts"); and the page body to
+  edit (saved with its version) or, when Notion has blocks the dialect
+  cannot hold, to read and add to ([ADR 0017](../adr/0017-rich-tasks.md)).
+  Offline it shows the cached task and says what it could not read.
 - Bodies are edited with a Notion-style block editor (`notes.js`, over the
   dialect in `blocks.js`; [ADR 0021](../adr/0021-rich-page-bodies.md)):
   `/` opens a menu of block types, Markdown at the start of a line makes

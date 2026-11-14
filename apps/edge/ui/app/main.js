@@ -1036,7 +1036,10 @@ function App() {
 
   /** A task's menu from the keyboard or the palette, at its row or in its pane. @param {string} kind @param {TaskItem} t */
   const rowMenu = (kind, t) => {
-    const at = /** @type {HTMLElement|null} */ (document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"] .rend`) ?? document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"]`) ?? document.querySelector(".detail .props"));
+    // In the pane: under its chip, or under + while the task has none.
+    const chip = /** @type {Record<string, string>} */ ({ "t-status": "task-status", "t-pri": "task-priority", "t-due": "task-due", "t-who": "task-people", "t-move": "task-project", "t-size": "task-size" })[kind];
+    const at = /** @type {HTMLElement|null} */ (document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"] .rend`) ?? document.querySelector(`.main [data-row="task:${CSS.escape(t.ref)}"]`)
+      ?? (chip ? document.getElementById(chip) : null) ?? document.querySelector(".detail #task-add, .detail .chips"));
     if (at) setMenu({ kind, at, ref: t.ref });
   };
   /** Closing a menu gives the focus back to what opened it. */

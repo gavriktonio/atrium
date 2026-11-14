@@ -259,6 +259,9 @@ def shown(t):
     and the tasks it is blocked by and blocking."""
     out = dict(t)
     ref = t["ref"]
+    # Every property the database has, empty ones as null, as the hub reads them.
+    db = database(db_ref(t["project"]))
+    out["properties"] = {**{q["name"]: None for q in db["properties"] if not q.get("field")}, **t["properties"]}
     if BLOCKERS.get(ref):
         out["blocked_by"] = [link(b) for b in BLOCKERS[ref]]
         if waits(t):
@@ -301,7 +304,8 @@ add_task("Try the Android build on the emulator", "atrium", day(2), updated=ago(
               "$$\nt_{build} \\approx 4\\,\\text{min}\n$$\n\n<bookmark source=\"https://v2.tauri.app\">Tauri docs</bookmark>\n\n"
               "Due <date start=\"2026-11-13\" />, ask <mention url=\"user://0123456789abcdef0123456789abcdef\">@Priya</mention>.\n")
 add_task("Set up Tailscale on the phone", "atrium", None, priority="low", updated=ago(40))
-add_task("Rotate the hub's backup key", "atrium", None, priority="high", updated=ago(20))
+add_task("Rotate the hub's backup key", "atrium", None, priority="high", updated=ago(20),
+         properties={"Context": ["Computer"], "Type": "Chore", "Earliest Start": day(2), "Waiting On": "The new key from the VPS host"})
 add_task("Sketch the weekly review screen", "atrium", None, status="in_progress", updated=ago(18))
 add_task("Read the SQLite WAL notes", "atrium", None, priority="low", updated=ago(2))
 add_task("Clean up old cache folders", "atrium", None, status="done", updated=ago(0, 2))
@@ -647,6 +651,16 @@ def database(ref):
             {"name": "Sub-items", "type": "relation", "field": "subtasks", "writable": p[4]},
             {"name": "Blocked by", "type": "relation", "field": "blocked_by", "writable": p[4]},
             {"name": "Blocking", "type": "relation", "field": "blocking", "writable": p[4]},
+        ]
+    if p[0] == "atrium":
+        # As in a personal Tasks database: a few properties Atrium does not map.
+        props += [
+            {"name": "Context", "type": "multi_select", "writable": p[4],
+             "options": [{"name": n, "color": "default"} for n in ("Computer", "Home", "Errand", "Call")]},
+            {"name": "Type", "type": "select", "writable": p[4],
+             "options": [{"name": n, "color": "default"} for n in ("Feature", "Bug", "Chore")]},
+            {"name": "Earliest Start", "type": "date", "writable": p[4]},
+            {"name": "Waiting On", "type": "rich_text", "writable": p[4]},
         ]
     if p[0] in ("northwind", "orbit"):
         props += [
