@@ -124,7 +124,7 @@ Calendars are in ([ADR 0016](adr/0016-calendars-and-google-projection.md),
 - [ ] Set up on the VPS: service account, the "Atrium" calendar, the TRL Calendar mapping, `writable: true` for work ([runbook](deploy.md#google-calendar))
 - [ ] Edge app: OpenWhispr watcher (read-only DB)
 - [ ] Note → calendar event → Notion meeting page (create it if missing; Notion is the source of truth)
-- [ ] Review screen: one click to push notes; action items → the same suggestion form as M3
+- [ ] Meeting notes as inbox items: Push to Notion (under AI Summary) and Process (an agent adds one item per action) ([ADR 0029](adr/0029-inbox-items.md))
 - [ ] Later (own ADR): invitations and RSVP (needs OAuth as the user), recurring events, two-way sync with Google
 
 ## M6: Dashboard v1 (the Atrium app)
@@ -145,6 +145,7 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Task sizes and subtasks ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)): one status icon (shape = size, fill = progress), parent tasks folding their subtasks in every list, the board and the pane, progress and next subtask from the hub, reorder by dragging, to-dos into subtasks
 - [x] Task dependencies ([ADR 0028](adr/0028-task-dependencies.md)): rows say what blocks them, the pane lists both sides, blocked tasks in Today, Review and the lists' Blocked filter, finishing a task says what it frees
 - [ ] Project settings (aliases, icons, groups) stored on the hub, so every device shares them; checklist counts on list rows; each database's statuses as board columns; what "Still relevant" stores; snooze; a "Not sent · Retry" state from the outbox
+- [ ] Inbox v2 ([ADR 0029](adr/0029-inbox-items.md)): inbox items (one action each, grouped by source), `inbox.*` in the API, CLI and MCP, the app's Inbox with Hand off, Snoozed and the Skipped log
 - [ ] Windows build of the app
 - [ ] Later: Android share target and widget, push notifications (needs an ADR)
 
@@ -156,7 +157,8 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 
 ## M8: Email
 - [ ] Personal Gmail connector (history polling; Pub/Sub pull later)
-- [ ] Importance scoring + task suggestions → notifications + triage
+- [ ] Classifier: actionable email → one inbox item per action, the rest to the Skipped log; promoting a miss ([ADR 0029](adr/0029-inbox-items.md))
+- [ ] Notifications for important email
 
 ## M9: More knowledge sources
 - [ ] Meeting notes, email summaries, repo docs, PDFs, a Markdown notes folder

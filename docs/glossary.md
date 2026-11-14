@@ -91,6 +91,8 @@ with the app (a *machine*, which reports itself to the hub). Another
 machine gets it as a *job* through the hub. The hub keeps the thread as
 the task's `thread`, so every device can open it. See
 [ADR 0023](adr/0023-hand-off-to-t3.md) and [0025](adr/0025-hand-off-to-other-machines.md).
+An [inbox item](#inbox-item) can be handed off too: the agent applies it
+with the changes in your comment ([ADR 0029](adr/0029-inbox-items.md)).
 
 ## Hermes
 
@@ -103,6 +105,15 @@ Hermes is a client of Atrium over MCP
 A key attached to every write so a retry never writes twice, e.g.
 `suggestion:<id>:create_task`. In Notion it is stored in an `atrium_id`
 property or an `atrium-key:` marker paragraph.
+
+## Inbox item
+
+One thing in the Inbox waiting for you to decide: a suggestion (one
+action: create a task, change a task, create a calendar event) or a
+meeting note to push to Notion and process. Items from the same source
+(an email, a note, a capture, an agent) are grouped. States: ready,
+processing (handed off), done, dismissed; snooze is a time, not a state.
+See [ADR 0029](adr/0029-inbox-items.md).
 
 ## Key
 
@@ -183,6 +194,12 @@ block) or Feature (several sessions). The `Size` select in Notion, the
 shape of the task's status icon in the app. It says nothing about
 subtasks ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)).
 
+## Skipped log
+
+Email the classifier found nothing to do in, kept 30 days with why it was
+skipped. A miss can be promoted to an [inbox item](#inbox-item)
+([ADR 0029](adr/0029-inbox-items.md)).
+
 ## Status option
 
 A task database's own name for a status (`In review`, `Waiting for
@@ -205,8 +222,9 @@ in the order Notion lists them. A subtask can have subtasks of its own.
 
 ## Suggestion
 
-An AI-proposed action waiting for you, with the AI's guess kept next to
-the draft you submit. Accepting one writes through the outbox.
+An [inbox item](#inbox-item) that proposes one action, with the AI's
+guess kept next to the draft you submit. Accepting one writes through the
+outbox.
 
 ## Tailnet
 

@@ -15,7 +15,7 @@ that explain why.
 | [0006](0006-language-and-stack.md) | Rust for the hub and edge app, TypeScript for the web UI | Accepted | all |
 | [0007](0007-build-and-deploy.md) | CI-built static binary, release symlinks, sandboxed systemd, outbox + audit log in the store | Proposed | [Hub](../components/hub.md), [Deploy](../deploy.md) |
 | [0008](0008-subscription-fallback-and-portable-embeddings.md) | ChatGPT subscription via the Codex CLI as fallback; Qwen3-Embedding on any machine | Accepted, amends 0003 | [AI](../components/ai-kb.md) |
-| [0009](0009-cross-platform-edge-app.md) | Edge app split by OS dependency; the `/v1` capture API | Accepted, extends 0005 | [Edge app](../components/edge.md), [Hub](../components/hub.md) |
+| [0009](0009-cross-platform-edge-app.md) | Edge app split by OS dependency; the `/v1` capture API | Accepted, extends 0005, amended by 0029 | [Edge app](../components/edge.md), [Hub](../components/hub.md) |
 | [0010](0010-api-access-and-mcp.md) | One service layer for REST and MCP, per-client scoped tokens, agents may write, task cache | Accepted | [Hub](../components/hub.md), [Clients](../clients.md) |
 | [0011](0011-rename-to-atrium.md) | lifehub is renamed Atrium | Accepted | all |
 | [0012](0012-connection-layer-and-code-mode.md) | Atrium is a connection layer; the operation catalog (OpenAPI) is the contract; agents with a shell use the `atrium` CLI | Accepted, builds on 0010 | [Hub](../components/hub.md), [Client and CLI](../components/cli.md), [Clients](../clients.md) |
@@ -35,6 +35,7 @@ that explain why.
 | [0026](0026-time-tracking-from-toggl.md) | Toggl → Notion time tracking moves from Hermes into a hub job with the same rules: changes since a cursor plus a 14-day window every 30 minutes, 30 days once a week instead of a separate check; writes through the outbox, a mirror for `time_entries.*`; the webhook relay is not moved | Accepted, builds on 0004 | [Time tracking](../components/time-tracking.md) |
 | [0027](0027-today-widget.md) | The Today widget (macOS, Android later): Rust builds a snapshot of every filter's board from the dashboard's views; the sandboxed WidgetKit extension draws it and hands taps back as files in the app's data folder (no App Group without a signing team); taps are the app's queued writes; a Swift library in the app reloads the widget | Accepted, builds on 0013, 0018 and 0022 | [Atrium app](../components/edge.md#the-today-widget) |
 | [0028](0028-task-dependencies.md) | Notion's dependencies (`Blocked by` / `Blocking`) as `blocked_by` and `blocking`, in one database; `blocked` worked out on the hub while a blocker is open, the status never changed; loops refused; `unblocked` in Review; rows say what blocks them, finishing a task says what it frees | Accepted, builds on 0022 | [Notion](../components/notion.md), [Hub](../components/hub.md), [Atrium app](../components/edge.md), [Client and CLI](../components/cli.md) |
+| [0029](0029-inbox-items.md) | The Inbox holds inbox items: one thing to decide each (a suggestion with one action: new task, change task or new calendar event; or a meeting note to push and process), grouped by source; states ready, processing, done, dismissed, snooze as a time; Accept, Hand off (a T3 thread, the item leaves the Inbox) and Dismiss; `inbox.*`; a Skipped log for email | Accepted, builds on 0010, 0012, 0016, 0018 and 0025 | [Hub](../components/hub.md), [Atrium app](../components/edge.md), [Client and CLI](../components/cli.md) |
 
 ```mermaid
 flowchart LR
@@ -56,6 +57,8 @@ flowchart LR
   a17 & a18 --> a22["0022 task sizes,<br/>subtasks"]
   a13 & a18 & a22 --> a27["0027 Today widget"]
   a22 --> a28["0028 task<br/>dependencies"]
+  a12 & a16 & a18 & a25 --> a29["0029 inbox items"]
+  a9 -- "amended by" --> a29
   a18 -- "amended by" --> a19["0019 delete, move,<br/>app settings"]
   a18 -- "amended by" --> a20["0020 archived projects<br/>on the hub"]
   a1["0001 systems of record"] -- "amended by" --> a16["0016 calendars,<br/>Google projection"]
