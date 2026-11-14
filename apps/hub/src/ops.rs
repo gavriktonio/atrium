@@ -19,10 +19,11 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
-    LlmInputRequest, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
-    MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
-    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
-    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
+    LlmInputRequest, LocalJobsStatus, MachineReport, MachinesResponse, MeetingItem, MeetingList,
+    MeetingListQuery, MeetingWriteResult, MessageItem, MessageList, MessageListQuery, ProjectInfo,
+    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
+    UpdateTaskRequest, WriteResult,
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
@@ -655,6 +656,15 @@ pub const OPS: &[Op] = &[
         Json(s::<Vec<SyncStatus>>),
         "Sync state per task database (diagnostics)",
     ),
+    op(
+        "local_jobs.status",
+        Get,
+        "/v1/local-jobs",
+        "inbox:read",
+        Read,
+        Json(s::<LocalJobsStatus>),
+        "How many local-only AI jobs (email classification) wait on the hub for the Mac's model, per kind, and since when the model has been unreachable",
+    ),
     query(
         op(
             "meetings.list",
@@ -675,6 +685,27 @@ pub const OPS: &[Op] = &[
         Read,
         Json(s::<MeetingItem>),
         "One calendar entry by its ref",
+    ),
+    query(
+        op(
+            "messages.list",
+            Get,
+            "/v1/messages",
+            "messages:read",
+            Read,
+            Json(s::<MessageList>),
+            "Email the hub read (personal Gmail), newest first, without bodies",
+        ),
+        inline::<MessageListQuery>,
+    ),
+    op(
+        "messages.get",
+        Get,
+        "/v1/messages/{ref}",
+        "messages:read",
+        Read,
+        Json(s::<MessageItem>),
+        "One email by its ref, with its plain-text body while it is kept (about 90 days)",
     ),
     body(
         op(

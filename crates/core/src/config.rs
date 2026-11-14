@@ -17,6 +17,9 @@ pub struct Config {
     /// Google accounts for calendars (ADR 0016).
     #[serde(default)]
     pub google: Vec<GoogleAccount>,
+    /// Gmail mailboxes read as the user, through OAuth (M8).
+    #[serde(default)]
+    pub gmail: Vec<GmailAccount>,
     pub ai: Option<AiConfig>,
     pub kb: Option<KbConfig>,
     /// Toggl Track entries mirrored into Notion (M7, ADR 0026).
@@ -88,6 +91,52 @@ pub struct GoogleAccount {
     pub show: Vec<ShownCalendar>,
     /// Where Notion calendar entries are projected (one way).
     pub projection: Option<Projection>,
+}
+
+/// A Gmail mailbox, read-only, signed in as the user with OAuth (M8). New
+/// mail is announced through a Pub/Sub pull subscription, so the hub needs
+/// no public endpoint; without one it polls.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GmailAccount {
+    /// Account id used in refs and scopes, e.g. `personal`. May equal a
+    /// Notion account id: `messages:read:personal` then covers it.
+    pub id: String,
+    /// Env vars holding the OAuth client's id and secret (a Desktop app
+    /// client in the user's Google Cloud project).
+    pub client_id_env: String,
+    pub client_secret_env: String,
+    /// Env var holding the refresh token from `atrium-hub gmail sign-in`.
+    pub refresh_token_env: String,
+    /// The Pub/Sub topic Gmail publishes changes to, e.g.
+    /// `projects/atrium-123/topics/gmail`. With `subscription`; without
+    /// both the hub polls every few minutes.
+    pub topic: Option<String>,
+    /// The pull subscription the hub reads, e.g.
+    /// `projects/atrium-123/subscriptions/atrium-hub`.
+    pub subscription: Option<String>,
+    /// Labels whose new mail is read. Default: `[INBOX]`.
+    #[serde(default = "default_gmail_labels")]
+    pub labels: Vec<String>,
+    /// How many days of mail to read on the first run. Default 2.
+    #[serde(default = "default_backfill_days")]
+    pub backfill_days: u32,
+    /// Bodies are kept this many days, then only the metadata and the
+    /// summary. Default 90.
+    #[serde(default = "default_retention_days")]
+    pub retention_days: u32,
+}
+
+fn default_gmail_labels() -> Vec<String> {
+    vec!["INBOX".to_owned()]
+}
+
+fn default_backfill_days() -> u32 {
+    2
+}
+
+fn default_retention_days() -> u32 {
+    90
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,6 +284,18 @@ impl Config {
                 )));
             }
         }
+        let mut ids = std::collections::BTreeSet::new();
+        for a in &config.gmail {
+            if !ids.insert(a.id.as_str()) {
+                return Err(Error::Config(format!("duplicate gmail account {:?}", a.id)));
+            }
+            if a.topic.is_some() != a.subscription.is_some() {
+                return Err(Error::Config(format!(
+                    "gmail account {:?} needs both topic and subscription, or neither",
+                    a.id
+                )));
+            }
+        }
         let projections: Vec<_> = config
             .google
             .iter()
@@ -289,6 +350,13 @@ impl Config {
         let mut names: Vec<&str> = self.hub.api_token_env.as_deref().into_iter().collect();
         names.extend(self.notion.iter().map(|n| n.token_env.as_str()));
         names.extend(self.google.iter().map(|g| g.credentials_env.as_str()));
+        for g in &self.gmail {
+            names.extend([
+                g.client_id_env.as_str(),
+                g.client_secret_env.as_str(),
+                g.refresh_token_env.as_str(),
+            ]);
+        }
         names.extend(self.ai.as_ref().and_then(|ai| ai.openai_key_env.as_deref()));
         if let Some(kb) = &self.kb {
             names.extend(kb.embedders.iter().filter_map(|e| e.key_env.as_deref()));
@@ -385,6 +453,28 @@ mod tests {
         let err = Config::from_yaml(yaml).unwrap_err();
         assert!(err.to_string().contains("unknown notion account"), "{err}");
         assert!(Config::from_yaml(&yaml.replace("home", "work")).is_ok());
+    }
+
+    #[test]
+    fn gmail_accounts_default_and_are_checked() {
+        let base = "hub: { bind: 127.0.0.1:7410, data_dir: d }\n";
+        let one = "{ id: personal, client_id_env: A, client_secret_env: B, refresh_token_env: C }";
+        let c = Config::from_yaml(&format!("{base}gmail: [{one}]\n")).unwrap();
+        let g = &c.gmail[0];
+        assert_eq!(g.labels, ["INBOX"]);
+        assert_eq!((g.backfill_days, g.retention_days), (2, 90));
+        assert!(g.topic.is_none());
+        for name in ["A", "B", "C"] {
+            assert!(c.secret_env_vars().contains(&name), "{name}");
+        }
+        let err = Config::from_yaml(&format!("{base}gmail: [{one}, {one}]\n")).unwrap_err();
+        assert!(err.to_string().contains("duplicate"), "{err}");
+        let half = one.replace(" }", ", topic: projects/p/topics/t }");
+        let err = Config::from_yaml(&format!("{base}gmail: [{half}]\n")).unwrap_err();
+        assert!(
+            err.to_string().contains("both topic and subscription"),
+            "{err}"
+        );
     }
 
     #[test]

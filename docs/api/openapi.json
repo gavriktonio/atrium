@@ -1533,6 +1533,28 @@
             "type": "object"
           },
           {
+            "description": "A new email reached the hub (M8). Sent to tokens that may read the\naccount's messages.",
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "message": {
+                "description": "See [`MessageItem::message_ref`].",
+                "type": "string"
+              },
+              "type": {
+                "const": "message.received",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "message",
+              "account"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Events were missed (a slow reader): reload what you show.",
             "properties": {
               "type": {
@@ -1877,6 +1899,75 @@
         ],
         "type": "object"
       },
+      "LocalJobKind": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "oldest": {
+            "description": "When the oldest pending job of this kind was queued.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "pending": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "pending",
+          "oldest"
+        ],
+        "type": "object"
+      },
+      "LocalJobsStatus": {
+        "description": "Local-only AI jobs waiting on the hub for the Mac's model (`GET\n/v1/local-jobs`): counts only, never what the jobs are about.",
+        "properties": {
+          "checked_at": {
+            "description": "The runner's last look at the queue.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed": {
+            "description": "Jobs that gave up after their attempts.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kinds": {
+            "description": "Pending jobs per kind (`email.classify`), oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/LocalJobKind"
+            },
+            "type": "array"
+          },
+          "pending": {
+            "description": "Jobs not run yet, every kind.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "waiting_since": {
+            "description": "Since when the local model has been unreachable with jobs waiting;\nNone while it answers or nothing waits.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "pending",
+          "failed",
+          "kinds"
+        ],
+        "type": "object"
+      },
       "MachineReport": {
         "description": "`PUT /v1/handoff/machines/{id}`: a machine reports itself.",
         "properties": {
@@ -2171,6 +2262,132 @@
         "required": [
           "status",
           "outbox_id"
+        ],
+        "type": "object"
+      },
+      "MessageAddress": {
+        "description": "A name and an address.",
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "MessageItem": {
+        "description": "An email the hub read (M8). Read-only: nothing in a mailbox is changed.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "attachments": {
+            "description": "Names of attached files.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "body": {
+            "description": "The plain-text body: only from `messages.get`, and only within the\naccount's retention (about 90 days); afterwards just the rest.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body_dropped": {
+            "default": false,
+            "description": "Whether the body was dropped after the retention window.",
+            "type": "boolean"
+          },
+          "cc": {
+            "items": {
+              "$ref": "#/components/schemas/MessageAddress"
+            },
+            "type": "array"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageAddress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "description": "The mailbox's labels, e.g. `INBOX`, `UNREAD`, `CATEGORY_UPDATES`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "received_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ref": {
+            "description": "`gmail:<account>:<message id>`. Pass it to `GET /v1/messages/{ref}`.",
+            "type": "string"
+          },
+          "snippet": {
+            "description": "The mailbox's short excerpt.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The connector: `gmail`.",
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "to": {
+            "items": {
+              "$ref": "#/components/schemas/MessageAddress"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ref",
+          "account",
+          "source",
+          "thread_id",
+          "subject",
+          "received_at",
+          "snippet"
+        ],
+        "type": "object"
+      },
+      "MessageList": {
+        "properties": {
+          "messages": {
+            "description": "Newest first, without bodies.",
+            "items": {
+              "$ref": "#/components/schemas/MessageItem"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "More messages matched than `limit`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "messages",
+          "truncated"
         ],
         "type": "object"
       },
@@ -5607,6 +5824,40 @@
         "x-atrium-scope": "inbox:review"
       }
     },
+    "/v1/local-jobs": {
+      "get": {
+        "description": "Scope: `inbox:read`. Effect: read.",
+        "operationId": "local_jobs.status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalJobsStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "How many local-only AI jobs (email classification) wait on the hub for the Mac's model, per kind, and since when the model has been unreachable",
+        "tags": [
+          "local_jobs"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "inbox:read"
+      }
+    },
     "/v1/meetings": {
       "get": {
         "description": "Scope: `meetings:read`. Effect: read.",
@@ -5922,6 +6173,125 @@
         ],
         "x-atrium-effect": "external",
         "x-atrium-scope": "meetings:write:<account>"
+      }
+    },
+    "/v1/messages": {
+      "get": {
+        "description": "Scope: `messages:read`. Effect: read.",
+        "operationId": "messages.list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "account",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only messages received before this time (for paging back).",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Default 50, at most 500.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Case-insensitive part of the subject, the sender or the excerpt.",
+            "in": "query",
+            "name": "text",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Email the hub read (personal Gmail), newest first, without bodies",
+        "tags": [
+          "messages"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "messages:read"
+      }
+    },
+    "/v1/messages/{ref}": {
+      "get": {
+        "description": "Scope: `messages:read`. Effect: read.",
+        "operationId": "messages.get",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One email by its ref, with its plain-text body while it is kept (about 90 days)",
+        "tags": [
+          "messages"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "messages:read"
       }
     },
     "/v1/openapi.json": {
