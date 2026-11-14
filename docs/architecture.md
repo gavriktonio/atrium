@@ -28,7 +28,7 @@ flowchart LR
     hermes["Hermes (client)"]
   end
   subgraph mac["Mac (antons-macbook-pro)"]
-    edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr watcher (planned)"]
+    edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr watcher"]
     ollama["Ollama<br/>qwen3.8:27b, qwen3-embedding"]
     ow[("OpenWhispr DB<br/>read-only")]
     agents["Claude Code, Codex, T3"]
@@ -70,6 +70,7 @@ in a queue, depending on their privacy class.
 | Flow | Where it is described |
 |---|---|
 | Capture → suggestion → Notion task | [Edge app: a capture, end to end](components/edge.md#a-capture-end-to-end) |
+| OpenWhispr note → Inbox → Notion meeting page | [Calendars and meetings: meeting notes](components/calendar.md#meeting-notes) |
 | Any write to an external system | [Hub: write path](components/hub.md#write-path) |
 | Reads (`today`, `list_tasks`) | [Hub: read path](components/hub.md#read-path) |
 | Calendars: sync, writes, the Google projection | [Calendars and meetings](components/calendar.md) |

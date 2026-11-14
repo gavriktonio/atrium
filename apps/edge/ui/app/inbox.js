@@ -55,7 +55,7 @@ export function originOf(s) {
     const where = [o.app_name, o.window_title].filter(Boolean).join(" · ");
     return [ICON.capture, where ? `Captured from ${where}` : "Captured"];
   }
-  if (o.kind === "meeting") return [ICON.meeting, `Meeting note${s.kind === "meeting_note" ? "" : `: ${s.note?.title ?? ""}`}`.replace(/: $/, "")];
+  if (o.kind === "meeting") return [ICON.meeting, s.note ? `Meeting note · ${s.note.title}` : "From a meeting note"];
   if (o.kind === "email") return [ICON.mail, `Email${o.subject ? ` · ${o.subject}` : ""}${o.from ? ` · ${o.from}` : ""}`];
   return [ICON.agent, `Proposed by ${o.client}`];
 }
@@ -109,7 +109,7 @@ export function Quote({ s }) {
  * it is decided.
  * @typedef {Ctx & { drafts: Map<string, InboxAction>, edited: Map<string, Set<string>>, setDraft: (id: string, a: InboxAction, field: string) => void,
  *   accept: (s: InboxItem) => void, dismiss: (s: InboxItem) => void, snooze: (s: InboxItem, at: HTMLElement) => void,
- *   wake: (s: InboxItem) => void, handoffItem?: (s: InboxItem) => void, step: (s: InboxItem, step: "push"|"process") => void,
+ *   wake: (s: InboxItem) => void, handoffItem?: (s: InboxItem) => void, step: (s: InboxItem, step: "push"|"process", meeting?: string, fresh?: boolean) => void, meetings?: import("../types/views").MeetingItem[],
  *   calName?: (ref: string) => string }} InboxCtx
  */
 
@@ -223,7 +223,7 @@ function Actions({ s, ctx, keys }) {
           : html`<button class="step" onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.step(s, which); }}><span class="box"></span>${label}${k(key)}</button>`;
     const left = [!st.pushed_at && "push", !st.processed_at && "process"].filter(Boolean);
     return html`<div class="actions">
-      ${step("push", "Push to Notion", "Pushed to Notion", !!st.pushed_at, false, "P")}
+      ${step("push", s.note?.meeting ? "Push to Notion" : "Add to Notion", "Pushed to Notion", !!st.pushed_at, false, "P")}
       ${step("process", "Process", `Processed${st.made ? ` · ${st.made} ${pl(st.made, "item")}` : ""}`, !!st.processed_at, !!st.processing_since, "R")}
       <button class="btn quiet" onClick=${act(ctx.dismiss)}>Dismiss${k("E")}</button>${snooze}
       ${left.length === 1 && html`<span class="hint">Leaves the Inbox once it is ${left[0] === "push" ? "pushed" : "processed"}</span>`}
@@ -275,8 +275,11 @@ function Body({ s, ctx }) {
       </div>`;
   }
   const n = s.note;
-  return html`<div class="origin">${[n?.minutes && `${n.minutes} min`, n?.people?.join(", ")].filter(Boolean).join(" · ")}</div>
-    ${n?.summary && html`<div class="summary">${n.summary}</div>`}`;
+  return html`<div class="origin">${[n?.started_at && timeWords(n.started_at), n?.minutes && `${n.minutes} min`, n?.people?.join(", ")].filter(Boolean).join(" · ")}</div>
+    <div class="target"><span class="faint">${s.steps?.pushed_at ? "Pushed to" : "Goes to"}</span> ${n?.meeting
+      ? html`${ICON.meeting}${n.meeting_title ?? "its Notion entry"}`
+      : html`<span class="faint">no Notion entry yet; Add to Notion asks where</span>`}</div>
+    ${n?.summary && html`<div class="summary">${n.summary.replace(/^#+\s.*$/gm, "").trim()}</div>`}`;
 }
 
 /** One item as a card. @param {{ s: InboxItem, ctx: InboxCtx }} p */
@@ -473,8 +476,27 @@ export function ItemPane({ s, items, ctx, onClose }) {
       ${a.location ? html`<dt class="caps">Where</dt><dd>${a.location}</dd>` : null}
     </dl>`;
   } else if (s.kind === "meeting_note") {
-    form = html`<div class="caps faint">Two things to do with it</div><div class="hist">
-      <div><b>Push to Notion</b> adds the summary under “AI Summary” on the meeting's Notion page.</div>
+    const n = s.note;
+    const pushed = !!s.steps?.pushed_at;
+    // Other Notion entries that day, to push to instead.
+    const day = n?.started_at ? new Date(n.started_at).toDateString() : null;
+    const others = (ctx.meetings ?? []).filter((x) => x.ref.startsWith("notion:") && x.writable && x.ref !== n?.meeting && !x.all_day && day && new Date(x.start).toDateString() === day);
+    form = html`<div class="caps faint">The Notion entry</div>
+      <dl class="props">
+        <dt class="caps">${pushed ? "Pushed to" : "Goes to"}</dt>
+        <dd>${n?.meeting
+          ? html`${n.meeting_url ? html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (n.meeting_url))}>${n.meeting_title ?? "Its Notion page"}</button>` : n.meeting_title ?? n.meeting}`
+          : html`<span class="faint">No entry in Notion matches this meeting.</span>`}</dd>
+        ${n?.started_at && html`<dt class="caps">Recorded</dt><dd>${timeWords(n.started_at)}${n.minutes ? ` · ${n.minutes} min` : ""}</dd>`}
+        ${n?.people?.length ? html`<dt class="caps">With</dt><dd>${n.people.join(", ")}</dd>` : null}
+      </dl>
+      ${!pushed && html`<div class="sibs">
+        ${others.map((x) => html`<button class="sib" key=${x.ref} onClick=${() => ctx.step(s, "push", x.ref)}>
+          ${ICON.meeting}<span class="ell">Push to ${x.title}</span><span class="faint small">${timeWords(x.start)}</span></button>`)}
+        <button class="sib" onClick=${() => ctx.step(s, "push", undefined, true)}>${ICON.plus}<span class="ell">${n?.meeting ? "Add it to Notion as a new entry instead" : "Add it to Notion…"}</span></button>
+      </div>`}
+      <div class="caps faint">Two things to do with it</div><div class="hist">
+      <div><b>Push to Notion</b> adds the summary under “AI Summary” on the meeting's Notion page. Correct the summary in OpenWhispr first: it follows here until it is pushed.</div>
       <div><b>Process</b> has an agent read the note and add one item per action it finds, under this note.</div>
       <div>The note leaves the Inbox when both are ticked, or when you dismiss it.</div></div>`;
   }

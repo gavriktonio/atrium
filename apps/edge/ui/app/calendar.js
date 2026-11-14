@@ -677,21 +677,32 @@ export function Editable({ value, ro, id, onSave }) {
     }}></div>`;
 }
 
+/** `HH:MM` of an RFC 3339 time, on this device. @param {string} at */
+const hm = (at) => {
+  const d = new Date(at);
+  return hhmm(d.getHours() * 60 + d.getMinutes());
+};
+
 /**
- * The New entry sheet.
- * @param {{ calendars: CalendarInfo[], ctx: Ctx, day?: string, onClose: () => void, onAdded: (id: string, req: CreateMeetingRequest) => void }} p
+ * The New entry sheet. With `note` (a meeting note no Notion entry
+ * matched), it adds the meeting to a Notion calendar with the note's
+ * summary under "AI Summary", which pushes the note.
+ * @param {{ calendars: CalendarInfo[], ctx: Ctx, day?: string, note?: import("../types/views").InboxItem, onClose: () => void, onAdded: (id: string, req: CreateMeetingRequest) => void }} p
  */
-export function NewMeeting({ calendars, ctx, day, onClose, onAdded }) {
-  const writable = calendars.filter((c) => c.writable);
+export function NewMeeting({ calendars, ctx, day, note, onClose, onAdded }) {
+  const writable = calendars.filter((c) => c.writable && (!note || c.connector === "notion"));
   const preferred = writable.find((c) => c.ref === ctx.ui.calNew) ?? writable[0];
-  const [title, setTitle] = useState("");
+  const n = note?.note;
+  const from = n?.started_at ? hm(n.started_at) : "10:00";
+  const to = n?.started_at ? hm(new Date(Date.parse(n.started_at) + (n.minutes ?? 30) * 6e4).toISOString()) : "11:00";
+  const [title, setTitle] = useState(n?.title ?? "");
   const [calendar, setCalendar] = useState(preferred?.ref ?? "");
   const [allDay, setAllDay] = useState(false);
   const [date, setDate] = useState(day ?? ctx.m.today);
   const [endDate, setEndDate] = useState(day ?? ctx.m.today);
-  const [start, setStart] = useState("10:00");
-  const [end, setEnd] = useState("11:00");
-  const [kind, setKind] = useState(/** @type {EventKind|""} */ (""));
+  const [start, setStart] = useState(from);
+  const [end, setEnd] = useState(to);
+  const [kind, setKind] = useState(/** @type {EventKind|""} */ (note ? "meeting" : ""));
   const [project, setProject] = useState("");
   const [location, setLocation] = useState("");
   const [error, setError] = useState(/** @type {string|null} */ (null));
@@ -727,8 +738,13 @@ export function NewMeeting({ calendars, ctx, day, onClose, onAdded }) {
     if (project && fields.includes("project")) req.project = project;
     if (location.trim() && fields.includes("location")) req.location = location.trim();
     try {
-      const id = await api.createMeeting(req);
-      onAdded(id, req);
+      if (note) {
+        await api.pushNote(note.id, { create: req });
+        ctx.toast(`Added to Notion and pushed: ${short(req.title, 30)}`);
+      } else {
+        const id = await api.createMeeting(req);
+        onAdded(id, req);
+      }
       onClose();
     } catch (err) {
       setError(message(err));
@@ -737,8 +753,8 @@ export function NewMeeting({ calendars, ctx, day, onClose, onAdded }) {
   if (!writable.length) {
     return html`<div class="veil" onClick=${(/** @type {Event} */ e) => e.target === e.currentTarget && onClose()}>
       <div class="sheetbox">
-        <h3 class="sh">New entry</h3>
-        <span class="hint">None of your calendars can take new entries from this device: a calendar must be writable on the hub, and this device's token needs <code>meetings:write</code> for its account.</span>
+        <h3 class="sh">${note ? "Add the meeting to Notion" : "New entry"}</h3>
+        <span class="hint">None of your ${note ? "Notion " : ""}calendars can take new entries from this device: a calendar must be writable on the hub, and this device's token needs <code>meetings:write</code> for its account.</span>
         <div class="actions"><button class="btn" onClick=${onClose}>Close</button></div>
       </div>
     </div>`;
@@ -789,14 +805,16 @@ export function NewMeeting({ calendars, ctx, day, onClose, onAdded }) {
             <dd><input type="text" class="field" id="new-meeting-location" value=${location} placeholder="Room, address or link"
               onInput=${(/** @type {any} */ e) => setLocation(e.currentTarget.value)} /></dd>`}
         </dl>
-        <span class="hint">${cal?.connector === "notion"
+        <span class="hint">${note
+          ? `No Notion entry matched this meeting. It is added here, with the summary under “AI Summary”, in ${cal?.timezone ?? "the calendar's"} time.`
+          : cal?.connector === "notion"
           ? `Written to Notion in ${cal.timezone} time, then copied to Google.`
           : "Written to your Google calendar. Nobody is invited."}</span>
         ${error && html`<div class="err" role="alert">${error}</div>`}
         <div class="actions">
           <span class="hint khint" style="margin:0 auto 0 0">↵ add · esc close</span>
           <button type="button" class="btn quiet" onClick=${onClose}>Cancel</button>
-          <button class="btn primary" type="submit" disabled=${!title.trim() || !calendar}>Add entry</button>
+          <button class="btn primary" type="submit" disabled=${!title.trim() || !calendar}>${note ? "Add and push" : "Add entry"}</button>
         </div>
       </form>
     </div>`;

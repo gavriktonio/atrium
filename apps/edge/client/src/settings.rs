@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatSettings;
 use crate::handoff::HandoffSettings;
+use crate::openwhispr::MeetingNoteSettings;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -25,6 +26,8 @@ pub struct Settings {
     pub chat: ChatSettings,
     /// Handing tasks off to T3 (ADR 0023); its models and `t3` are `chat`'s.
     pub handoff: HandoffSettings,
+    /// The OpenWhispr watcher: meeting notes into the Inbox (M5).
+    pub meeting_notes: MeetingNoteSettings,
 }
 
 impl Default for Settings {
@@ -36,6 +39,7 @@ impl Default for Settings {
             selection_chars: 10_000,
             chat: ChatSettings::default(),
             handoff: HandoffSettings::default(),
+            meeting_notes: MeetingNoteSettings::default(),
         }
     }
 }
@@ -55,6 +59,8 @@ selection_chars: 10000
 #   t3: { command: ~/.t3/bin/t3, project: ~/Atrium/chats }
 # Hand off (H on a task) uses the same models and t3; handoff.targets maps a
 # project to its repository (Settings → Capture and keys → Hand off to T3).
+# meeting_notes: finished OpenWhispr notes go to the Inbox (read-only).
+#   Defaults: { enabled: true, db: ~/Library/Application Support/open-whispr/transcriptions.db }
 chat:
   hotkey: Ctrl+Alt+C
 ";

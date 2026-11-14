@@ -470,36 +470,129 @@ impl Store {
         Ok(n == 1)
     }
 
-    /// Hands a ready item off; false if it is not ready.
+    /// Hands a ready item off; false if it is not ready. A suggestion
+    /// leaves the Inbox; a meeting note stays, being processed, unless it
+    /// is processed or being processed already.
     pub fn hand_off(&self, id: Uuid, h: &ItemHandoff) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
             "UPDATE inbox_items SET state = 'processing', handoff = ?2, returned = NULL,
                  snoozed_until = NULL
-             WHERE id = ?1 AND state = 'ready'",
+             WHERE id = ?1 AND state = 'ready' AND kind = 'suggestion'",
             params![id.to_string(), serde_json::to_string(h)?],
         )?;
-        Ok(n == 1)
+        if n == 1 {
+            return Ok(true);
+        }
+        let started = self.edit_note(id, |item| {
+            let steps = item.steps.get_or_insert_with(NoteSteps::default);
+            if item.state != ItemState::Ready
+                || steps.processed_at.is_some()
+                || steps.processing_since.is_some()
+            {
+                return false;
+            }
+            steps.processing_since = Some(h.at);
+            item.handoff = Some(h.clone());
+            item.returned = None;
+            item.snoozed_until = None;
+            true
+        })?;
+        Ok(started.is_some_and(|(done, _)| done))
     }
 
     /// Gives a handed-off item back to the Inbox; false if it is not being
-    /// processed.
+    /// processed. A note being processed stops being processed.
     pub fn give_back(&self, id: Uuid, reason: &str) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
             "UPDATE inbox_items SET state = 'ready', returned = ?2
              WHERE id = ?1 AND state = 'processing'",
             params![id.to_string(), reason],
         )?;
-        Ok(n == 1)
+        if n == 1 {
+            return Ok(true);
+        }
+        let stopped = self.edit_note(id, |item| {
+            let Some(steps) = item.steps.as_mut().filter(|s| s.processing_since.is_some()) else {
+                return false;
+            };
+            if item.state != ItemState::Ready {
+                return false;
+            }
+            steps.processing_since = None;
+            item.returned = Some(reason.to_owned());
+            true
+        })?;
+        Ok(stopped.is_some_and(|(done, _)| done))
     }
 
-    /// Replaces a note's steps.
-    #[allow(dead_code, reason = "for the meeting-note steps (M5)")]
-    pub fn set_steps(&self, id: Uuid, steps: &NoteSteps) -> anyhow::Result<()> {
-        self.db.conn()?.execute(
-            "UPDATE inbox_items SET steps = ?2 WHERE id = ?1",
-            params![id.to_string(), serde_json::to_string(steps)?],
+    /// Changes a meeting note and its steps in one transaction: `edit`
+    /// gets the item (title, note, steps, handoff, returned), and returns
+    /// false to leave it as it was. None if it is not a meeting note.
+    pub fn edit_note(
+        &self,
+        id: Uuid,
+        edit: impl FnOnce(&mut InboxItem) -> bool,
+    ) -> anyhow::Result<Option<(bool, Row)>> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let raw = tx
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM inbox_items WHERE id = ?1"),
+                [id.to_string()],
+                read_row,
+            )
+            .optional()?;
+        let Some(row) = raw.map(decode).transpose()? else {
+            return Ok(None);
+        };
+        if row.item.kind != ItemKind::MeetingNote {
+            return Ok(None);
+        }
+        let mut item = row.item.clone();
+        if !edit(&mut item) {
+            return Ok(Some((false, row)));
+        }
+        let content = Content {
+            title: item.title.clone(),
+            action: None,
+            note: item.note.clone(),
+            source: item.source.clone(),
+            guesses: item.guesses.clone(),
+        };
+        tx.execute(
+            "UPDATE inbox_items SET body = ?2, steps = ?3, handoff = ?4, returned = ?5,
+                 snoozed_until = ?6
+             WHERE id = ?1",
+            params![
+                id.to_string(),
+                serde_json::to_string(&content)?,
+                json(&item.steps)?,
+                json(&item.handoff)?,
+                item.returned,
+                item.snoozed_until.map(|t| t.to_rfc3339()),
+            ],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(Some((
+            true,
+            Row {
+                item,
+                guess: row.guess,
+                outbox_id: row.outbox_id,
+            },
+        )))
+    }
+
+    /// How many suggestions with `source_key` were added at `since` or
+    /// later: what processing a note made.
+    pub fn made_since(&self, source_key: &str, since: DateTime<Utc>) -> anyhow::Result<u32> {
+        let n: i64 = self.db.conn()?.query_row(
+            "SELECT count(*) FROM inbox_items
+             WHERE source_key = ?1 AND kind = 'suggestion' AND created_at >= ?2",
+            params![source_key, since.to_rfc3339()],
+            |r| r.get(0),
+        )?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     /// Ready items whose snooze ended in `(after, until]`.

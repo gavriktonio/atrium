@@ -404,6 +404,7 @@ dependencies = [
  "axum",
  "chrono",
  "futures-util",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml_ng",

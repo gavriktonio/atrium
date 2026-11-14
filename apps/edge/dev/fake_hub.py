@@ -510,6 +510,24 @@ def extra_items():
                                 "end": f"{day(4)}T11:00:00+00:00", "attendees": []},
                      "source": EMAIL, "source_key": "email:personal:m-lease", "guesses": [], "state": "ready",
                      "added_by": "rules", "created_at": now()}
+        # Two meeting notes: yesterday's standup, matched to its entry, and
+        # a call no calendar has.
+        standup = next(m for m in MEETINGS.values() if m["title"] == "Northwind standup" and m["start"] == at(-1, 9, 30))
+        for note_id, title, start, meeting in (
+            ("note-2", "Northwind standup", at(-1, 9, 31), standup),
+            ("note-3", "Call with the plumber", at(-1, 17, 0), None),
+        ):
+            nid = str(uuid.uuid4())
+            EXTRA[nid] = {"id": nid, "kind": "meeting_note", "title": title,
+                          "note": {"note_id": note_id, "title": title, "started_at": start, "minutes": 14,
+                                   "people": ["Sam", "Priya"] if meeting else [],
+                                   "meeting": meeting and meeting["ref"], "meeting_title": meeting and meeting["title"],
+                                   "meeting_url": meeting and meeting["url"],
+                                   "summary": "## Outcome\n\n- Ship the release on Thursday\n- Sam sends the berth prices by Friday"},
+                          "source": {"kind": "meeting", "note_id": note_id, "event_id": None},
+                          "source_key": f"note:{note_id}", "guesses": [], "state": "ready",
+                          "steps": {"pushed_at": None, "processing_since": None, "processed_at": None, "made": 0},
+                          "added_by": "edge", "created_at": now()}
         ref = list(TASKS)[0]
         ch = str(uuid.uuid4())
         EXTRA[ch] = {"id": ch, "kind": "suggestion", "title": TASKS[ref]["title"],
@@ -1257,10 +1275,34 @@ class Hub(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/v1/inbox/([0-9a-f-]+)/(accept|dismiss|snooze|handoff|push|process)", p)
         if m:
             iid, verb = m.groups()
-            if verb in ("push", "process"):
-                return self.error(501, "meeting notes come with Meeting notes (M5)")
             s = SUGGESTIONS.get(iid)
             x = EXTRA.get(iid)
+            if x and x["kind"] == "meeting_note" and verb in ("push", "process", "handoff"):
+                req, steps, note = self.body(), x["steps"], x["note"]
+                if verb == "push":
+                    create = req.get("create")
+                    if create:
+                        t = times(create) or times({"start": note["started_at"], "end": None})
+                        start, end, all_day, first, last = t
+                        ref = add_meeting(create.get("title") or note["title"], create["calendar"], start, end,
+                                          kind=create.get("kind"), project=create.get("project"))
+                        meetings_changed(ref)
+                        note["meeting"] = ref
+                    elif req.get("meeting"):
+                        note["meeting"] = req["meeting"]
+                    if not note.get("meeting"):
+                        return self.error(409, "no Notion entry matches this note: choose one, or add it to Notion")
+                    note["meeting_title"] = MEETINGS[note["meeting"]]["title"]
+                    note["meeting_url"] = MEETINGS[note["meeting"]]["url"]
+                    steps["pushed_at"] = now()
+                else:
+                    if steps["processing_since"] or steps["processed_at"]:
+                        return self.error(409, "an agent is processing the note already")
+                    steps["processing_since"] = now()
+                if steps["pushed_at"] and steps["processed_at"]:
+                    x["state"] = "done"
+                inbox_changed(iid, x["state"])
+                return self.send_json(x)
             if verb == "snooze":
                 until = self.body().get("until")
                 (s if s else x or {})["snoozed_until"] = until

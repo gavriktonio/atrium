@@ -317,15 +317,12 @@ async fn run(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
             d.refresh_inbox().await;
             json!(item)
         }
-        "dash_note_step" => {
+        "dash_push_note" => {
             let c = app.hub.get().ok_or("not paired")?;
             let id: Uuid = arg(a, "item")?;
-            let step: String = arg(a, "step")?;
-            let r = if step == "push" {
-                c.push_note(id).await
-            } else {
-                c.process_note(id).await
-            };
+            let req: atrium_core::inbox::PushNoteRequest = arg(a, "request")?;
+            let r = c.push_note(id, &req).await;
+            d.refresh_inbox().await;
             json!(r.map_err(|e| e.to_string())?)
         }
         "dash_handoff_item" => {

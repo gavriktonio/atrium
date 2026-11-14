@@ -362,7 +362,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Apply an item handed off to you, with the changes the user asked for in their comment; nothing else
+         * Apply an item handed off to you, with the changes the user asked for in their comment; nothing else. A meeting note you processed is completed without an action, once its items are added
          * @description Scope: `inbox:add`. Effect: external.
          */
         post: operations["inbox.complete"];
@@ -402,7 +402,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it
+         * Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it. On a meeting note, the same as `inbox.process_note`
          * @description Scope: `inbox:review`. Effect: local.
          */
         post: operations["inbox.handoff"];
@@ -442,7 +442,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Have an agent read a meeting note and add one item per action it finds (comes with Meeting notes: 501 until then)
+         * Record the agent thread processing a meeting note: the agent adds one item per action under the note, then completes it with `inbox.complete` (or returns it)
          * @description Scope: `inbox:review`. Effect: local.
          */
         post: operations["inbox.process_note"];
@@ -462,7 +462,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Push a meeting note's summary to Notion, under AI Summary (comes with Meeting notes: 501 until then)
+         * Push a meeting note's summary to Notion, under AI Summary: on the entry it matched, another one, or a new entry for a meeting Notion doesn't have (through the outbox)
          * @description Scope: `inbox:review`. Effect: external.
          */
         post: operations["inbox.push_note"];
@@ -1717,6 +1717,9 @@ export interface components {
              * @default null
              */
             meeting: string | null;
+            /** @description That entry's title and page, for showing it without the entry. */
+            meeting_title?: string | null;
+            meeting_url?: string | null;
             /**
              * Format: uint32
              * @default null
@@ -1778,6 +1781,8 @@ export interface components {
              * @default null
              */
             pushed_at: string | null;
+            /** @description The Notion page the summary went to. */
+            pushed_to?: string | null;
         };
         Origin: components["schemas"]["CapturePayload"] | {
             event_id?: string | null;
@@ -1921,6 +1926,24 @@ export interface components {
             type: string;
             /** @description Whether `properties` in a task write can set it. */
             writable: boolean;
+        };
+        /**
+         * @description `POST /v1/inbox/{id}/push`: where the note's summary goes. Neither
+         *     field: the entry the note matched.
+         */
+        PushNoteRequest: {
+            /**
+             * @description A new entry in a Notion calendar, for a meeting Notion doesn't have:
+             *     the summary becomes its body. Its `body` and `idempotency_key` are
+             *     the hub's.
+             * @default null
+             */
+            create: components["schemas"]["CreateMeetingRequest"] | null;
+            /**
+             * @description Another Notion entry than the one matched (a meeting ref).
+             * @default null
+             */
+            meeting: string | null;
         };
         /** @description `POST /v1/inbox/{id}/return`. */
         ReturnItemRequest: {
@@ -3352,7 +3375,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InboxHandoffRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {
@@ -3384,7 +3411,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushNoteRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

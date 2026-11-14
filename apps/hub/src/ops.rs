@@ -26,8 +26,8 @@ use atrium_core::api::{
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, InboxListQuery, ReturnItemRequest, SkipEmailRequest,
-    SkippedEmail, SkippedQuery, SnoozeRequest,
+    InboxHandoffRequest, InboxItem, InboxListQuery, PushNoteRequest, ReturnItemRequest,
+    SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -483,7 +483,7 @@ pub const OPS: &[Op] = &[
             "inbox:add",
             External,
             Json(s::<InboxDecision>),
-            "Apply an item handed off to you, with the changes the user asked for in their comment; nothing else",
+            "Apply an item handed off to you, with the changes the user asked for in their comment; nothing else. A meeting note you processed is completed without an action, once its items are added",
         ),
         s::<CompleteItemRequest>,
     ),
@@ -516,7 +516,7 @@ pub const OPS: &[Op] = &[
             "inbox:review",
             Local,
             Json(s::<InboxItem>),
-            "Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it",
+            "Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it. On a meeting note, the same as `inbox.process_note`",
         ),
         s::<InboxHandoffRequest>,
     ),
@@ -544,23 +544,29 @@ pub const OPS: &[Op] = &[
         ),
         s::<ReturnItemRequest>,
     ),
-    op(
-        "inbox.push_note",
-        Post,
-        "/v1/inbox/{id}/push",
-        "inbox:review",
-        External,
-        Json(s::<InboxItem>),
-        "Push a meeting note's summary to Notion, under AI Summary (comes with Meeting notes: 501 until then)",
+    body(
+        op(
+            "inbox.push_note",
+            Post,
+            "/v1/inbox/{id}/push",
+            "inbox:review",
+            External,
+            Json(s::<InboxItem>),
+            "Push a meeting note's summary to Notion, under AI Summary: on the entry it matched, another one, or a new entry for a meeting Notion doesn't have (through the outbox)",
+        ),
+        s::<PushNoteRequest>,
     ),
-    op(
-        "inbox.process_note",
-        Post,
-        "/v1/inbox/{id}/process",
-        "inbox:review",
-        Local,
-        Json(s::<InboxItem>),
-        "Have an agent read a meeting note and add one item per action it finds (comes with Meeting notes: 501 until then)",
+    body(
+        op(
+            "inbox.process_note",
+            Post,
+            "/v1/inbox/{id}/process",
+            "inbox:review",
+            Local,
+            Json(s::<InboxItem>),
+            "Record the agent thread processing a meeting note: the agent adds one item per action under the note, then completes it with `inbox.complete` (or returns it)",
+        ),
+        s::<InboxHandoffRequest>,
     ),
     query(
         op(
@@ -931,8 +937,6 @@ mod tests {
                         o.id,
                         "suggestions.dismiss"
                             | "inbox.dismiss"
-                            | "inbox.push_note"
-                            | "inbox.process_note"
                             | "inbox.promote"
                             | "meetings.delete"
                             | "tasks.delete"

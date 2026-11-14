@@ -190,7 +190,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(dashboard::State {
         dash: dash.clone(),
         hub: hub.clone(),
-        settings: settings_path,
+        settings: settings_path.clone(),
         data_dir: data_dir.clone(),
         options: options_path.clone(),
         prefs,
@@ -200,6 +200,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     widget::setup(app.handle(), &data_dir);
     #[cfg(desktop)]
     machine::setup(app.handle(), &data_dir);
+    // OpenWhispr's meeting notes into the Inbox, where it is installed.
+    #[cfg(desktop)]
+    if let Ok(home) = app.path().home_dir() {
+        tauri::async_runtime::spawn(atrium_edge_client::openwhispr::run(
+            hub.clone(),
+            settings_path.clone(),
+            data_dir.clone(),
+            home,
+        ));
+    }
 
     #[cfg(desktop)]
     {
@@ -286,7 +296,7 @@ pub fn run() {
         dashboard::dash_snooze,
         dashboard::dash_skipped,
         dashboard::dash_promote,
-        dashboard::dash_note_step,
+        dashboard::dash_push_note,
         dashboard::dash_quick_add,
         dashboard::dash_connection,
         dashboard::dash_form_options,
@@ -324,7 +334,7 @@ pub fn run() {
         dashboard::dash_snooze,
         dashboard::dash_skipped,
         dashboard::dash_promote,
-        dashboard::dash_note_step,
+        dashboard::dash_push_note,
         dashboard::dash_quick_add,
         dashboard::dash_connection,
         dashboard::dash_form_options,

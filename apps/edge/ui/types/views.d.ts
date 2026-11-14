@@ -73,6 +73,8 @@ export type InboxItem = Omit<S["InboxItem"], "action" | "source"> & {
 export type ItemHandoff = S["ItemHandoff"];
 export type SkippedEmail = S["SkippedEmail"];
 export type NoteSteps = S["NoteSteps"];
+/** inbox.push_note: the entry it matched (neither), another one, or a new one. */
+export type PushNoteRequest = { meeting?: string | null; create?: CreateMeetingRequest | null };
 
 /** A suggestion as the hub sends it: the draft carries the `action` tag. */
 export type Suggestion = Omit<S["Suggestion"], "action" | "origin"> & {
@@ -219,6 +221,8 @@ export type EdgeSettings = {
     t3: { command: string; project: string; default_model: string };
   };
   handoff: { targets: HandoffTarget[]; no_project: string; roots: string[] };
+  /** The OpenWhispr watcher (M5). */
+  meeting_notes?: { enabled: boolean; db: string };
 };
 
 /** Where one project's tasks run when handed off (`handoff.targets`). */

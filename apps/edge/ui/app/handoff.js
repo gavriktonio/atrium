@@ -37,6 +37,7 @@ const MODES = [
 export function Handoff({ task, item, ctx, onClose, onStarted }) {
   const { m } = ctx;
   const t = task ?? /** @type {TaskItem} */ ({ ref: "", title: item?.title ?? "", project: projectOfItem(m, item) });
+  const isNote = item?.kind === "meeting_note";
   const P = m.project(t.project);
   const [info, setInfo] = useState(/** @type {HandoffMachines|null} */ (null));
   const [machineId, setMachineId] = useState("");
@@ -119,9 +120,9 @@ export function Handoff({ task, item, ctx, onClose, onStarted }) {
           start();
         }
       }}>
-      <div class="hh"><span class="caps faint">Hand off to T3</span>
+      <div class="hh"><span class="caps faint">${isNote ? "Process with an agent in T3" : "Hand off to T3"}</span>
         <b class="ell">${t.title || "Untitled"}</b>
-        <span class="faint small"><${PMark} m=${m} id=${t.project} /> ${item ? `Inbox item · ${t.project ? P.name : "no project"}` : t.project ? P.name : "No project"}${t.key ? ` · ${t.key}` : ""}</span></div>
+        <span class="faint small"><${PMark} m=${m} id=${t.project} /> ${isNote ? "Meeting note" : item ? `Inbox item · ${t.project ? P.name : "no project"}` : t.project ? P.name : "No project"}${t.key ? ` · ${t.key}` : ""}</span></div>
       <dl class="props">
         <dt class="caps">Machine</dt>
         <dd><div class="seg">${(info?.machines ?? []).map((x) => html`<button key=${x.id} class=${x.id === machineId ? "on" : ""} aria-pressed=${x.id === machineId} disabled=${!x.online}
@@ -135,11 +136,13 @@ export function Handoff({ task, item, ctx, onClose, onStarted }) {
         <dt class="caps">Where</dt>
         <dd class="small">${where}</dd>`}
       </dl>
-      ${item && html`<div class="caps faint">What should change</div>`}
-      <textarea class="mdedit" id="ho-note" rows="3" placeholder=${item ? "e.g. Make it due Thursday, and put the address in the notes" : "A note for the agent (optional)"} value=${note}
+      ${item && html`<div class="caps faint">${isNote ? "Anything to look out for" : "What should change"}</div>`}
+      <textarea class="mdedit" id="ho-note" rows="3" placeholder=${isNote ? "e.g. Only my actions, not the team's (optional)" : item ? "e.g. Make it due Thursday, and put the address in the notes" : "A note for the agent (optional)"} value=${note}
         ref=${(/** @type {HTMLTextAreaElement|null} */ el) => el && !el.dataset.f && ((el.dataset.f = "1"), el.focus())}
         onInput=${(/** @type {any} */ e) => setNote(e.currentTarget.value)}></textarea>
-      <div class="hint">${item
+      <div class="hint">${isNote
+        ? "An agent reads the note and adds one item per action under it, then ticks Process. The note stays in the Inbox; follow the agent in T3."
+        : item
         ? "An agent applies this item with the changes you ask for, then marks it done. It leaves the Inbox once the thread has started; follow it in T3."
         : "The agent gets the task and its notes, asks its questions in the thread, and asks you before it marks the task done. The task is set in progress."}${machine && !here ? ` ${machine.label} starts it; you get a note when it has.` : ""}</div>
       ${error && html`<div class="err" role="alert">${error}</div>`}

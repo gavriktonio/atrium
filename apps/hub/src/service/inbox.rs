@@ -14,8 +14,9 @@ use atrium_core::api::{
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, InboxListQuery, ItemHandoff, ItemKind, ItemState, NoteSteps,
-    ReturnItemRequest, SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
+    InboxHandoffRequest, InboxItem, InboxListQuery, ItemHandoff, ItemKind, ItemState, MeetingNote,
+    NOTE_MINUTES, NoteSteps, PushNoteRequest, ReturnItemRequest, SkipEmailRequest, SkippedEmail,
+    SkippedQuery, SnoozeRequest, match_meeting,
 };
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
@@ -44,8 +45,16 @@ const SKIPPED_DAYS: i64 = 30;
 const WAKE_EVERY: Duration = Duration::from_secs(60);
 
 /// The account an item is about: its task's database's, its draft's (or
-/// its project's), or its calendar's. None when none resolves.
+/// its project's), its calendar's, or a note's meeting's. None when none
+/// resolves.
 pub fn item_account(reg: &Registry, item: &InboxItem) -> Option<String> {
+    if let Some(n) = &item.note {
+        return n
+            .meeting
+            .as_deref()
+            .and_then(atrium_core::api::parse_meeting_ref)
+            .map(|s| s.container.account);
+    }
     match item.action.as_ref()? {
         Action::CreateTask(d) => d
             .target
@@ -269,6 +278,9 @@ pub fn add(api: &Api, p: &Principal, req: AddInboxItemRequest) -> Result<InboxIt
     if let Some(k) = &key
         && let Some(row) = api.inbox.by_key(k)?
     {
+        if let (ItemKind::MeetingNote, Some(note)) = (row.item.kind, req.note) {
+            return refresh_note(api, p, row, note, req.title);
+        }
         return Ok(view(&reg, row.item));
     }
     let (kind, action, note) = match (req.action, req.note) {
@@ -277,10 +289,9 @@ pub fn add(api: &Api, p: &Principal, req: AddInboxItemRequest) -> Result<InboxIt
             Some(check_action(api, p, &reg, a)?),
             None,
         ),
-        (None, Some(n)) => {
-            if n.note_id.trim().is_empty() {
-                return bad("a meeting note needs its `note_id`");
-            }
+        (None, Some(mut n)) => {
+            check_note(&n)?;
+            find_meeting(api, p, &mut n)?;
             (ItemKind::MeetingNote, None, Some(n))
         }
         _ => return bad("give one `action` (a suggestion) or a `note` (a meeting note)"),
@@ -292,8 +303,19 @@ pub fn add(api: &Api, p: &Principal, req: AddInboxItemRequest) -> Result<InboxIt
             note_id: note.as_ref().map(|n| n.note_id.clone()).unwrap_or_default(),
             event_id: note.as_ref().and_then(|n| n.meeting.clone()),
         },
-        None => Origin::Agent {
-            client: p.name.clone(),
+        // What an agent found processing a note shows under the note.
+        None => match req
+            .source_key
+            .as_deref()
+            .and_then(|k| k.strip_prefix("note:"))
+        {
+            Some(n) if !n.trim().is_empty() => Origin::Meeting {
+                note_id: n.trim().to_owned(),
+                event_id: None,
+            },
+            _ => Origin::Agent {
+                client: p.name.clone(),
+            },
         },
     };
     let title = match &note {
@@ -385,13 +407,13 @@ pub fn snooze(api: &Api, p: &Principal, id: Uuid, req: SnoozeRequest) -> Result<
     Ok(view(&reg, item))
 }
 
+/// Hands a suggestion off, or has an agent process a note (the note stays
+/// in the Inbox).
 pub fn handoff(api: &Api, p: &Principal, id: Uuid, req: InboxHandoffRequest) -> Result<InboxItem> {
     p.require(&Scope::InboxReview)?;
     let reg = api.registry();
     let row = visible_row(api, p, id)?;
-    if row.item.kind != ItemKind::Suggestion {
-        return bad("only a suggestion can be handed off");
-    }
+    check_processable(&row.item)?;
     let h = ItemHandoff {
         comment: req.comment.trim().to_owned(),
         thread_id: req.thread_id.filter(|t| !t.trim().is_empty()),
@@ -405,12 +427,33 @@ pub fn handoff(api: &Api, p: &Principal, id: Uuid, req: InboxHandoffRequest) -> 
         return bad(format!("the comment is over {MAX_NOTES} characters"));
     }
     if !api.inbox.hand_off(id, &h)? {
-        return Err(not_open(&row.item));
+        return Err(check_processable(&row.item)
+            .err()
+            .unwrap_or_else(|| not_open(&row.item)));
     }
     tracing::info!(item = %id, by = %p.name, "inbox item handed off");
     let item = visible_row(api, p, id)?.item;
     announce(api, &reg, &item, false);
     Ok(view(&reg, item))
+}
+
+/// Whether an item can be handed off now: a ready suggestion, or a ready
+/// note not processed or being processed.
+fn check_processable(item: &InboxItem) -> Result<()> {
+    if item.state != ItemState::Ready {
+        return Err(not_open(item));
+    }
+    let steps = item.steps.clone().unwrap_or_default();
+    match item.kind {
+        ItemKind::Suggestion => Ok(()),
+        ItemKind::MeetingNote if steps.processed_at.is_some() => {
+            Err(Error::Conflict("the note is processed already".into()))
+        }
+        ItemKind::MeetingNote if steps.processing_since.is_some() => Err(Error::Conflict(
+            "an agent is processing the note already".into(),
+        )),
+        ItemKind::MeetingNote => Ok(()),
+    }
 }
 
 /// Asks a machine to hand an item off (ADR 0025, 0030): it starts the T3
@@ -424,12 +467,7 @@ pub fn request_handoff(
 ) -> Result<HandoffJob> {
     p.require(&Scope::InboxReview)?;
     let row = visible_row(api, p, id)?;
-    if row.item.kind != ItemKind::Suggestion {
-        return bad("only a suggestion can be handed off");
-    }
-    if row.item.state != ItemState::Ready {
-        return Err(not_open(&row.item));
-    }
+    check_processable(&row.item)?;
     req.repo = None;
     let machine = super::handoff::check_job(api, &mut req)?;
     let account = item_account(&api.registry(), &row.item).unwrap_or_default();
@@ -520,6 +558,15 @@ pub async fn complete(
     req: CompleteItemRequest,
 ) -> Result<InboxDecision> {
     p.require(&Scope::InboxAdd)?;
+    let (a, p_) = (api.clone(), p.clone());
+    let row = db::blocking(move || visible_row(&a, &p_, id)).await?;
+    if row.item.kind == ItemKind::MeetingNote {
+        if req.action.is_some() {
+            return bad("a note is completed without an action: add one item per action first");
+        }
+        let (a, p_) = (api.clone(), p.clone());
+        return db::blocking(move || note_processed(&a, &p_, row)).await;
+    }
     apply(api, p, id, ItemState::Processing, req.action).await
 }
 
@@ -783,19 +830,296 @@ async fn decided(api: &Arc<Api>, p: &Principal, row: Row) -> Result<InboxDecisio
     })
 }
 
-/// Push to Notion and Process come with Meeting notes (M5).
-pub fn push_note(_api: &Api, p: &Principal, _id: Uuid) -> Result<InboxItem> {
-    p.require(&Scope::InboxReview)?;
-    Err(Error::NotImplemented(
-        "pushing a meeting note to Notion comes with Meeting notes (M5)".into(),
-    ))
+// ---- Meeting notes ----
+
+/// The heading a note's summary goes under on its Notion page.
+const SUMMARY_HEADING: &str = "AI Summary";
+/// The longest summary, in characters.
+const MAX_SUMMARY: usize = 50_000;
+
+fn check_note(n: &MeetingNote) -> Result<()> {
+    if n.note_id.trim().is_empty() {
+        return bad("a meeting note needs its `note_id`");
+    }
+    if n.summary.chars().count() > MAX_SUMMARY {
+        return bad(format!("the summary is over {MAX_SUMMARY} characters"));
+    }
+    if n.people.len() > 100 {
+        return bad("a note names at most 100 people");
+    }
+    Ok(())
 }
 
-pub fn process_note(_api: &Api, p: &Principal, _id: Uuid) -> Result<InboxItem> {
+/// Fills in the calendar entry a note was recorded in, when it names none
+/// (or one no longer cached): the Notion entry its time overlaps most,
+/// among those `p` may read.
+fn find_meeting(api: &Api, p: &Principal, note: &mut MeetingNote) -> Result<()> {
+    let Some(start) = note.started_at else {
+        return Ok(());
+    };
+    let end =
+        start + chrono::Duration::minutes(i64::from(note.minutes.unwrap_or(NOTE_MINUTES).max(1)));
+    let entries = super::meetings::entries_between(api, p, start, end)?;
+    if let Some(r) = &note.meeting
+        && let Some(e) = entries.iter().find(|e| e.meeting_ref == *r)
+    {
+        note.meeting_title = Some(e.title.clone());
+        note.meeting_url = e.url.clone();
+        return Ok(());
+    }
+    let found = match_meeting(note, &entries);
+    note.meeting = found.map(|e| e.meeting_ref.clone());
+    note.meeting_title = found.map(|e| e.title.clone());
+    note.meeting_url = found.and_then(|e| e.url.clone());
+    Ok(())
+}
+
+/// A note added again by the watcher, after it was edited in OpenWhispr:
+/// its title, summary, people and length follow until it is pushed, and a
+/// note that matched no entry looks again.
+fn refresh_note(
+    api: &Api,
+    p: &Principal,
+    row: Row,
+    mut note: MeetingNote,
+    title: Option<String>,
+) -> Result<InboxItem> {
+    let reg = api.registry();
+    let pushed = row
+        .item
+        .steps
+        .as_ref()
+        .is_some_and(|s| s.pushed_at.is_some());
+    if row.item.state != ItemState::Ready || pushed {
+        return Ok(view(&reg, row.item));
+    }
+    check_note(&note)?;
+    let old = row.item.note.clone().unwrap_or_default();
+    // The entry stays as matched (or as chosen) unless there was none.
+    note.meeting = note.meeting.or(old.meeting.clone());
+    note.meeting_title = old.meeting_title.clone();
+    note.meeting_url = old.meeting_url.clone();
+    if note.meeting.is_none() {
+        find_meeting(api, p, &mut note)?;
+    }
+    let title = title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| note.title.trim().to_owned());
+    if title.is_empty() || title.chars().count() > MAX_TITLE {
+        return bad(format!("the title is empty or over {MAX_TITLE} characters"));
+    }
+    let same = serde_json::to_value(&note).ok() == serde_json::to_value(&old).ok()
+        && title == row.item.title;
+    if same {
+        return Ok(view(&reg, row.item));
+    }
+    let edited = api.inbox.edit_note(row.item.id, |item| {
+        if item.steps.as_ref().is_some_and(|s| s.pushed_at.is_some()) {
+            return false;
+        }
+        item.title = title;
+        item.note = Some(note);
+        true
+    })?;
+    let Some((changed, row)) = edited else {
+        return Err(Error::NotFound(format!("no inbox item {}", row.item.id)));
+    };
+    if changed {
+        announce(api, &reg, &row.item, false);
+    }
+    Ok(view(&reg, row.item))
+}
+
+/// The note item `id`, if `p` may see it and it is still open.
+fn open_note(api: &Api, p: &Principal, id: Uuid) -> Result<Row> {
+    let row = visible_row(api, p, id)?;
+    if row.item.kind != ItemKind::MeetingNote {
+        return bad("only a meeting note is pushed or processed");
+    }
+    if row.item.state != ItemState::Ready {
+        return Err(not_open(&row.item));
+    }
+    Ok(row)
+}
+
+/// A note with both steps ticked is done.
+fn done_if_both(api: &Api, p: &Principal, row: Row) -> Result<InboxItem> {
+    let both = row
+        .item
+        .steps
+        .as_ref()
+        .is_some_and(|s| s.pushed_at.is_some() && s.processed_at.is_some());
+    let id = row.item.id;
+    if both {
+        api.inbox
+            .transition(id, &[ItemState::Ready], ItemState::Done, &p.name)?;
+    }
+    let item = visible_row(api, p, id)?.item;
+    announce(api, &api.registry(), &item, false);
+    Ok(view(&api.registry(), item))
+}
+
+/// Push to Notion: the note's summary goes under "AI Summary" on the
+/// Notion entry it matched (or the one chosen), or becomes the body of a
+/// new entry for a meeting Notion doesn't have. Pushing again reports the
+/// first push.
+pub async fn push_note(
+    api: &Arc<Api>,
+    p: &Principal,
+    id: Uuid,
+    req: PushNoteRequest,
+) -> Result<InboxItem> {
     p.require(&Scope::InboxReview)?;
-    Err(Error::NotImplemented(
-        "processing a meeting note comes with Meeting notes (M5)".into(),
-    ))
+    let (a, p_) = (api.clone(), p.clone());
+    let row = db::blocking(move || open_note(&a, &p_, id)).await?;
+    if row
+        .item
+        .steps
+        .as_ref()
+        .is_some_and(|s| s.pushed_at.is_some())
+    {
+        return Ok(view(&api.registry(), row.item));
+    }
+    let mut note = row.item.note.clone().unwrap_or_default();
+    let summary = note.summary.trim().to_owned();
+    if summary.is_empty() {
+        return bad("the note has no summary yet: write or generate it in OpenWhispr first");
+    }
+    let key = format!("inbox:{id}:push");
+    let written = match (req.create, req.meeting) {
+        (Some(_), Some(_)) => return bad("give `meeting` or `create`, not both"),
+        (Some(mut c), None) => {
+            match parse_database_ref(&c.calendar) {
+                Some(cal) if cal.connector == atrium_notion::client::CONNECTOR_ID => {}
+                Some(_) => return bad("the summary goes to Notion: choose a Notion calendar"),
+                None => {
+                    return bad(
+                        "give `create.calendar`: a Notion calendar ref from calendar.status",
+                    );
+                }
+            }
+            if c.title.trim().is_empty() {
+                c.title = note.title.clone();
+            }
+            if c.start.is_none()
+                && c.date.is_none()
+                && let Some(start) = note.started_at
+            {
+                let minutes = i64::from(note.minutes.unwrap_or(NOTE_MINUTES).max(1));
+                c.start = Some(start.fixed_offset());
+                c.end = Some((start + chrono::Duration::minutes(minutes)).fixed_offset());
+            }
+            c.body = Some(format!("## {SUMMARY_HEADING}\n\n{summary}"));
+            c.idempotency_key = Some(key);
+            super::meetings::create_meeting(api, p, c).await?
+        }
+        (None, chosen) => {
+            let target = match chosen.or_else(|| note.meeting.clone()) {
+                Some(r) => r,
+                None => {
+                    let (a, p_, mut n) = (api.clone(), p.clone(), note.clone());
+                    db::blocking(move || find_meeting(&a, &p_, &mut n).map(|()| n.meeting))
+                        .await?
+                        .ok_or_else(|| {
+                            Error::Conflict(
+                                "no Notion entry matches this note: choose one, or add it to Notion".into(),
+                            )
+                        })?
+                }
+            };
+            super::meetings::add_section(api, p, &target, SUMMARY_HEADING, &summary, &key).await?
+        }
+    };
+    if written.status == WriteStatus::Failed {
+        return Err(Error::Conflict(format!(
+            "Notion refused it: {}",
+            written.error.unwrap_or_else(|| "no reason given".into())
+        )));
+    }
+    if let Some(m) = &written.meeting {
+        note.meeting = Some(m.meeting_ref.clone());
+        note.meeting_title = Some(m.title.clone());
+        note.meeting_url = m.url.clone();
+    }
+    let (a, p_) = (api.clone(), p.clone());
+    let row = db::blocking(move || -> Result<Row> {
+        let edited = a.inbox.edit_note(id, |item| {
+            let steps = item.steps.get_or_insert_with(NoteSteps::default);
+            if steps.pushed_at.is_some() {
+                return false;
+            }
+            steps.pushed_at = Some(Utc::now());
+            steps.pushed_to = note.meeting_url.clone();
+            item.note = Some(note);
+            true
+        })?;
+        edited
+            .map(|(_, row)| row)
+            .ok_or_else(|| Error::NotFound(format!("no inbox item {id}")))
+    })
+    .await?;
+    tracing::info!(item = %id, by = %p.name, outbox_id = written.outbox_id, "meeting note pushed");
+    let (a, p_) = (api.clone(), p_);
+    db::blocking(move || done_if_both(&a, &p_, row)).await
+}
+
+/// Process: the T3 thread an agent reads the note in, as `inbox.handoff`
+/// records it for a suggestion. The note stays in the Inbox, being
+/// processed, until the agent completes or returns it.
+pub fn process_note(
+    api: &Api,
+    p: &Principal,
+    id: Uuid,
+    req: InboxHandoffRequest,
+) -> Result<InboxItem> {
+    p.require(&Scope::InboxReview)?;
+    open_note(api, p, id)?;
+    handoff(api, p, id, req)
+}
+
+/// The agent processing a note is done: processed, with the items it added
+/// counted; done if it was pushed too.
+fn note_processed(api: &Api, p: &Principal, row: Row) -> Result<InboxDecision> {
+    let id = row.item.id;
+    let Some(since) = row.item.steps.as_ref().and_then(|s| s.processing_since) else {
+        return Err(
+            if row
+                .item
+                .steps
+                .as_ref()
+                .is_some_and(|s| s.processed_at.is_some())
+            {
+                Error::Conflict("the note is processed already".into())
+            } else {
+                Error::Conflict("the note is not being processed".into())
+            },
+        );
+    };
+    let made = api.inbox.made_since(&row.item.source_key, since)?;
+    let edited = api.inbox.edit_note(id, |item| {
+        let Some(steps) = item.steps.as_mut().filter(|s| s.processing_since.is_some()) else {
+            return false;
+        };
+        steps.processing_since = None;
+        steps.processed_at = Some(Utc::now());
+        steps.made = made;
+        true
+    })?;
+    let Some((true, row)) = edited else {
+        return Err(Error::Conflict("the note is not being processed".into()));
+    };
+    tracing::info!(item = %id, by = %p.name, made, "meeting note processed");
+    let item = done_if_both(api, p, row)?;
+    Ok(InboxDecision {
+        item,
+        write: AcceptResponse {
+            status: WriteStatus::Sent,
+            url: None,
+            error: None,
+        },
+        outbox_id: None,
+    })
 }
 
 // ---- The Skipped log ----

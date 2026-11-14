@@ -122,9 +122,9 @@ Calendars are in ([ADR 0016](adr/0016-calendars-and-google-projection.md),
 - [x] `meetings.list|get|create|update|delete` and `calendar.status`; scopes `meetings:read|write`; `atrium meetings`; MCP tools
 - [x] The app: Schedule on Today, Calendar view with New entry, edit and delete
 - [ ] Set up on the VPS: service account, the "Atrium" calendar, the TRL Calendar mapping, `writable: true` for work ([runbook](deploy.md#google-calendar))
-- [ ] Edge app: OpenWhispr watcher (read-only DB)
-- [ ] Note → calendar event → Notion meeting page (create it if missing; Notion is the source of truth)
-- [ ] Meeting notes as inbox items: Push to Notion (under AI Summary) and Process (an agent adds one item per action) ([ADR 0030](adr/0030-inbox-items.md))
+- [x] Edge app: OpenWhispr watcher (read-only DB), past notes too, corrections followed until pushed ([ADR 0031](adr/0031-meeting-notes.md))
+- [x] Note → calendar event → Notion meeting page (matched by time; created in a calendar the user picks if missing; Notion is the source of truth)
+- [x] Meeting notes as inbox items: Push to Notion (under AI Summary) and Process (an agent adds one item per action) ([ADR 0030](adr/0030-inbox-items.md), [ADR 0031](adr/0031-meeting-notes.md))
 - [ ] Later (own ADR): invitations and RSVP (needs OAuth as the user), recurring events, two-way sync with Google
 
 ## M6: Dashboard v1 (the Atrium app)

@@ -18,7 +18,7 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateTaskRequest, FormOptions, HandoffJobState, UpdateMeetingRequest,
     UpdateTaskRequest,
 };
-use atrium_core::inbox::{InboxItem, SkippedEmail, SkippedQuery};
+use atrium_core::inbox::{InboxItem, PushNoteRequest, SkippedEmail, SkippedQuery};
 use atrium_core::suggestion::Action;
 use atrium_edge_client::{
     Connection, Dashboard, HubClient, Prefs, PrefsStore, Settings, Settled, SharedClient, Sink,
@@ -316,17 +316,20 @@ pub async fn dash_promote(app: AppHandle, id: i64) -> Result<InboxItem, String> 
     Ok(item)
 }
 
-/// A meeting note's step: `push` to Notion or `process`.
+/// Pushes a meeting note's summary to Notion: to the entry it matched,
+/// another one, or a new entry (`request.create`).
 #[tauri::command(rename_all = "snake_case")]
-pub async fn dash_note_step(app: AppHandle, item: Uuid, step: String) -> Result<InboxItem, String> {
+pub async fn dash_push_note(
+    app: AppHandle,
+    item: Uuid,
+    request: PushNoteRequest,
+) -> Result<InboxItem, String> {
     let s = state(&app);
     let client = s.hub.get().ok_or("Not paired with a hub.")?;
-    let done = match step.as_str() {
-        "push" => client.push_note(item).await,
-        "process" => client.process_note(item).await,
-        other => return Err(format!("no step {other:?}")),
-    }
-    .map_err(|e| e.to_string())?;
+    let done = client
+        .push_note(item, &request)
+        .await
+        .map_err(|e| e.to_string())?;
     s.dash.refresh_inbox().await;
     Ok(done)
 }

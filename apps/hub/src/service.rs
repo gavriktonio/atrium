@@ -83,19 +83,15 @@ pub enum Error {
     /// A read-only account, or a database the hub cannot write to.
     Conflict(String),
     Unavailable(String),
-    /// Not built yet.
-    NotImplemented(String),
     Internal(anyhow::Error),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadInput(m)
-            | Self::NotFound(m)
-            | Self::Conflict(m)
-            | Self::Unavailable(m)
-            | Self::NotImplemented(m) => f.write_str(m),
+            Self::BadInput(m) | Self::NotFound(m) | Self::Conflict(m) | Self::Unavailable(m) => {
+                f.write_str(m)
+            }
             Self::Forbidden(e) => e.fmt(f),
             Self::Internal(e) => write!(f, "{e:#}"),
         }

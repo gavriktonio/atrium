@@ -737,7 +737,9 @@ fn tools() -> Vec<Tool> {
             "Apply an inbox item the user handed off to you, with the changes in its \
              `handoff.comment` (inbox_get shows it) and nothing else: pass its action, changed, \
              of the same kind. Writes through the outbox like create_task; returns the item, \
-             now done, and the write's status. Only items handed off can be completed.",
+             now done, and the write's status. Only items handed off can be completed. A \
+             meeting note you were asked to process is completed without an action, once you \
+             have added one item per action with its `source_key`.",
         )
         .with_annotations(writes()),
         tool::<InboxReturnArgs>(
