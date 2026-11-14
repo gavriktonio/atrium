@@ -613,8 +613,11 @@ impl Dashboard {
     /// What a hub event changes.
     pub async fn handle(&self, event: HubEvent) {
         match event {
-            // Items that create a task also send `inbox.changed`.
-            HubEvent::SuggestionCreated { .. } | HubEvent::SuggestionUpdated { .. } => {}
+            // Items that create a task also send `inbox.changed`; mail
+            // shows up through the items it becomes.
+            HubEvent::SuggestionCreated { .. }
+            | HubEvent::SuggestionUpdated { .. }
+            | HubEvent::MessageReceived { .. } => {}
             HubEvent::InboxChanged { id, state, .. } => {
                 if state != ItemState::Ready {
                     self.store.forget_item(id);

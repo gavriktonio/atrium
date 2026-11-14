@@ -512,6 +512,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/local-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How many local-only AI jobs (email classification) wait on the hub for the Mac's model, per kind, and since when the model has been unreachable
+         * @description Scope: `inbox:read`. Effect: read.
+         */
+        get: operations["local_jobs.status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/meetings": {
         parameters: {
             query?: never;
@@ -562,6 +582,46 @@ export interface paths {
          * @description Scope: `meetings:write:<account>`. Effect: external.
          */
         patch: operations["meetings.update"];
+        trace?: never;
+    };
+    "/v1/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Email the hub read (personal Gmail), newest first, without bodies
+         * @description Scope: `messages:read`. Effect: read.
+         */
+        get: operations["messages.list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/messages/{ref}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One email by its ref, with its plain-text body while it is kept (about 90 days)
+         * @description Scope: `messages:read`. Effect: read.
+         */
+        get: operations["messages.get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/openapi.json": {
@@ -1532,6 +1592,12 @@ export interface components {
             /** @constant */
             type: "inbox.changed";
         } | {
+            account: string;
+            /** @description See [`MessageItem::message_ref`]. */
+            message: string;
+            /** @constant */
+            type: "message.received";
+        } | {
             /** @constant */
             type: "resync";
         };
@@ -1642,6 +1708,45 @@ export interface components {
          */
         LlmInputRequest: {
             capture: components["schemas"]["CapturePayload"];
+        };
+        LocalJobKind: {
+            kind: string;
+            /**
+             * Format: date-time
+             * @description When the oldest pending job of this kind was queued.
+             */
+            oldest: string;
+            /** Format: uint */
+            pending: number;
+        };
+        /**
+         * @description Local-only AI jobs waiting on the hub for the Mac's model (`GET
+         *     /v1/local-jobs`): counts only, never what the jobs are about.
+         */
+        LocalJobsStatus: {
+            /**
+             * Format: date-time
+             * @description The runner's last look at the queue.
+             */
+            checked_at?: string | null;
+            /**
+             * Format: uint
+             * @description Jobs that gave up after their attempts.
+             */
+            failed: number;
+            /** @description Pending jobs per kind (`email.classify`), oldest first. */
+            kinds: components["schemas"]["LocalJobKind"][];
+            /**
+             * Format: uint
+             * @description Jobs not run yet, every kind.
+             */
+            pending: number;
+            /**
+             * Format: date-time
+             * @description Since when the local model has been unreachable with jobs waiting;
+             *     None while it answers or nothing waits.
+             */
+            waiting_since?: string | null;
         };
         /** @description `PUT /v1/handoff/machines/{id}`: a machine reports itself. */
         MachineReport: {
@@ -1763,6 +1868,48 @@ export interface components {
             /** Format: int64 */
             outbox_id: number;
             status: components["schemas"]["WriteStatus"];
+        };
+        /** @description A name and an address. */
+        MessageAddress: {
+            email: string;
+            name?: string | null;
+        };
+        /** @description An email the hub read (M8). Read-only: nothing in a mailbox is changed. */
+        MessageItem: {
+            account: string;
+            /** @description Names of attached files. */
+            attachments?: string[];
+            /**
+             * @description The plain-text body: only from `messages.get`, and only within the
+             *     account's retention (about 90 days); afterwards just the rest.
+             */
+            body?: string | null;
+            /**
+             * @description Whether the body was dropped after the retention window.
+             * @default false
+             */
+            body_dropped: boolean;
+            cc?: components["schemas"]["MessageAddress"][];
+            from?: components["schemas"]["MessageAddress"] | null;
+            /** @description The mailbox's labels, e.g. `INBOX`, `UNREAD`, `CATEGORY_UPDATES`. */
+            labels?: string[];
+            /** Format: date-time */
+            received_at: string;
+            /** @description `gmail:<account>:<message id>`. Pass it to `GET /v1/messages/{ref}`. */
+            ref: string;
+            /** @description The mailbox's short excerpt. */
+            snippet: string;
+            /** @description The connector: `gmail`. */
+            source: string;
+            subject: string;
+            thread_id: string;
+            to?: components["schemas"]["MessageAddress"][];
+        };
+        MessageList: {
+            /** @description Newest first, without bodies. */
+            messages: components["schemas"]["MessageItem"][];
+            /** @description More messages matched than `limit`. */
+            truncated: boolean;
         };
         /** @description A meeting note's two steps; it is done when both are. */
         NoteSteps: {
@@ -3521,6 +3668,35 @@ export interface operations {
             };
         };
     };
+    "local_jobs.status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalJobsStatus"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     "meetings.list": {
         parameters: {
             query?: {
@@ -3691,6 +3867,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MeetingWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "messages.list": {
+        parameters: {
+            query?: {
+                account?: string;
+                /** @description Only messages received before this time (for paging back). */
+                before?: string;
+                /** @description Default 50, at most 500. */
+                limit?: number;
+                /** @description Case-insensitive part of the subject, the sender or the excerpt. */
+                text?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageList"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "messages.get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageItem"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
