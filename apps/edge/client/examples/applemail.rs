@@ -7,7 +7,11 @@
 //! cargo run -p atrium-edge-client --example applemail -- accounts
 //! cargo run -p atrium-edge-client --example applemail -- recent <account> [n]
 //! cargo run -p atrium-edge-client --example applemail -- watch <account>
+//! cargo run -p atrium-edge-client --example applemail -- new <account> [days]
 //! ```
+//!
+//! `new` reads as the watcher does (`atrium_edge_client::applemail`) and
+//! prints each message's date, Apple's category and its body's length.
 //!
 //! `<account>` is the id in the mailbox URLs that `accounts` lists.
 
@@ -212,6 +216,27 @@ fn main() -> Result<(), String> {
                 std::thread::sleep(Duration::from_secs(10));
                 cursor = recent(&conn, &dir, account, cursor, 100)?;
             }
+        }
+        Some("new") => {
+            let account = args.get(1).ok_or("new <account> [days]")?;
+            let days: i64 = args.get(2).and_then(|d| d.parse().ok()).unwrap_or(7);
+            let since = chrono::Utc::now() - chrono::Duration::days(days);
+            let (mail, top) =
+                atrium_edge_client::applemail::read_new(&dir, account, 0, since, 500)?;
+            for m in &mail {
+                println!(
+                    "{}  {}  {:<12}  urgent {}  body {}",
+                    m.rowid,
+                    m.received_at.to_rfc3339(),
+                    m.apple.name().unwrap_or("-"),
+                    m.apple.urgent,
+                    m.body
+                        .as_ref()
+                        .map_or("missing".into(), |b| format!("{} chars", b.chars().count()))
+                );
+            }
+            println!("{} messages in {days} days; cursor {top}", mail.len());
+            Ok(())
         }
         Some(other) => Err(format!("unknown command {other:?}")),
     }

@@ -12,7 +12,10 @@
 //! - [`prefs`]: how projects are shown (aliases, icons, groups) and the
 //!   dashboard's display settings. Archiving is on the hub.
 //! - [`widget`]: what the Today widget shows, and its taps as writes.
+//! - [`openwhispr`], [`applemail`]: the meeting-note and work-mail
+//!   watchers' readers (read-only).
 
+pub mod applemail;
 pub mod chat;
 mod dashboard;
 pub mod handoff;
