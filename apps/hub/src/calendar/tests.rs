@@ -376,7 +376,7 @@ async fn setup() -> Setup {
     let api = Arc::new(Api {
         calendars,
         hub,
-        suggestions: crate::suggestions::Store::new(db.clone()),
+        inbox: crate::inbox::Store::new(db.clone()),
         archive: crate::projects::Archive::new(db.clone()),
         handoffs: crate::handoffs::Handoffs::new(db.clone()),
         registry,

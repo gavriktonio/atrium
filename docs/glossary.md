@@ -210,7 +210,8 @@ as `statuses` ([ADR 0017](adr/0017-rich-tasks.md)).
 ## Scope
 
 What a token may do: `tasks:read[:<account>]`, `tasks:write[:<account>]`,
-`suggestions:write`, `suggestions:review`, `capture`, `search`, `events`,
+`suggestions:write`, `suggestions:review`, `inbox:read`, `inbox:add`,
+`inbox:review`, `capture`, `search`, `events`,
 `meetings:read[:<account>]`, `meetings:write[:<account>]`, `*`. Write does
 not imply read ([ADR 0010](adr/0010-api-access-and-mcp.md), [ADR 0016](adr/0016-calendars-and-google-projection.md)).
 

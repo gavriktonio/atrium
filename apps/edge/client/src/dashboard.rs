@@ -596,6 +596,8 @@ impl Dashboard {
                 let _ = self.refresh(&ViewKey::Inbox).await;
                 let _ = self.refresh(&ViewKey::Today).await;
             }
+            // The Inbox shows suggestions, which have their own events.
+            HubEvent::InboxChanged { .. } => {}
             HubEvent::TaskChanged {
                 task: Some(task_ref),
                 database,

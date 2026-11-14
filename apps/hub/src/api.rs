@@ -1,16 +1,16 @@
 //! HTTP API under `/v1` (contracts in [`atrium_core::api`]): the capture
-//! flow's form options, captures → suggestions, accept/dismiss, the
-//! rendered model input for debugging captures, tasks, projects, agent
-//! suggestions, search, sync status and the event stream; and the MCP
-//! server at `/mcp` ([`crate::mcp`]). Task, project, suggestion-writing and
-//! search handlers are thin wrappers over [`crate::service`], as are the
-//! MCP tools.
+//! flow's form options, captures → inbox items, the Inbox (`inbox.*`, ADR
+//! 0030) and the `suggestions.*` aliases from before it, the rendered model
+//! input for debugging captures, tasks, projects, search, sync status and
+//! the event stream; and the MCP server at `/mcp` ([`crate::mcp`]). Task,
+//! project, inbox and search handlers are thin wrappers over
+//! [`crate::service`], as are the MCP tools.
 //!
 //! Every route needs a bearer token: a per-client token from
 //! [`crate::tokens`], or the legacy one named by `hub.api_token_env` (scope
 //! `*`). [`auth`] resolves it to a [`Principal`], which handlers take as an
 //! extractor and check with [`Principal::require`]: an unknown, revoked or
-//! expired token is 401, a missing scope 403. Accepted suggestions are
+//! expired token is 401, a missing scope 403. Accepted inbox items are
 //! written through the outbox, so they are retried and audited like every
 //! other external write, with the principal's name as the actor.
 //!
@@ -23,21 +23,26 @@ use std::time::Duration;
 
 use std::convert::Infallible;
 
-use atrium_ai::jobs::guess_task_properties::{body_with_capture, prepare};
+use atrium_ai::jobs::guess_task_properties::prepare;
 use atrium_ai::jobs::{GuessInput, guess_task_properties};
 use atrium_core::api::{
     AcceptRequest, AcceptResponse, ApiError, CalendarStatus, CaptureRequest, CaptureResponse,
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
-    HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
-    LlmInputRequest, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
+    HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, LlmInput, LlmInputRequest,
+    MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
     MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
     TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
     UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
+use atrium_core::inbox::{
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
+    InboxHandoffRequest, InboxItem, ItemKind, ItemState, ReturnItemRequest, SkipEmailRequest,
+    SkippedEmail, SnoozeRequest,
+};
 use atrium_core::model::{Task, TaskDraft};
-use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
+use atrium_core::suggestion::{Action, Origin, Suggestion};
 use atrium_store::outbox::Status;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
@@ -56,11 +61,12 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::db;
-use crate::notion::{self, Sent, Write};
+use crate::inbox::{self, GuessMeta};
+use crate::notion::{self, Sent};
 use crate::ops;
 use crate::registry::Registry;
 use crate::service;
-use crate::suggestions::{self, GuessMeta};
+use crate::service::inbox::{InboxQuery, SkippedQuery};
 use crate::tasks::SyncStatus;
 use crate::tokens::{self, Forbidden, Principal, Scope};
 
@@ -68,13 +74,13 @@ use crate::tokens::{self, Forbidden, Principal, Scope};
 /// trims well below this; anything bigger is a bug or abuse.
 const MAX_SELECTION: usize = 20_000;
 const MAX_CONTEXT: usize = 10_000;
-const MAX_NOTES: usize = 20_000;
 /// How often an idle event stream gets a keep-alive comment.
 const EVENTS_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 pub struct Api {
     pub hub: Arc<notion::Hub>,
-    pub suggestions: suggestions::Store,
+    /// Inbox items and the Skipped log (ADR 0030).
+    pub inbox: inbox::Store,
     /// Projects the user archived (hidden unless asked for).
     pub archive: crate::projects::Archive,
     /// Agent threads tasks were handed off to (ADR 0023).
@@ -151,6 +157,20 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "suggestions.create" => on(m, create_suggestion),
         "suggestions.accept" => on(m, accept),
         "suggestions.dismiss" => on(m, dismiss),
+        "inbox.list" => on(m, list_inbox),
+        "inbox.get" => on(m, get_inbox_item),
+        "inbox.add" => on(m, add_inbox_item),
+        "inbox.accept" => on(m, accept_inbox_item),
+        "inbox.complete" => on(m, complete_inbox_item),
+        "inbox.dismiss" => on(m, dismiss_inbox_item),
+        "inbox.snooze" => on(m, snooze_inbox_item),
+        "inbox.handoff" => on(m, handoff_inbox_item),
+        "inbox.return" => on(m, return_inbox_item),
+        "inbox.push_note" => on(m, push_note),
+        "inbox.process_note" => on(m, process_note),
+        "inbox.skipped" => on(m, list_skipped),
+        "inbox.skip" => on(m, skip_email),
+        "inbox.promote" => on(m, promote_skipped),
         "captures.create" => on(m, capture),
         "form_options.get" => on(m, form_options),
         "debug.llm_input" => on(m, llm_input),
@@ -198,6 +218,7 @@ impl From<service::Error> for ApiErr {
             E::NotFound(_) => StatusCode::NOT_FOUND,
             E::Conflict(_) => StatusCode::CONFLICT,
             E::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            E::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             E::Internal(e) => {
                 tracing::error!(error = %e, "api error");
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -288,36 +309,15 @@ impl Api {
         self.registry.read().expect("registry lock").clone()
     }
 
-    fn row(&self, id: Uuid) -> Result<suggestions::Row, ApiErr> {
-        self.suggestions
-            .get(id)?
-            .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, format!("no suggestion {id}")))
-    }
-
-    /// The suggestion, if the caller may see it ([`service::may_see_suggestion`]);
-    /// 404 otherwise, as if it did not exist.
-    fn visible_row(&self, caller: &Principal, id: Uuid) -> Result<suggestions::Row, ApiErr> {
-        let row = self.row(id)?;
-        let account = service::suggestion_account(&self.registry(), &row.suggestion);
-        if service::may_see_suggestion(self, caller, account.as_deref()) {
-            Ok(row)
-        } else {
-            Err(ApiErr::new(
-                StatusCode::NOT_FOUND,
-                format!("no suggestion {id}"),
-            ))
-        }
-    }
-
     /// Where the write for an outbox entry stands now.
-    fn outbox_status(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
-        outbox_status(&self.hub, &self.suggestions, outbox_id)
+    pub(crate) fn outbox_status(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
+        outbox_status(&self.hub, &self.inbox, outbox_id)
     }
 
     /// [`Self::outbox_status`], off the runtime.
     async fn outbox_status_blocking(&self, outbox_id: i64) -> anyhow::Result<AcceptResponse> {
-        let (hub, suggestions) = (self.hub.clone(), self.suggestions.clone());
-        db::blocking(move || outbox_status(&hub, &suggestions, outbox_id)).await
+        let (hub, inbox) = (self.hub.clone(), self.inbox.clone());
+        db::blocking(move || outbox_status(&hub, &inbox, outbox_id)).await
     }
 
     /// Flushes the account's queue and reports on `outbox_id`, with the
@@ -371,14 +371,14 @@ impl Api {
 /// Where the write for an outbox entry stands now.
 fn outbox_status(
     hub: &notion::Hub,
-    suggestions: &suggestions::Store,
+    inbox: &inbox::Store,
     outbox_id: i64,
 ) -> anyhow::Result<AcceptResponse> {
     let entry = hub.outbox().get(outbox_id)?;
     Ok(match entry {
         Some(e) if e.status == Status::Done => AcceptResponse {
             status: WriteStatus::Sent,
-            url: suggestions.sent_url(outbox_id)?,
+            url: inbox.sent_url(outbox_id)?,
             error: None,
         },
         Some(e) if e.status == Status::Failed => AcceptResponse {
@@ -442,12 +442,9 @@ async fn capture(
 ) -> ApiResult<CaptureResponse> {
     caller.require(&Scope::Capture)?;
     check_capture(&req.capture)?;
-    let (store, client_id) = (api.suggestions.clone(), req.client_id);
-    if let Some(row) = db::blocking(move || store.by_client_id(client_id)).await? {
-        return Ok(Json(CaptureResponse {
-            suggestion: row.suggestion,
-            guess_error: row.guess.error,
-        }));
+    let (store, key) = (api.inbox.clone(), req.client_id.to_string());
+    if let Some(row) = db::blocking(move || store.by_key(&key)).await? {
+        return Ok(Json(capture_response(row)?));
     }
 
     let mut meta = GuessMeta::default();
@@ -501,26 +498,44 @@ async fn capture(
     if draft.source_link.is_none() {
         draft.source_link = req.capture.link().map(String::from);
     }
-    let suggestion = Suggestion {
-        id: Uuid::new_v4(),
-        action: Action::CreateTask(draft),
-        origin: Origin::Capture(req.capture),
+    let id = Uuid::new_v4();
+    let source = Origin::Capture(req.capture);
+    let item = InboxItem {
+        id,
+        kind: ItemKind::Suggestion,
+        title: draft.title.clone(),
+        action: Some(Action::CreateTask(draft)),
+        note: None,
+        source_key: service::inbox::source_key(id, &source),
+        source,
         guesses,
-        status: SuggestionStatus::Pending,
+        state: ItemState::Ready,
+        snoozed_until: None,
+        steps: None,
+        handoff: None,
+        returned: None,
+        account: None,
+        added_by: caller.name.clone(),
         created_at: Utc::now(),
+        decided_at: None,
+        decided_by: None,
+        result: None,
     };
-    let (store, new) = (api.suggestions.clone(), suggestion.clone());
-    let row = db::blocking(move || store.insert(&new, Some(client_id), &meta)).await?;
-    if row.suggestion.id == suggestion.id {
-        api.events.emit(HubEvent::SuggestionCreated {
-            id: suggestion.id,
-            account: service::suggestion_account(&api.registry(), &row.suggestion),
-        });
-    }
-    Ok(Json(CaptureResponse {
-        suggestion: row.suggestion,
+    let (a, key) = (api.clone(), req.client_id.to_string());
+    let row =
+        db::blocking(move || service::inbox::insert(&a, &a.registry(), item, Some(&key), &meta))
+            .await?;
+    Ok(Json(capture_response(row)?))
+}
+
+/// A capture's item as the suggestion the capture form shows.
+fn capture_response(row: inbox::Row) -> Result<CaptureResponse, ApiErr> {
+    let suggestion = service::inbox::to_suggestion(&row.item)
+        .ok_or_else(|| anyhow::anyhow!("the item for capture {} creates no task", row.item.id))?;
+    Ok(CaptureResponse {
+        suggestion,
         guess_error: row.guess.error,
-    }))
+    })
 }
 
 /// The guessing request a capture would get, rendered by the same code as
@@ -565,22 +580,52 @@ async fn list_suggestions(
     Query(q): Query<SuggestionListQuery>,
 ) -> ApiResult<Vec<Suggestion>> {
     caller.require(&Scope::SuggestionsReview)?;
-    let status = match q.status.as_deref() {
-        None => SuggestionStatus::Pending,
-        Some(s) => suggestions::parse_status(s)
-            .ok_or_else(|| ApiErr::new(StatusCode::BAD_REQUEST, format!("bad status {s:?}")))?,
+    let state = match q.status.as_deref() {
+        None | Some("pending") => ItemState::Ready,
+        Some("accepted") => ItemState::Done,
+        Some("dismissed") => ItemState::Dismissed,
+        Some(s) => {
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                format!("bad status {s:?}"),
+            ));
+        }
     };
     let limit = q.limit.unwrap_or(50).min(500);
-    let list = db::blocking(move || {
+    let list = db::blocking(move || -> Result<Vec<Suggestion>, ApiErr> {
         let reg = api.registry();
-        let visible = |s: &Suggestion| {
-            let account = service::suggestion_account(&reg, s);
-            service::may_see_suggestion(&api, &caller, account.as_deref())
+        let filter = inbox::Filter {
+            states: vec![state],
+            kind: Some(ItemKind::Suggestion),
+            source_key: None,
+            hide_snoozed: true,
+            now: Utc::now(),
         };
-        api.suggestions.list(status, limit, visible)
+        let items = api.inbox.list(&filter, limit, |i| {
+            matches!(i.action, Some(Action::CreateTask(_)))
+                && service::may_see_suggestion(
+                    &api,
+                    &caller,
+                    service::inbox::item_account(&reg, i).as_deref(),
+                )
+        })?;
+        Ok(items
+            .iter()
+            .filter_map(service::inbox::to_suggestion)
+            .collect())
     })
     .await?;
     Ok(Json(list))
+}
+
+/// The suggestion an item is, if the caller may see it; 404 otherwise.
+fn suggestion_of(api: &Api, caller: &Principal, id: Uuid) -> Result<Suggestion, ApiErr> {
+    let gone = || ApiErr::new(StatusCode::NOT_FOUND, format!("no suggestion {id}"));
+    let row = match service::inbox::visible_row(api, caller, id) {
+        Err(service::Error::NotFound(_)) => return Err(gone()),
+        other => other?,
+    };
+    service::inbox::to_suggestion(&row.item).ok_or_else(gone)
 }
 
 async fn get_suggestion(
@@ -589,40 +634,17 @@ async fn get_suggestion(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Suggestion> {
     caller.require(&Scope::SuggestionsReview)?;
-    let row = db::blocking(move || api.visible_row(&caller, id)).await?;
-    Ok(Json(row.suggestion))
+    Ok(Json(
+        db::blocking(move || suggestion_of(&api, &caller, id)).await?,
+    ))
 }
 
-/// Checks a submitted draft against the registry ([`service::check_draft`];
-/// 409 for a read-only account, 422 otherwise), adds the capture below the
-/// notes in the body and fills in the source link.
-fn prepare_draft(api: &Api, origin: &Origin, draft: TaskDraft) -> Result<TaskDraft, ApiErr> {
-    let mut draft =
-        service::check_draft(api, &api.registry(), draft, true).map_err(|e| match e {
-            service::Error::BadInput(m) => ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, m),
-            e => ApiErr::from(e),
-        })?;
-    if let Origin::Capture(c) = origin {
-        // Notes typed in the capture form; an agent's body has the larger
-        // cap of check_draft.
-        if draft
-            .body
-            .as_ref()
-            .is_some_and(|b| b.chars().count() > MAX_NOTES)
-        {
-            return Err(ApiErr::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("the notes are over {MAX_NOTES} characters"),
-            ));
-        }
-        if !c.selection.trim().is_empty() {
-            draft.body = Some(body_with_capture(draft.body.as_deref(), c));
-        }
-        if draft.source_link.is_none() {
-            draft.source_link = c.link().map(String::from);
-        }
+/// A bad draft is 422 here, as before inbox items.
+fn unprocessable(e: service::Error) -> ApiErr {
+    match e {
+        service::Error::BadInput(m) => ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, m),
+        e => ApiErr::from(e),
     }
-    Ok(draft)
 }
 
 async fn accept(
@@ -636,131 +658,15 @@ async fn accept(
     if let Some(target) = &req.draft.target {
         caller.require(&Scope::TasksWrite(Some(target.account.clone())))?;
     }
-    let (store, by) = (api.clone(), caller.clone());
-    let (account, outbox_id) =
-        match db::blocking(move || queue_accepted(&store, &by, id, req.draft)).await? {
-            Accepting::Answered(r) => return Ok(Json(r)),
-            Accepting::Queued { account, outbox_id } => (account, outbox_id),
-        };
-    let (result, _) = api.send_now(&account, outbox_id).await?;
-    let (store, r) = (api.suggestions.clone(), result.clone());
-    db::blocking(move || store.set_result(id, &r)).await?;
-    Ok(Json(result))
-}
-
-/// Where [`queue_accepted`] left an accept.
-enum Accepting {
-    /// Decided before: the answer to give.
-    Answered(AcceptResponse),
-    /// Marked accepted, with its write queued for `account`.
-    Queued { account: String, outbox_id: i64 },
-}
-
-/// The database half of accept: checks the suggestion and the draft,
-/// queues the write and marks the suggestion accepted.
-fn queue_accepted(
-    api: &Api,
-    caller: &Principal,
-    id: Uuid,
-    draft: TaskDraft,
-) -> Result<Accepting, ApiErr> {
-    let row = api.visible_row(caller, id)?;
-    match row.suggestion.status {
-        SuggestionStatus::Dismissed => {
-            return Err(ApiErr::new(
-                StatusCode::CONFLICT,
-                "the suggestion was dismissed",
-            ));
-        }
-        SuggestionStatus::Accepted => {
-            return Ok(Accepting::Answered(already_accepted(
-                api, caller, id, &row,
-            )?));
-        }
-        SuggestionStatus::Pending => {}
-    }
-
-    let draft = prepare_draft(api, &row.suggestion.origin, draft)?;
-    let account = draft
-        .target
-        .as_ref()
-        .map(|t| t.account.clone())
-        .unwrap_or_default();
-    let key = format!("suggestion:{id}:create_task");
-    let write = Write::Create {
-        draft: draft.clone(),
+    let (a, c) = (api.clone(), caller.clone());
+    db::blocking(move || suggestion_of(&a, &c, id)).await?;
+    let req = AcceptItemRequest {
+        action: Some(Action::CreateTask(req.draft)),
     };
-    // Queued and marked accepted in one transaction: a concurrent dismiss
-    // either wins first (nothing is queued) or finds it accepted.
-    let queued = api
-        .hub
-        .queue_with(
-            &account,
-            "task.create",
-            &write,
-            &key,
-            &caller.name,
-            |conn, outbox_id| {
-                suggestions::Store::accept_on(conn, id, &draft, outbox_id, &caller.name)
-            },
-        )
-        .map_err(|e| ApiErr::new(StatusCode::FORBIDDEN, e.to_string()))?;
-    let Some(queued) = queued else {
-        // Decided by a concurrent request in the meantime.
-        let row = api.row(id)?;
-        return match row.suggestion.status {
-            SuggestionStatus::Accepted => Ok(Accepting::Answered(already_accepted(
-                api, caller, id, &row,
-            )?)),
-            _ => Err(ApiErr::new(
-                StatusCode::CONFLICT,
-                "the suggestion was dismissed",
-            )),
-        };
-    };
-    api.events.emit(HubEvent::SuggestionUpdated {
-        id,
-        status: SuggestionStatus::Accepted,
-        account: Some(account.clone()),
-    });
-    Ok(Accepting::Queued {
-        account,
-        outbox_id: queued.id(),
-    })
-}
-
-/// Accept is idempotent: a repeat reports where the first one's write stands.
-/// The first accept may have sent the task to another account than the
-/// suggestion's, so the caller must also be able to read that one.
-fn already_accepted(
-    api: &Api,
-    caller: &Principal,
-    id: Uuid,
-    row: &suggestions::Row,
-) -> Result<AcceptResponse, ApiErr> {
-    let Some(outbox_id) = row.outbox_id else {
-        return Err(anyhow::anyhow!("accepted suggestion {id} has no outbox entry").into());
-    };
-    let written_to = api
-        .hub
-        .outbox()
-        .get(outbox_id)
-        .map_err(anyhow::Error::from)?
-        .and_then(|e| e.connector.strip_prefix("notion:").map(str::to_owned));
-    if !service::may_see_suggestion(api, caller, written_to.as_deref()) {
-        return Err(ApiErr::new(
-            StatusCode::NOT_FOUND,
-            format!("no suggestion {id}"),
-        ));
-    }
-    if let Some(r) = &row.result
-        && r.status != WriteStatus::Queued
-    {
-        return Ok(r.clone());
-    }
-    let result = api.outbox_status(outbox_id)?;
-    api.suggestions.set_result(id, &result)?;
-    Ok(result)
+    let decision = service::inbox::accept(&api, &caller, id, req)
+        .await
+        .map_err(unprocessable)?;
+    Ok(Json(decision.write))
 }
 
 async fn dismiss(
@@ -770,30 +676,164 @@ async fn dismiss(
 ) -> ApiResult<Suggestion> {
     caller.require(&Scope::SuggestionsReview)?;
     Ok(Json(
-        db::blocking(move || dismiss_now(&api, &caller, id)).await?,
+        db::blocking(move || -> Result<Suggestion, ApiErr> {
+            suggestion_of(&api, &caller, id)?;
+            let item = service::inbox::dismiss(&api, &caller, id)?;
+            service::inbox::to_suggestion(&item)
+                .ok_or_else(|| ApiErr::new(StatusCode::NOT_FOUND, format!("no suggestion {id}")))
+        })
+        .await?,
     ))
 }
 
-fn dismiss_now(api: &Api, caller: &Principal, id: Uuid) -> Result<Suggestion, ApiErr> {
-    // Checked first, so a caller cannot dismiss what it may not see.
-    api.visible_row(caller, id)?;
-    if !api.suggestions.dismiss(id, &caller.name)? {
-        let row = api.row(id)?;
-        if row.suggestion.status == SuggestionStatus::Accepted {
-            return Err(ApiErr::new(
-                StatusCode::CONFLICT,
-                "the suggestion was accepted",
-            ));
-        }
-        return Ok(row.suggestion);
-    }
-    let suggestion = api.row(id)?.suggestion;
-    api.events.emit(HubEvent::SuggestionUpdated {
-        id,
-        status: SuggestionStatus::Dismissed,
-        account: service::suggestion_account(&api.registry(), &suggestion),
-    });
-    Ok(suggestion)
+// ---- The Inbox (ADR 0030): see [`service::inbox`] ----
+
+async fn list_inbox(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<InboxQuery>, QueryRejection>,
+) -> ApiResult<Vec<InboxItem>> {
+    let q = q?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::list(&api, &caller, q)).await?,
+    ))
+}
+
+async fn get_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<InboxItem> {
+    Ok(Json(
+        db::blocking(move || service::inbox::get(&api, &caller, id)).await?,
+    ))
+}
+
+async fn add_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    req: Result<Json<AddInboxItemRequest>, JsonRejection>,
+) -> ApiResult<InboxItem> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::add(&api, &caller, req)).await?,
+    ))
+}
+
+async fn accept_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+    req: Result<Json<AcceptItemRequest>, JsonRejection>,
+) -> ApiResult<InboxDecision> {
+    let req = req?.0;
+    Ok(Json(service::inbox::accept(&api, &caller, id, req).await?))
+}
+
+async fn complete_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+    req: Result<Json<CompleteItemRequest>, JsonRejection>,
+) -> ApiResult<InboxDecision> {
+    let req = req?.0;
+    Ok(Json(
+        service::inbox::complete(&api, &caller, id, req).await?,
+    ))
+}
+
+async fn dismiss_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<InboxItem> {
+    Ok(Json(
+        db::blocking(move || service::inbox::dismiss(&api, &caller, id)).await?,
+    ))
+}
+
+async fn snooze_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+    req: Result<Json<SnoozeRequest>, JsonRejection>,
+) -> ApiResult<InboxItem> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::snooze(&api, &caller, id, req)).await?,
+    ))
+}
+
+async fn handoff_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+    req: Result<Json<InboxHandoffRequest>, JsonRejection>,
+) -> ApiResult<InboxItem> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::handoff(&api, &caller, id, req)).await?,
+    ))
+}
+
+async fn return_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+    req: Result<Json<ReturnItemRequest>, JsonRejection>,
+) -> ApiResult<InboxItem> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::give_back(&api, &caller, id, req)).await?,
+    ))
+}
+
+async fn push_note(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<InboxItem> {
+    Ok(Json(service::inbox::push_note(&api, &caller, id)?))
+}
+
+async fn process_note(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<InboxItem> {
+    Ok(Json(service::inbox::process_note(&api, &caller, id)?))
+}
+
+async fn list_skipped(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<SkippedQuery>, QueryRejection>,
+) -> ApiResult<Vec<SkippedEmail>> {
+    let q = q?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::skipped(&api, &caller, q)).await?,
+    ))
+}
+
+async fn skip_email(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    req: Result<Json<SkipEmailRequest>, JsonRejection>,
+) -> ApiResult<SkippedEmail> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::skip(&api, &caller, req)).await?,
+    ))
+}
+
+async fn promote_skipped(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(skipped): Path<i64>,
+) -> ApiResult<InboxItem> {
+    Ok(Json(
+        db::blocking(move || service::inbox::promote(&api, &caller, skipped)).await?,
+    ))
 }
 
 // ---- Tasks, projects, agent suggestions, search: see [`crate::service`] ----
@@ -1378,7 +1418,7 @@ mod tests {
         let api = Arc::new(Api {
             calendars,
             hub,
-            suggestions: suggestions::Store::new(db.clone()),
+            inbox: inbox::Store::new(db.clone()),
             archive: crate::projects::Archive::new(db.clone()),
             handoffs: crate::handoffs::Handoffs::new(db.clone()),
             registry,
@@ -1509,7 +1549,9 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         let res: CaptureResponse = serde_json::from_value(body).unwrap();
         assert_eq!(res.guess_error, None);
-        let Action::CreateTask(draft) = &res.suggestion.action;
+        let Action::CreateTask(draft) = &res.suggestion.action else {
+            panic!("a capture creates a task");
+        };
         assert_eq!(draft.title, "Profile the shader cache");
         assert_eq!(draft.project.as_deref(), Some("pixengine"));
         assert_eq!(draft.target.as_ref(), Some(&s.target));
@@ -1613,7 +1655,7 @@ mod tests {
         assert_eq!(body["status"], "dismissed");
         let id: Uuid = id.parse().unwrap();
         assert_eq!(
-            s.api.suggestions.decided_by(id).unwrap().as_deref(),
+            s.api.inbox.decided_by(id).unwrap().as_deref(),
             Some("review")
         );
 
@@ -1675,7 +1717,7 @@ mod tests {
         assert_eq!(s.audited_actor(), "hermes");
         let id: Uuid = id.parse().unwrap();
         assert_eq!(
-            s.api.suggestions.decided_by(id).unwrap().as_deref(),
+            s.api.inbox.decided_by(id).unwrap().as_deref(),
             Some("hermes")
         );
     }
@@ -1686,7 +1728,7 @@ mod tests {
         let api = Arc::new(Api {
             calendars: s.api.calendars.clone(),
             hub: s.api.hub.clone(),
-            suggestions: s.api.suggestions.clone(),
+            inbox: s.api.inbox.clone(),
             archive: s.api.archive.clone(),
             handoffs: s.api.handoffs.clone(),
             registry: s.api.registry.clone(),
@@ -1712,7 +1754,7 @@ mod tests {
     #[tokio::test]
     async fn cli_writes_are_audited_as_cli() {
         let s = setup(false).await;
-        let write = Write::Create {
+        let write = notion::Write::Create {
             draft: TaskDraft {
                 title: "From the terminal".into(),
                 target: Some(s.target.clone()),
@@ -1779,7 +1821,9 @@ mod tests {
             .await;
         let res: CaptureResponse = serde_json::from_value(body).unwrap();
         assert!(res.guess_error.unwrap().contains("no AI provider"));
-        let Action::CreateTask(draft) = &res.suggestion.action;
+        let Action::CreateTask(draft) = &res.suggestion.action else {
+            panic!("a capture creates a task");
+        };
         assert_eq!(draft.title, "Anton to profile the shader cache");
         assert_eq!(draft.target, None);
     }

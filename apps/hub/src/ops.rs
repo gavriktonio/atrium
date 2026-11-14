@@ -24,6 +24,11 @@ use atrium_core::api::{
     TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
     UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
 };
+use atrium_core::inbox::{
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
+    InboxHandoffRequest, InboxItem, ReturnItemRequest, SkipEmailRequest, SkippedEmail,
+    SnoozeRequest,
+};
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
 use schemars::generate::{SchemaGenerator, SchemaSettings};
@@ -31,6 +36,7 @@ use schemars::{JsonSchema, Schema};
 use serde_json::{Map, Value, json};
 
 use crate::api::{SearchQuery, SuggestionListQuery};
+use crate::service::inbox::{InboxQuery, SkippedQuery};
 use crate::tasks::SyncStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,7 +72,7 @@ impl Method {
 pub enum Effect {
     /// Changes nothing.
     Read,
-    /// Changes only the hub's own state (suggestions, archived projects).
+    /// Changes only the hub's own state (inbox items, archived projects).
     Local,
     /// Writes to an external system, through the outbox and the audit log.
     External,
@@ -379,7 +385,7 @@ pub const OPS: &[Op] = &[
             "suggestions:review",
             Read,
             Json(s::<Vec<Suggestion>>),
-            "Suggestions by status, newest first",
+            "Suggestions by status, newest first. An alias of inbox.list for items that create a task, until every client uses inbox.*",
         ),
         inline::<SuggestionListQuery>,
     ),
@@ -400,7 +406,7 @@ pub const OPS: &[Op] = &[
             "suggestions:write",
             Local,
             Json(s::<Suggestion>),
-            "Propose a task the user did not ask for; it waits for review",
+            "Propose a task the user did not ask for; it waits for review. An alias of inbox.add",
         ),
         s::<CreateSuggestionRequest>,
     ),
@@ -412,7 +418,7 @@ pub const OPS: &[Op] = &[
             "suggestions:review",
             External,
             Json(s::<AcceptResponse>),
-            "Accept a suggestion as the user submitted it: writes the task",
+            "Accept a suggestion as the user submitted it: writes the task. An alias of inbox.accept",
         ),
         s::<AcceptRequest>,
     ),
@@ -423,7 +429,160 @@ pub const OPS: &[Op] = &[
         "suggestions:review",
         Local,
         Json(s::<Suggestion>),
-        "Dismiss a suggestion",
+        "Dismiss a suggestion. An alias of inbox.dismiss",
+    ),
+    query(
+        op(
+            "inbox.list",
+            Get,
+            "/v1/inbox",
+            "inbox:read",
+            Read,
+            Json(s::<Vec<InboxItem>>),
+            "Inbox items, newest first: ready ones unless `state` says otherwise, snoozed ones with `snoozed_until` set",
+        ),
+        inline::<InboxQuery>,
+    ),
+    op(
+        "inbox.get",
+        Get,
+        "/v1/inbox/{id}",
+        "inbox:read",
+        Read,
+        Json(s::<InboxItem>),
+        "One inbox item",
+    ),
+    body(
+        op(
+            "inbox.add",
+            Post,
+            "/v1/inbox",
+            "inbox:add",
+            Local,
+            Json(s::<InboxItem>),
+            "Add one thing for the user to decide: a suggestion with one action (create a task, change a task, create a calendar event), or a meeting note. Agents propose here instead of writing",
+        ),
+        s::<AddInboxItemRequest>,
+    ),
+    body(
+        op(
+            "inbox.accept",
+            Post,
+            "/v1/inbox/{id}/accept",
+            "inbox:review",
+            External,
+            Json(s::<InboxDecision>),
+            "Accept a suggestion: writes exactly what it shows, with the user's edits",
+        ),
+        s::<AcceptItemRequest>,
+    ),
+    body(
+        op(
+            "inbox.complete",
+            Post,
+            "/v1/inbox/{id}/complete",
+            "inbox:add",
+            External,
+            Json(s::<InboxDecision>),
+            "Apply an item handed off to you, with the changes the user asked for in their comment; nothing else",
+        ),
+        s::<CompleteItemRequest>,
+    ),
+    op(
+        "inbox.dismiss",
+        Post,
+        "/v1/inbox/{id}/dismiss",
+        "inbox:review",
+        Local,
+        Json(s::<InboxItem>),
+        "Dismiss an item",
+    ),
+    body(
+        op(
+            "inbox.snooze",
+            Post,
+            "/v1/inbox/{id}/snooze",
+            "inbox:review",
+            Local,
+            Json(s::<InboxItem>),
+            "Hide a ready item until a time, or bring it back",
+        ),
+        s::<SnoozeRequest>,
+    ),
+    body(
+        op(
+            "inbox.handoff",
+            Post,
+            "/v1/inbox/{id}/handoff",
+            "inbox:review",
+            Local,
+            Json(s::<InboxItem>),
+            "Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it",
+        ),
+        s::<InboxHandoffRequest>,
+    ),
+    body(
+        op(
+            "inbox.return",
+            Post,
+            "/v1/inbox/{id}/return",
+            "inbox:add",
+            Local,
+            Json(s::<InboxItem>),
+            "Give an item handed off to you back to the Inbox, saying why",
+        ),
+        s::<ReturnItemRequest>,
+    ),
+    op(
+        "inbox.push_note",
+        Post,
+        "/v1/inbox/{id}/push",
+        "inbox:review",
+        External,
+        Json(s::<InboxItem>),
+        "Push a meeting note's summary to Notion, under AI Summary (comes with Meeting notes: 501 until then)",
+    ),
+    op(
+        "inbox.process_note",
+        Post,
+        "/v1/inbox/{id}/process",
+        "inbox:review",
+        Local,
+        Json(s::<InboxItem>),
+        "Have an agent read a meeting note and add one item per action it finds (comes with Meeting notes: 501 until then)",
+    ),
+    query(
+        op(
+            "inbox.skipped",
+            Get,
+            "/v1/inbox/skipped",
+            "inbox:read",
+            Read,
+            Json(s::<Vec<SkippedEmail>>),
+            "The Skipped log: email the classifier found nothing to do in, newest first",
+        ),
+        inline::<SkippedQuery>,
+    ),
+    body(
+        op(
+            "inbox.skip",
+            Post,
+            "/v1/inbox/skipped",
+            "inbox:add",
+            Local,
+            Json(s::<SkippedEmail>),
+            "Log an email with nothing to do in it, and why",
+        ),
+        s::<SkipEmailRequest>,
+    ),
+    op(
+        "inbox.promote",
+        Post,
+        "/v1/inbox/skipped/{skipped}/promote",
+        "inbox:review",
+        Local,
+        Json(s::<InboxItem>),
+        "Make an inbox item from a skipped email the classifier missed",
     ),
     body(
         op(
@@ -575,8 +734,13 @@ fn path_param(name: &str) -> Value {
         }),
         "id" => json!({
             "name": "id", "in": "path", "required": true,
-            "description": "A suggestion id.",
+            "description": "A suggestion's or an inbox item's id.",
             "schema": { "type": "string", "format": "uuid" }
+        }),
+        "skipped" => json!({
+            "name": "skipped", "in": "path", "required": true,
+            "description": "A skipped email's id from inbox.skipped.",
+            "schema": { "type": "integer", "format": "int64" }
         }),
         "project" => json!({
             "name": "project", "in": "path", "required": true,
@@ -755,6 +919,10 @@ mod tests {
                     && !matches!(
                         o.id,
                         "suggestions.dismiss"
+                            | "inbox.dismiss"
+                            | "inbox.push_note"
+                            | "inbox.process_note"
+                            | "inbox.promote"
                             | "meetings.delete"
                             | "tasks.delete"
                             | "handoff.jobs.claim"

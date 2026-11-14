@@ -1,6 +1,24 @@
 {
   "components": {
     "schemas": {
+      "AcceptItemRequest": {
+        "description": "`POST /v1/inbox/{id}/accept`.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Action"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The action as the user edited it, of the same kind; absent: the\nitem's own."
+          }
+        },
+        "type": "object"
+      },
       "AcceptRequest": {
         "properties": {
           "draft": {
@@ -51,8 +69,117 @@
               "action"
             ],
             "type": "object"
+          },
+          {
+            "description": "Changes one existing task (ADR 0030).",
+            "properties": {
+              "action": {
+                "const": "update_task",
+                "type": "string"
+              },
+              "change": {
+                "$ref": "#/components/schemas/UpdateTaskRequest",
+                "description": "What changes, as `tasks.update` takes it. Its\n`idempotency_key` is ignored: the hub keys the write by the item."
+              },
+              "task": {
+                "description": "The task's ref (a key is resolved to its ref when the item is\nadded).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "task",
+              "change"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/CreateMeetingRequest",
+            "description": "Creates a calendar entry, as `meetings.create` takes it (ADR 0030).\nNobody is invited.",
+            "properties": {
+              "action": {
+                "const": "create_event",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
           }
         ]
+      },
+      "AddInboxItemRequest": {
+        "description": "`POST /v1/inbox`: one item. A suggestion gives `action`; a meeting note\ngives `note`.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Action"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exactly one action. To propose three things, add three items with\nthe same `source_key`."
+          },
+          "guesses": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FieldGuess"
+            },
+            "type": "array"
+          },
+          "idempotency_key": {
+            "default": null,
+            "description": "Sending the same key again returns the item already added.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeetingNote"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Origin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Default: the calling agent."
+          },
+          "source_key": {
+            "default": null,
+            "description": "Groups items from one source. Default: worked out from `source`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": null,
+            "description": "Default: the action's title, or the note's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       },
       "ApiError": {
         "properties": {
@@ -301,6 +428,24 @@
         "required": [
           "suggestion"
         ],
+        "type": "object"
+      },
+      "CompleteItemRequest": {
+        "description": "`POST /v1/inbox/{id}/complete`: what the agent an item was handed off\nto applies.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Action"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The action with the changes the user asked for, of the same kind;\nabsent: the item's own."
+          }
+        },
         "type": "object"
       },
       "ContainerRef": {
@@ -1342,6 +1487,35 @@
             "type": "object"
           },
           {
+            "description": "An inbox item was added, decided, snoozed, woke up or handed off\n(ADR 0030).",
+            "properties": {
+              "account": {
+                "description": "The account it is about, when the hub can tell.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/ItemState"
+              },
+              "type": {
+                "const": "inbox.changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Events were missed (a slow reader): reload what you show.",
             "properties": {
               "type": {
@@ -1353,6 +1527,299 @@
               "type"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "InboxDecision": {
+        "description": "The outcome of accepting or completing an item.",
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/InboxItem"
+          },
+          "outbox_id": {
+            "description": "The outbox entry of the write.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "write": {
+            "$ref": "#/components/schemas/AcceptResponse",
+            "description": "Where its write stands."
+          }
+        },
+        "required": [
+          "item",
+          "write"
+        ],
+        "type": "object"
+      },
+      "InboxHandoffRequest": {
+        "description": "`POST /v1/inbox/{id}/handoff`: the T3 thread an item was handed to.",
+        "properties": {
+          "comment": {
+            "default": "",
+            "description": "What the user asked to change.",
+            "type": "string"
+          },
+          "link": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "InboxItem": {
+        "properties": {
+          "account": {
+            "description": "The account it is about, when the hub can tell.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Action"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a suggestion would do."
+          },
+          "added_by": {
+            "description": "The token that added it.",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "guesses": {
+            "default": [],
+            "description": "The hub's guesses for a suggestion's fields, with how sure it was.",
+            "items": {
+              "$ref": "#/components/schemas/FieldGuess"
+            },
+            "type": "array"
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeetingNote"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A meeting note's content."
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcceptResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The write it made, once accepted or completed."
+          },
+          "returned": {
+            "description": "Why the agent it was handed off to gave it back.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snoozed_until": {
+            "description": "Out of the Inbox's count until then.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/Origin",
+            "description": "Where it came from: a capture, an email, a meeting note, an agent."
+          },
+          "source_key": {
+            "description": "Items with the same key come from the same source and are shown\ntogether: `email:<account>:<message>`, `note:<id>`,\n`capture:<id>`, `agent:<client>`, or a key the adder chose.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ItemState"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NoteSteps"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A meeting note's steps."
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "source",
+          "source_key",
+          "state",
+          "added_by",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ItemHandoff": {
+        "description": "The agent thread an item was handed off to.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "by": {
+            "description": "The token that handed it off.",
+            "type": "string"
+          },
+          "comment": {
+            "description": "What the user asked to change.",
+            "type": "string"
+          },
+          "link": {
+            "description": "Opens the thread in T3 on any device.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine it runs on (a machine id from `handoff.machines`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "comment",
+          "by",
+          "at"
+        ],
+        "type": "object"
+      },
+      "ItemKind": {
+        "oneOf": [
+          {
+            "const": "suggestion",
+            "description": "One action Atrium would take: `action` is set.",
+            "type": "string"
+          },
+          {
+            "const": "meeting_note",
+            "description": "A meeting note to push to Notion and process: `note` is set.",
+            "type": "string"
+          }
+        ]
+      },
+      "ItemState": {
+        "oneOf": [
+          {
+            "enum": [
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "In the Inbox, waiting for the user (unless snoozed).",
+            "type": "string"
+          },
+          {
+            "const": "processing",
+            "description": "Handed off to an agent; not in the Inbox.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "Accepted, completed, or (a note) pushed and processed.",
+            "type": "string"
           }
         ]
       },
@@ -1590,6 +2057,59 @@
         ],
         "type": "object"
       },
+      "MeetingNote": {
+        "description": "A meeting note, as the OpenWhispr watcher found it.",
+        "properties": {
+          "meeting": {
+            "default": null,
+            "description": "The calendar entry it belongs to (a meeting ref), when one matched.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minutes": {
+            "default": null,
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "note_id": {
+            "default": "",
+            "description": "The note's id in its source.",
+            "type": "string"
+          },
+          "people": {
+            "default": [],
+            "description": "Who took part, as names.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "started_at": {
+            "default": null,
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "default": "",
+            "description": "The summary that Push to Notion adds under \"AI Summary\".",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "MeetingWriteResult": {
         "description": "The outcome of a calendar write.",
         "properties": {
@@ -1622,6 +2142,44 @@
           "status",
           "outbox_id"
         ],
+        "type": "object"
+      },
+      "NoteSteps": {
+        "description": "A meeting note's two steps; it is done when both are.",
+        "properties": {
+          "made": {
+            "default": 0,
+            "description": "Items processing added.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "processed_at": {
+            "default": null,
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processing_since": {
+            "default": null,
+            "description": "Set while an agent is processing the note.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pushed_at": {
+            "default": null,
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "Origin": {
@@ -1663,12 +2221,52 @@
           },
           {
             "properties": {
+              "account": {
+                "description": "The mail account it came to (a Gmail account id, `work`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "excerpt": {
+                "description": "The passage that asks for the action.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "Who sent it, as the message names them.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "const": "email",
                 "type": "string"
               },
+              "link": {
+                "description": "A link that opens the message.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "message_id": {
                 "type": "string"
+              },
+              "subject": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "thread_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1987,6 +2585,17 @@
         ],
         "type": "object"
       },
+      "ReturnItemRequest": {
+        "description": "`POST /v1/inbox/{id}/return`.",
+        "properties": {
+          "reason": {
+            "default": "",
+            "description": "Why the agent could not apply it; shown with the item.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ReviewCounts": {
         "description": "Open tasks in a [`TaskReview`] by status and by what they lack.",
         "properties": {
@@ -2277,6 +2886,132 @@
         "required": [
           "hits"
         ],
+        "type": "object"
+      },
+      "SkipEmailRequest": {
+        "description": "`POST /v1/inbox/skipped`.",
+        "properties": {
+          "account": {
+            "default": "",
+            "type": "string"
+          },
+          "from": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message_id": {
+            "default": "",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "type": "string"
+          },
+          "received_at": {
+            "default": null,
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SkippedEmail": {
+        "description": "An email the classifier found nothing to do in.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "promoted": {
+            "description": "The item made from it, once promoted.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Why it was skipped: `newsletter`, `receipt`, `no ask`...",
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "account",
+          "message_id",
+          "reason",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "SnoozeRequest": {
+        "description": "`POST /v1/inbox/{id}/snooze`.",
+        "properties": {
+          "until": {
+            "default": null,
+            "description": "RFC 3339 with an offset; absent or past: back in the Inbox now.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "StatusOption": {
@@ -3979,6 +4714,754 @@
         "x-atrium-scope": "tasks:write"
       }
     },
+    "/v1/inbox": {
+      "get": {
+        "description": "Scope: `inbox:read`. Effect: read.",
+        "operationId": "inbox.list",
+        "parameters": [
+          {
+            "description": "Leave out items snoozed now. Default false: snoozed items come with\n`snoozed_until` set.",
+            "in": "query",
+            "name": "hide_snoozed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "`suggestion` or `meeting_note`.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ItemKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "description": "Default 100, at most 500.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only items from this source (a `source_key`).",
+            "in": "query",
+            "name": "source_key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`ready` (the default), `processing`, `done`, `dismissed`, or several\nseparated by commas.",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InboxItem"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Inbox items, newest first: ready ones unless `state` says otherwise, snoozed ones with `snoozed_until` set",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "inbox:read"
+      },
+      "post": {
+        "description": "Scope: `inbox:add`. Effect: local.",
+        "operationId": "inbox.add",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddInboxItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Add one thing for the user to decide: a suggestion with one action (create a task, change a task, create a calendar event), or a meeting note. Agents propose here instead of writing",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:add"
+      }
+    },
+    "/v1/inbox/skipped": {
+      "get": {
+        "description": "Scope: `inbox:read`. Effect: read.",
+        "operationId": "inbox.skipped",
+        "parameters": [
+          {
+            "description": "Emails skipped in the last this many days (default 1, at most 30).",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Default 100, at most 500.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SkippedEmail"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "The Skipped log: email the classifier found nothing to do in, newest first",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "inbox:read"
+      },
+      "post": {
+        "description": "Scope: `inbox:add`. Effect: local.",
+        "operationId": "inbox.skip",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipEmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkippedEmail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Log an email with nothing to do in it, and why",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:add"
+      }
+    },
+    "/v1/inbox/skipped/{skipped}/promote": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: local.",
+        "operationId": "inbox.promote",
+        "parameters": [
+          {
+            "description": "A skipped email's id from inbox.skipped.",
+            "in": "path",
+            "name": "skipped",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Make an inbox item from a skipped email the classifier missed",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}": {
+      "get": {
+        "description": "Scope: `inbox:read`. Effect: read.",
+        "operationId": "inbox.get",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One inbox item",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "inbox:read"
+      }
+    },
+    "/v1/inbox/{id}/accept": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: external.",
+        "operationId": "inbox.accept",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxDecision"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Accept a suggestion: writes exactly what it shows, with the user's edits",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}/complete": {
+      "post": {
+        "description": "Scope: `inbox:add`. Effect: external.",
+        "operationId": "inbox.complete",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxDecision"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Apply an item handed off to you, with the changes the user asked for in their comment; nothing else",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "inbox:add"
+      }
+    },
+    "/v1/inbox/{id}/dismiss": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: local.",
+        "operationId": "inbox.dismiss",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Dismiss an item",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}/handoff": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: local.",
+        "operationId": "inbox.handoff",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InboxHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}/process": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: local.",
+        "operationId": "inbox.process_note",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Have an agent read a meeting note and add one item per action it finds (comes with Meeting notes: 501 until then)",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}/push": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: external.",
+        "operationId": "inbox.push_note",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Push a meeting note's summary to Notion, under AI Summary (comes with Meeting notes: 501 until then)",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}/return": {
+      "post": {
+        "description": "Scope: `inbox:add`. Effect: local.",
+        "operationId": "inbox.return",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Give an item handed off to you back to the Inbox, saying why",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:add"
+      }
+    },
+    "/v1/inbox/{id}/snooze": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: local.",
+        "operationId": "inbox.snooze",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Hide a ready item until a time, or bring it back",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
     "/v1/meetings": {
       "get": {
         "description": "Scope: `meetings:read`. Effect: read.",
@@ -4555,7 +6038,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Suggestions by status, newest first",
+        "summary": "Suggestions by status, newest first. An alias of inbox.list for items that create a task, until every client uses inbox.*",
         "tags": [
           "suggestions"
         ],
@@ -4597,7 +6080,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Propose a task the user did not ask for; it waits for review",
+        "summary": "Propose a task the user did not ask for; it waits for review. An alias of inbox.add",
         "tags": [
           "suggestions"
         ],
@@ -4611,7 +6094,7 @@
         "operationId": "suggestions.get",
         "parameters": [
           {
-            "description": "A suggestion id.",
+            "description": "A suggestion's or an inbox item's id.",
             "in": "path",
             "name": "id",
             "required": true,
@@ -4657,7 +6140,7 @@
         "operationId": "suggestions.accept",
         "parameters": [
           {
-            "description": "A suggestion id.",
+            "description": "A suggestion's or an inbox item's id.",
             "in": "path",
             "name": "id",
             "required": true,
@@ -4699,7 +6182,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Accept a suggestion as the user submitted it: writes the task",
+        "summary": "Accept a suggestion as the user submitted it: writes the task. An alias of inbox.accept",
         "tags": [
           "suggestions"
         ],
@@ -4713,7 +6196,7 @@
         "operationId": "suggestions.dismiss",
         "parameters": [
           {
-            "description": "A suggestion id.",
+            "description": "A suggestion's or an inbox item's id.",
             "in": "path",
             "name": "id",
             "required": true,
@@ -4745,7 +6228,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Dismiss a suggestion",
+        "summary": "Dismiss a suggestion. An alias of inbox.dismiss",
         "tags": [
           "suggestions"
         ],
