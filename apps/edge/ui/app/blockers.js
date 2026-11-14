@@ -9,6 +9,7 @@
 import { html } from "../vendor/preact-htm.js";
 import { isOpen, short, STATUS } from "./format.js";
 import { StatusIcon } from "./sizes.js";
+import { ICON } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
@@ -128,11 +129,17 @@ export function Dependencies({ t, ctx, ro, can }) {
   const { m } = ctx;
   const by = t.blocked_by ?? [];
   const holds = t.blocking ?? [];
-  if (!can && !by.length && !holds.length) return null;
   const edit = !ro && can;
-  const openBy = openLinks(m, by).length;
   /** @param {string} kind */
   const menu = (kind) => (/** @type {Event} */ e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), ref: t.ref });
+  // Without any, a line of links instead of two empty sections.
+  if (!by.length && !holds.length) {
+    return edit
+      ? html`<button class="act" id="task-blocker" onClick=${menu("t-blocker")}>${ICON.block}Blocked by…</button>
+          <button class="act" onClick=${menu("t-blocks")}>${ICON.fwd}Blocks a task…</button>`
+      : null;
+  }
+  const openBy = openLinks(m, by).length;
   return html`<section class="deps">
     <h4 class="caps">Blocked by
       ${by.length > 0 && html`<span class=${`pc${openBy ? " bad" : ""}`}>${openBy ? `${openBy} open` : "all done"}</span>`}

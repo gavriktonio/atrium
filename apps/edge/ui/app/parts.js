@@ -118,6 +118,9 @@ const PATHS = {
   split: '<path d="M6 4v6a4 4 0 0 0 4 4h8M14 10l4 4-4 4M6 4v16"/>',
   out: '<path d="M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4M14 4h6v6M20 4l-9 9"/>',
   todos: '<path d="M4 6.5l1.6 1.6L8.5 5M4 13l1.6 1.6 2.9-3.1M12 7h8M12 13.5h8M4 19h16"/>',
+  block: '<circle cx="12" cy="12" r="8"/><path d="M6.4 17.6L17.6 6.4"/>',
+  fwd: '<path d="M4 12h15M14 7l5 5-5 5"/>',
+  parent: '<path d="M8 4v8a4 4 0 0 0 4 4h8M16 12l4 4-4 4"/>',
 };
 
 /** @type {Record<keyof typeof PATHS, import("../vendor/preact-htm.js").VNode>} */

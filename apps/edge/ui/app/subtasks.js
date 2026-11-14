@@ -86,7 +86,7 @@ export function Subtasks({ t, ctx, body, ro, canLink }) {
   const offer = todos && todos.items.length > 0 ? todos : null;
   if (!parent && !adding && !offer) {
     return editable
-      ? html`<button class="mdempty subadd" onClick=${() => { setAdding(true); setTimeout(() => input.current?.focus()); }}>${ICON.split} Add subtasks</button>`
+      ? html`<button class="act" id="task-subadd" onClick=${() => { setAdding(true); setTimeout(() => input.current?.focus()); }}>${ICON.split} Add subtasks</button>`
       : null;
   }
   const add = () => {

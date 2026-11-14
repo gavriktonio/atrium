@@ -116,6 +116,20 @@ export const lw = (n) => word(n).toLowerCase();
 export const pl = (n, one, many) => (n === 1 ? one : many ?? `${one}s`);
 /** @param {string} s @param {number} [n] */
 export const short = (s, n = 36) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** Shorter names for some Notion property names; Notion's stays as the tooltip. */
+const PROP_NAMES = /** @type {Record<string, string>} */ ({ "earliest start": "Starts", "start date": "Starts" });
+
+/**
+ * A property's name as the pane shows it, in sentence case ("Waiting On"
+ * is "Waiting on"; "API Key" keeps its acronym).
+ * @param {string} name
+ */
+export function propLabel(name) {
+  const known = PROP_NAMES[name.trim().toLowerCase()];
+  if (known) return known;
+  return name.replace(/(?<=\s)([A-Z])([a-z]+)\b/g, (w, a, b) => a.toLowerCase() + b);
+}
 /**
  * How well a task matches a lowercase search: 2 its key exactly (`tas-12`),
  * 1 its title or part of its key, 0 not at all.

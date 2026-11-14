@@ -2,13 +2,13 @@
 // Menus: a popover next to what opened it, or a bottom sheet with a title
 // and Cancel on the phone. One component draws every menu; `build` says
 // what is in each (a task's row menu, its status, date, priority and
-// people, size and parent task, the list's Filter and Display, the
-// project filter, a project's icon and group, where a meeting note goes,
-// and plain choices). The arrows walk a menu, Enter picks,
-// Esc closes it and gives the focus back to what opened it.
+// people, size and parent task, the pane's + and other properties, the
+// list's Filter and Display, the project filter, a project's icon and
+// group, where a meeting note goes, and plain choices). The arrows walk a
+// menu, Enter picks, Esc closes it and gives the focus back to what opened it.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { addDays, clock, dow, isOpen, parseDate, PRIORITY, short, shortDate, snoozeTimes, STATUS } from "./format.js";
+import { addDays, clock, dow, isOpen, parseDate, PRIORITY, propLabel, short, shortDate, snoozeTimes, STATUS } from "./format.js";
 import { DUE, focusLabel, idsOf } from "./model.js";
 import { Avatars, chainOf, flagOk, HELD, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf, TOUCH } from "./parts.js";
 import { isParent, SIZES, StatusIcon } from "./sizes.js";
@@ -20,6 +20,7 @@ import { addBlocker, clearBlockers, downstream } from "./blockers.js";
  * @typedef {import("./parts.js").MenuReq} MenuReq
  * @typedef {import("../types/views").TaskItem} TaskItem
  * @typedef {import("../types/views").Priority} Priority
+ * @typedef {import("../types/views").PropertyInfo} PropertyInfo
  * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string, off?: string|null, find?: string }} Item
  * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown, find?: string }} Built
  * @typedef {{ project: string|null, due: string|null, priority: Priority|null, assignees: string[] }} Draft
@@ -299,6 +300,59 @@ export function build(req, ctx) {
         })),
         note: cands.length ? "A task that has a parent leaves it." : "No other open task in this database.",
       };
+    }
+    case "t-add": {
+      if (!t) return { items: [] };
+      // The chips and details the task has no value for yet; each opens its own menu.
+      const db = m.dbOf(t);
+      const props = /** @type {PropertyInfo[]} */ (req.props ?? []);
+      const add = /** @type {(p: PropertyInfo, at: MenuReq["at"]) => void} */ (req.add);
+      /** @type {Item[]} */
+      const items = [];
+      /** @param {string} kind */
+      const then = (kind) => () => ctx.menu({ ...req, kind });
+      if (!t.priority) items.push({ v: "t-pri", l: "Priority", ic: html`<${PriBars} p="medium" />`, n: "P", run: then("t-pri") });
+      if (!t.due) items.push({ v: "t-due", l: "Due date", ic: ICON.calendar, n: "D", run: then("t-due") });
+      if (!(t.assignees ?? []).length && m.project(t.project).people.length) items.push({ v: "t-who", l: "Assign", ic: ICON.person, n: "A", run: then("t-who") });
+      if (!t.size && db?.size_field) items.push({ v: "t-size", l: "Size", ic: html`<${StatusIcon} t=${{ size: "session" }} sm plain />`, run: then("t-size") });
+      if (props.length) items.push({ head: "Details" }, ...props.map((p) => ({ v: `p:${p.name}`, l: propLabel(p.name), title: p.name, run: () => add(p, req.at) })));
+      if (!t.parent && db?.subtask_field && !t.ref.startsWith("new:")) items.push({ head: "Links" }, { v: "t-parent", l: "Part of…", ic: ICON.parent, run: then("t-parent") });
+      return { items, single: true, title: t.title, note: items.length ? null : "Every property this task can have is set." };
+    }
+    case "t-prop": {
+      // One of the database's other properties: its options, or dates.
+      const p = /** @type {PropertyInfo} */ (req.prop);
+      const set = /** @type {(v: unknown) => void} */ (req.set);
+      const title = propLabel(p.name);
+      if (p.type === "date") {
+        const cur = /** @type {string|null} */ (req.value);
+        /** @type {Item[]} */
+        const items = datePresets(m.today).map(([v, l]) => ({ v, l, n: shortDate(v), on: cur === v, run: () => cur !== v && set(v) }));
+        if (cur) items.push({ v: "", l: "No date", run: () => set(null) });
+        return { items, single: true, title, date: set };
+      }
+      const opts = p.options ?? [];
+      if (p.type === "multi_select") {
+        // Several at once: the menu stays open and keeps its own list.
+        const chosen = /** @type {string[]} */ (req.chosen);
+        return {
+          title,
+          items: opts.map((o) => ({
+            v: o.name, l: o.name, on: chosen.includes(o.name),
+            run: () => {
+              const i = chosen.indexOf(o.name);
+              if (i >= 0) chosen.splice(i, 1);
+              else chosen.push(o.name);
+              set([...chosen]);
+            },
+          })),
+          note: opts.length ? null : "This property has no options yet. Add them in Notion.",
+        };
+      }
+      /** @type {Item[]} */
+      const items = opts.map((o) => ({ v: o.name, l: o.name, on: req.value === o.name, run: () => req.value !== o.name && set(o.name) }));
+      if (p.type === "select" && req.value) items.push({ v: "", l: "None", run: () => set(null) });
+      return { items, single: true, title, note: opts.length ? null : "This property has no options yet. Add them in Notion." };
     }
     case "t-pr": {
       if (!draft) return { items: [] };

@@ -1012,8 +1012,6 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
 .narrow .dep .x { padding: 8px; margin: -8px -4px; }
 .card .cf.rmeta { white-space: normal; }
 .sadd kbd { font-size: 10.5px; color: var(--faint); }
-.mdempty.subadd { margin-top: 16px; display: flex; align-items: center; gap: 8px; }
-.mdempty.subadd svg { width: 14px; height: 14px; }
 .promote { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 5px; background: var(--sel); font-size: 12.5px; margin-bottom: 8px; }
 .promote svg { width: 15px; height: 15px; color: var(--accent); margin-top: 1px; flex: none; }
 .promote .acts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
@@ -1028,6 +1026,61 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
 .card .cprog .minibar { flex: 1; width: auto; }
 .card .next { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tchip .ico-b { width: auto; height: auto; }
+/* The pane's head: chips under the title (only the ones set; + adds the
+   rest), quiet Details edited in place, and an empty Subtasks or
+   Dependencies as one line of links. */
+.dbar .mini { white-space: nowrap; flex: none; }
+.dbar .pcrumb { flex: 1 1 auto; }
+.dbar > .grow { flex: 0; }
+.dbar .pcrumb .lnk { flex: 0 1 auto; }
+.dbar .cdn { border: 0; background: none; padding: 0; width: 18px; height: 22px; display: grid; place-items: center; border-radius: 4px; color: var(--faint); flex: none; margin-left: -4px; }
+.dbar .cdn svg { width: 10px; height: 10px; }
+.dbar .cdn:hover { background: var(--hover); color: var(--fg); }
+.dbtn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: none; border-radius: 5px; padding: 0 9px; height: 26px; font-size: 12px; color: var(--fg); white-space: nowrap; flex: none; }
+.dbtn:hover { border-color: var(--accent); color: var(--accent); }
+.dbtn svg { width: 11px; height: 11px; }
+.dhead { display: grid; gap: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 9px 0 7px; border: 0; border-radius: 6px; background: color-mix(in srgb, var(--fg) 5.5%, transparent); font-size: 12.5px; color: var(--fg); white-space: nowrap; min-width: 0; max-width: 100%; }
+.chip:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 9.5%, transparent); }
+.chip:disabled { cursor: default; }
+.chip > svg { width: 13px; height: 13px; color: var(--muted); flex: none; }
+.chip .ico-b { width: auto; height: auto; }
+.chip .pri { display: inline-flex; }
+.chip .sub { color: var(--faint); }
+.chip .ell { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.chip .av i { width: 18px; height: 18px; line-height: 15px; border-color: transparent; }
+.chip.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.chip.bad:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 15%, transparent); }
+.chip.add { background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--faint); padding: 0 8px; }
+.chip.add:hover { background: none; color: var(--fg); box-shadow: inset 0 0 0 1px var(--faint); }
+.chip.add > svg { width: 12px; height: 12px; color: inherit; }
+.details h4 { margin: 0 0 3px; font-size: 10.5px; }
+.kv { display: grid; grid-template-columns: minmax(72px, max-content) minmax(0, 1fr); gap: 1px 14px; margin: 0; font-size: 13px; }
+.kv dt { color: var(--faint); padding: 5px 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv dd { margin: 0; display: flex; align-items: center; gap: 2px; min-width: 0; }
+.pv { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 28px; padding: 3px 6px; margin-left: -6px; border: 0; border-radius: 5px; background: none; text-align: left; font: inherit; font-size: 13px; color: var(--fg); overflow-wrap: anywhere; }
+button.pv:hover, label.pv:hover, .pv.inl:hover { background: var(--hover); }
+.pv.inl { outline: 0; }
+.pv.inl:focus { background: var(--bg); box-shadow: 0 0 0 1.5px var(--accent); }
+.pv.inl::placeholder, .pv .faint { color: var(--faint); }
+.pv.pval { color: var(--muted); }
+.pchk { cursor: pointer; gap: 7px; }
+.tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: color-mix(in srgb, var(--fg) 7%, transparent); font-size: 12px; }
+.links { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 16px; }
+.links:empty { display: none; }
+.links > section { flex: 1 1 100%; margin: 0; }
+.links > .act { order: 1; }
+.act { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 2px 0; font-size: 12.5px; color: var(--muted); }
+.act:hover { color: var(--fg); }
+.act svg { width: 13px; height: 13px; }
+.narrow .chip, .narrow .dbtn, .narrow .pv, .narrow .act { min-height: 44px; }
+.narrow .dbar .cdn { width: 32px; height: 44px; }
+/* On the phone the crumb takes its own line under the buttons. */
+.narrow .dbar { flex-wrap: wrap; row-gap: 0; }
+.narrow .dbar > .grow { flex: 1; }
+.narrow .dbar .pcrumb { order: 1; flex-basis: 100%; padding-left: 8px; }
+.narrow .dbar .pcrumb .lnk { max-width: 50%; }
 /* Pickers with a search field: taller, and the field stays on top. */
 .pop .pin input { width: 100%; }
 /* ---------- the touch pass: phones and tablets ---------- */
