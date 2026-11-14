@@ -191,6 +191,12 @@ export const SORT = {
   title: (a, b) => a.title.localeCompare(b.title),
 };
 
+/** Where a to-do stands among the to-do statuses: Next first, Someday last. @param {TaskItem} t */
+export const todoRank = (t) => ({ next: 0, someday: 2 })[t.status_option?.toLowerCase() ?? ""] ?? 1;
+
+/** A to-do list's order: Next, then the other to-dos, then Someday, each in `sort`. @param {(a: TaskItem, b: TaskItem) => number} sort */
+export const byTodo = (sort) => (/** @type {TaskItem} */ a, /** @type {TaskItem} */ b) => todoRank(a) - todoRank(b) || sort(a, b);
+
 /** @param {string} a @param {string} b */
 export const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 

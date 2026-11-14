@@ -1,28 +1,34 @@
-//! The Today widget on macOS (ADR 0027). What it shows is worked out in
-//! `atrium_edge_client::widget`; this module keeps its snapshot current
-//! and turns its taps into the dashboard's queued writes:
+//! The Today widget on macOS and Android (ADR 0027). What it shows is
+//! worked out in `atrium_edge_client::widget`; this module keeps its
+//! snapshot current and turns its taps into the dashboard's queued writes:
 //!
 //! - After the views, the connection or the preferences change, the
 //!   snapshot is built again (a second later, so a burst of changes makes
 //!   one) and written to `widget/today.json` in the app's data folder.
-//! - When what it shows changed, WidgetKit is asked to reload the widget
-//!   (`WidgetCenter`, through `libAtriumWidget.dylib` in the bundle's
-//!   Frameworks: WidgetKit only takes that call from the app's own
-//!   process). Changes that only move the sync time do not reload it.
-//! - A tap on a status icon runs an App Intent in the widget, which writes
-//!   `widget/actions/<n>.json` and posts a Darwin notification; the app
-//!   takes the file and steps the task with `Dashboard::update_task`, so the
-//!   change is shown at once, sent with an idempotency key and queued
-//!   while offline, like a click in the window.
+//! - When what it shows changed, the widget is asked to reload. On macOS
+//!   that is `WidgetCenter`, through `libAtriumWidget.dylib` in the
+//!   bundle's Frameworks (WidgetKit only takes that call from the app's
+//!   own process). On Android the app writes `widget/reload`, which the
+//!   widget's file observer (started with the activity) answers by
+//!   drawing every Today widget again. Changes that only move the sync
+//!   time do not reload it.
+//! - A tap on a status icon writes `widget/actions/<n>.json` and wakes the
+//!   app: a Darwin notification from the macOS widget's App Intent, a JNI
+//!   call (`WidgetBridge.wake`) from the Android widget. The app takes the
+//!   file and steps the task with `Dashboard::update_task`, so the change
+//!   is shown at once, sent with an idempotency key and queued while
+//!   offline, like a click in the window.
 //! - The filter is one for the window and every widget (`ui.focus`,
-//!   `ui.todayScope`). A chip tap writes `widget/state.json` and posts the
-//!   same notification; the app saves it to the preferences, so the window
+//!   `ui.todayScope`). A chip tap writes `widget/state.json` and wakes the
+//!   app the same way; the app saves it to the preferences, so the window
 //!   follows (`prefs:changed`), and the snapshot then names it. A change
 //!   of filter in the window reloads the widget at once.
 //!
-//! The widget extension is sandboxed: it reaches only `widget/`, by a
-//! temporary exception in its entitlements (no App Group, since the app is
-//! not signed by a team). See `apps/edge/widget/macos`.
+//! The macOS widget extension is sandboxed: it reaches only `widget/`, by
+//! a temporary exception in its entitlements (no App Group, since the app
+//! is not signed by a team). See `apps/edge/widget/macos`. The Android
+//! widget runs in the app's own process and reads the same folder; see
+//! `apps/edge/app/gen/android/app/src/main/java/dev/atrium/edge/widget`.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -37,7 +43,8 @@ use crate::dashboard;
 /// How long a change waits for others before the snapshot is built.
 const SETTLE: Duration = Duration::from_millis(1200);
 /// The fewest seconds between two reloads the app asks for (WidgetKit
-/// budgets them); a tap on the widget is answered at once.
+/// budgets them, and a phone's widget need not redraw for every sync); a
+/// tap on the widget is answered at once.
 const MIN_RELOAD: Duration = Duration::from_secs(20);
 /// Built again at least this often: the date, holds that run out, "as of".
 const TICK: Duration = Duration::from_secs(60);
@@ -47,7 +54,8 @@ pub struct State {
     dirty: Notify,
 }
 
-/// Wakes the loop when the widget wrote an action (the Darwin notification).
+/// Wakes the loop when the widget wrote an action (the Darwin notification,
+/// or the Android widget's JNI call).
 static ACTIONS: OnceLock<Arc<Notify>> = OnceLock::new();
 
 extern "C" fn on_action() {
@@ -63,7 +71,7 @@ pub fn setup(app: &AppHandle, data_dir: &Path) {
     });
     app.manage(state.clone());
     let actions = ACTIONS.get_or_init(|| Arc::new(Notify::new())).clone();
-    let bridge = bridge::load();
+    let bridge = bridge::load(state.widget.dir());
     match &bridge {
         Some(b) => b.observe(on_action),
         None => {
@@ -166,6 +174,7 @@ async fn run(
 /// `libAtriumWidget.dylib` (`apps/edge/widget/macos/Bridge.swift`):
 /// `WidgetCenter` and the widget's Darwin notification, loaded at run time
 /// so that the Rust build needs no Swift.
+#[cfg(target_os = "macos")]
 #[allow(unsafe_code)] // dlopen/dlsym and two calls into the bridge; each block says why it is sound
 mod bridge {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -208,7 +217,7 @@ mod bridge {
         }
     }
 
-    pub fn load() -> Option<Bridge> {
+    pub fn load(_dir: &std::path::Path) -> Option<Bridge> {
         let exe = std::env::current_exe().ok()?;
         let path = exe
             .parent()?
@@ -245,5 +254,56 @@ mod bridge {
                 ),
             }
         })
+    }
+}
+
+/// The Android widget (`dev.atrium.edge.widget` in `gen/android`) lives in
+/// the app's process. A reload is the file `widget/reload`, which the
+/// widget's `FileObserver` watches; a tap calls `WidgetBridge.wake` over
+/// JNI, which wakes the loop.
+#[cfg(target_os = "android")]
+mod bridge {
+    use std::ffi::c_void;
+    use std::path::{Path, PathBuf};
+
+    pub struct Bridge {
+        file: PathBuf,
+    }
+
+    impl Bridge {
+        /// Asks the widget to draw itself again: a new `reload` file,
+        /// written beside and moved into place, so the observer sees one
+        /// event.
+        pub fn reload(&self) {
+            let tmp = self.file.with_extension("tmp");
+            let stamp = chrono::Utc::now().timestamp_millis().to_string();
+            if let Err(e) =
+                std::fs::write(&tmp, stamp).and_then(|()| std::fs::rename(&tmp, &self.file))
+            {
+                tracing::warn!(error = %e, "cannot ask the widget to reload");
+            }
+        }
+
+        /// The widget calls [`Java_dev_atrium_edge_widget_WidgetBridge_wake`]
+        /// itself: nothing to register.
+        pub fn observe(&self, _f: extern "C" fn()) {}
+    }
+
+    pub fn load(dir: &Path) -> Option<Bridge> {
+        Some(Bridge {
+            file: dir.join("reload"),
+        })
+    }
+
+    /// `WidgetBridge.wake()` (a `@JvmStatic external fun`): the widget
+    /// wrote a tap or a filter. Called on the widget's thread; it only
+    /// wakes the loop.
+    #[allow(unsafe_code)] // an exported symbol the JVM looks up by name; it takes no arguments it reads
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_atrium_edge_widget_WidgetBridge_wake(
+        _env: *mut c_void,
+        _class: *mut c_void,
+    ) {
+        super::on_action();
     }
 }

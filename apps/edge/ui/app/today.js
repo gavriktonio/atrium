@@ -113,7 +113,7 @@ export function Today({ ctx, scope, setScope, meetings, later, inbox, loaded, st
           ${on("tWeek") && html`<${Section} id="t:week" label="Next 7 days" tasks=${week} ctx=${ctx} hideMe=${hideMe} />`}
           ${on("tNext") && html`<${Section} id="t:next" label="Up next · high priority" tasks=${next} ctx=${ctx} lim=${lim} hideMe=${hideMe} />`}
           ${on("tBlocked") && html`<${Section} id="t:blocked" label="Blocked" tasks=${blocked} ctx=${ctx} bad section="blocked" hideMe=${hideMe} />`}
-          ${on("tDone") && html`<${Section} id="t:done" label="Done today" tasks=${done} ctx=${ctx} closed hideMe=${hideMe} />`}
+          ${on("tDone") && html`<${Section} id="t:done" label="Done today" tasks=${done} ctx=${ctx} hideMe=${hideMe} />`}
           ${loaded && !open.length && !fresh.length && html`<${None}>Nothing open here.<//>`}
           ${truncated && html`<p class="note">Some open tasks could not be read: the hub lists at most 200 at a time.</p>`}
           ${stack && nextDaysEl}

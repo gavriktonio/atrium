@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Today widget's colours (light): apps/edge/ui/tokens.css, as the macOS widget's Theme.swift has them. -->
+<resources>
+    <color name="widget_bg">#F4F0E8</color>
+    <color name="widget_surface">#FFFDF8</color>
+    <color name="widget_fg">#25221D</color>
+    <color name="widget_muted">#594F44</color>
+    <color name="widget_faint">#6E6558</color>
+    <color name="widget_line">#DCD3C3</color>
+    <color name="widget_line2">#E9E2D5</color>
+    <color name="widget_accent">#2C6652</color>
+    <color name="widget_sel">#1C2C6652</color>
+    <color name="widget_bad">#B3452C</color>
+    <color name="widget_bad_soft">#21B3452C</color>
+    <color name="widget_chip">#0F25221D</color>
+    <color name="widget_calendar">#8C7F6A</color>
+    <color name="widget_p1">#3F6F8F</color>
+    <color name="widget_p2">#B3791F</color>
+    <color name="widget_p3">#2C6652</color>
+    <color name="widget_p4">#8A4F6D</color>
+    <color name="widget_p5">#B3542F</color>
+    <color name="widget_p6">#6B7A2A</color>
+    <color name="widget_p7">#4B5A9E</color>
+    <color name="widget_p8">#8C7F6A</color>
+</resources>

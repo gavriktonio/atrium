@@ -21,7 +21,8 @@ apps/hub           the VPS service: API, MCP, sync, deploy (track M0); ops.rs is
 apps/cli           the `atrium` CLI: the API from a shell, for agents and scripts
 apps/edge          the Atrium app (M3, M6; ADR 0009, 0013): dashboard on desktop and Android, menu bar capture;
                    capture/ (OS backends), client/ (store, queues, sync), app/ (Tauri 2), ui/, dev/fake_hub.py,
-                   widget/macos (the Today widget, WidgetKit; ADR 0027)
+                   widget/macos (the Today widget, WidgetKit; ADR 0027; on Android it is in
+                   app/gen/android/…/widget/)
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
 integrations/      agent skills, client snippets for the MCP server (M4), the Pi extension for chats

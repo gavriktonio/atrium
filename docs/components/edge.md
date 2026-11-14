@@ -15,7 +15,7 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
 | Status | macOS capture, form, offline queue, links, the redesigned dashboard and Start chat (T3) done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
@@ -99,8 +99,21 @@ Calendar merges the month views it shows.
   the menu, the pane and the M key.
 - The status icon steps a task forward (To do → In progress → Done) and
   Shift-click steps back. A task finished here moves at once to Done
-  today, to the folded Done group of a list grouped by status, or to the
-  board's Done column; other lists drop it.
+  today, to the folded Done group at the end of a list, or to the
+  board's Done column.
+- **Order** ([ADR 0029](../adr/0029-task-order-and-finished-tasks.md)):
+  a list's groups and the board's columns follow the Display menu's sort
+  (priority by default); To do puts the Next status first and Someday
+  last, whatever its database calls the rest (`todoRank` in
+  `ui/app/model.js`). Having subtasks plays no part.
+- **Finished tasks recede** (ADR 0029): a list ends with one Done group
+  (tasks finished in the last 14 days, most recent first), folded unless
+  the list is searched or filtered by status Done; a search also finds
+  older ones. The board keeps its Done column. Today's Done today is
+  open; Review's Recently done is folded; the project page shows Up next
+  (the first to-dos) instead of recently done tasks; the pane folds a
+  task's finished subtasks into one line after the open ones. Finished
+  rows, cards and subtasks are struck through and dimmed.
 - **Sizes and subtasks** ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)):
   a task's status icon (`ui/app/sizes.js`) has its size's shape (bolt,
   block, mountain, a dashed circle without one), fills from the bottom as
@@ -111,8 +124,8 @@ Calendar merges the month views it shows.
   a tap on the row opens it like any task, a chevron at the row's end
   (with the open count) folds it, and "d/n" sits beside the progress bar. A list never
   repeats a subtask whose parent it shows; a subtask alone names its
-  parent. The project page lists its parent tasks first ("With
-  subtasks"), the board shows a parent as one card, and the pane has Size,
+  parent. A parent task sits in its status group like any other task, the
+  board shows a parent as one card, and the pane has Size,
   Part of and a Subtasks section (`ui/app/subtasks.js`): drag to reorder
   (`dash_update_task` with `subtasks`), add one inline, add an existing
   task, turn the notes' to-dos into subtasks. Finishing a parent's last
@@ -267,8 +280,9 @@ the Tailscale app.
 
 ## The Today widget
 
-A desktop widget on macOS 14 and later, in medium, large and extra large
-([ADR 0027](../adr/0027-today-widget.md)). On the medium one, on the left is the day: the
+A desktop widget on macOS 14 and later, in medium, large and extra large,
+and a home-screen widget on Android ([ADR 0027](../adr/0027-today-widget.md);
+[on Android](#on-android) says what differs there). On the medium one, on the left is the day: the
 weekday, the date, and the next two or three calendar entries still to
 come or running, with a countdown to the next one. On the right are the
 first three tasks of Today's lists: overdue, due today, in progress, then
@@ -341,6 +355,59 @@ sequenceDiagram
   done tasks stay struck through, and the icons keep their shape and fill.
 
 Building and installing it: [App README](../../apps/edge/README.md#the-today-widget).
+
+### On Android
+
+A home-screen widget, 4×2 by default and resizable. It reads the same
+snapshot, and its taps and chips do what they do on macOS; the drawing
+and the wiring differ:
+
+- With entries left today and at least 250 dp of width, the day column
+  (weekday, date, the next entries) sits beside the tasks, with "+N
+  more", "as of" and the chips below them. Otherwise the date and the
+  chips head the tasks across the width. As many rows show as fit the
+  height (up to eight); the project shows from 260 dp of width (420
+  beside the day column). From Android 12 the portrait and landscape
+  sizes each get their own layout.
+- No countdown: entries say "10:30 – 11:00" (the next one's start in
+  the accent), or "now · until 11:00" while they run. The widget is drawn again when an entry starts or ends
+  (an inexact alarm, so while the phone is awake), when the snapshot gets
+  old, and every 30 minutes.
+- The widget (Kotlin, in `app/gen/android/app/src/main/java/dev/atrium/edge/widget/`) runs in the
+  app's process and reads `widget/` in the app's data folder directly.
+  Rust asks for a redraw by writing `widget/reload`, which a
+  `FileObserver` started with the activity answers (in place of
+  `WidgetCenter`). A tap writes its file as on macOS, draws it at once and
+  calls `WidgetBridge.wake()`, a JNI function in the Rust library (in
+  place of the Darwin notification); the widget then keeps the process
+  awake for six seconds, so the write can reach the hub before Android
+  freezes the app in the background.
+- When Android has stopped the app, there is no Rust in the process to
+  wake: the widget draws taps and filter changes over its last snapshot,
+  and the app takes them when it next starts. A row tapped then still
+  opens its task: the link arrives before the page listens for `route`,
+  so Rust keeps it for 20 seconds and the page takes it when it starts
+  (`dash_take_route`).
+- Colours follow the system's dark theme: from Android 12 the launcher
+  switches them itself; the status icons are bitmaps and switch at the
+  next drawing.
+
+```mermaid
+sequenceDiagram
+  participant W as Widget (AppWidgetProvider, Kotlin)
+  participant F as widget/ in the app's data folder
+  participant A as App (Rust)
+  participant H as Hub
+  A->>F: today.json, then reload
+  F--)W: FileObserver: reload
+  W->>F: read today.json, state.json, actions/
+  W->>F: icon tap: actions/<n>.json
+  W->>W: draws the tap at once
+  W->>A: WidgetBridge.wake() (JNI)
+  A->>F: takes the tap
+  A->>H: PATCH /v1/tasks/{ref} (queued write, idempotency key)
+  A->>F: today.json again, then reload
+```
 
 ## A capture, end to end
 

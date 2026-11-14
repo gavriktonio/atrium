@@ -92,7 +92,7 @@ machine gets it as a *job* through the hub. The hub keeps the thread as
 the task's `thread`, so every device can open it. See
 [ADR 0023](adr/0023-hand-off-to-t3.md) and [0025](adr/0025-hand-off-to-other-machines.md).
 An [inbox item](#inbox-item) can be handed off too: the agent applies it
-with the changes in your comment ([ADR 0029](adr/0029-inbox-items.md)).
+with the changes in your comment ([ADR 0030](adr/0030-inbox-items.md)).
 
 ## Hermes
 
@@ -113,7 +113,7 @@ action: create a task, change a task, create a calendar event) or a
 meeting note to push to Notion and process. Items from the same source
 (an email, a note, a capture, an agent) are grouped. States: ready,
 processing (handed off), done, dismissed; snooze is a time, not a state.
-See [ADR 0029](adr/0029-inbox-items.md).
+See [ADR 0030](adr/0030-inbox-items.md).
 
 ## Key
 
@@ -198,7 +198,7 @@ subtasks ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)).
 
 Email the classifier found nothing to do in, kept 30 days with why it was
 skipped. A miss can be promoted to an [inbox item](#inbox-item)
-([ADR 0029](adr/0029-inbox-items.md)).
+([ADR 0030](adr/0030-inbox-items.md)).
 
 ## Status option
 

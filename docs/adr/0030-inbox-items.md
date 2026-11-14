@@ -1,4 +1,4 @@
-# 0029: Inbox items
+# 0030: Inbox items
 
 Status: Accepted (2026-11-14). Builds on [0010](0010-api-access-and-mcp.md),
 [0012](0012-connection-layer-and-code-mode.md), [0016](0016-calendars-and-google-projection.md),

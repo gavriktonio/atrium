@@ -248,6 +248,9 @@ function App() {
     if (asked) {
       routeTo(asked);
       window.history.replaceState(window.history.state, "", location.pathname);
+    } else {
+      // A link that started the app (the Android widget's) can come before this page listens.
+      api.takeRoute().then((r) => r && routeTo(r));
     }
     api.info().then(setInfo);
     api.connection().then((c) => {

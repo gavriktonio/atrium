@@ -1,6 +1,6 @@
 # 0009: A cross-platform edge app, and the capture API
 
-Status: Accepted (2026-11-08). Extends [0005](0005-mac-capture.md); its suggestions are amended by [0029](0029-inbox-items.md).
+Status: Accepted (2026-11-08). Extends [0005](0005-mac-capture.md); its suggestions are amended by [0030](0030-inbox-items.md).
 
 ## Context
 ADR 0005 put capture in a Mac menu bar app. A Windows PC is in daily use

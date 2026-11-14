@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_today">Today</string>
+    <string name="widget_today_description">What is overdue, due and in progress, beside what is left on your calendar.</string>
+    <string name="widget_unpaired_title">Open Atrium to connect</string>
+    <string name="widget_unpaired_body">Pair this device with your hub and your day shows up here.</string>
+    <string name="widget_calm_title">Nothing pressing</string>
+    <string name="widget_calm_body">Nothing overdue, due or in progress, and nothing urgent waiting.</string>
+</resources>
