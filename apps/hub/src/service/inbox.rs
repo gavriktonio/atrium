@@ -13,8 +13,8 @@ use atrium_core::api::{
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, ItemHandoff, ItemKind, ItemState, NoteSteps, ReturnItemRequest,
-    SkipEmailRequest, SkippedEmail, SnoozeRequest,
+    InboxHandoffRequest, InboxItem, InboxListQuery, ItemHandoff, ItemKind, ItemState, NoteSteps,
+    ReturnItemRequest, SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
@@ -41,34 +41,6 @@ pub const MAX_LIMIT: usize = 500;
 const SKIPPED_DAYS: i64 = 30;
 /// How often snoozed items are checked for waking up.
 const WAKE_EVERY: Duration = Duration::from_secs(60);
-
-/// `inbox.list`'s query.
-#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(default)]
-pub struct InboxQuery {
-    /// `ready` (the default), `processing`, `done`, `dismissed`, or several
-    /// separated by commas.
-    pub state: Option<String>,
-    /// `suggestion` or `meeting_note`.
-    pub kind: Option<ItemKind>,
-    /// Only items from this source (a `source_key`).
-    pub source_key: Option<String>,
-    /// Leave out items snoozed now. Default false: snoozed items come with
-    /// `snoozed_until` set.
-    pub hide_snoozed: bool,
-    /// Default 100, at most 500.
-    pub limit: Option<usize>,
-}
-
-/// `inbox.skipped`'s query.
-#[derive(Debug, Clone, Default, serde::Deserialize, schemars::JsonSchema)]
-#[serde(default)]
-pub struct SkippedQuery {
-    /// Emails skipped in the last this many days (default 1, at most 30).
-    pub days: Option<i64>,
-    /// Default 100, at most 500.
-    pub limit: Option<usize>,
-}
 
 /// The account an item is about: its task's database's, its draft's (or
 /// its project's), or its calendar's. None when none resolves.
@@ -162,7 +134,7 @@ fn parse_states(s: Option<&str>) -> Result<Vec<ItemState>> {
         .collect()
 }
 
-pub fn list(api: &Api, p: &Principal, q: InboxQuery) -> Result<Vec<InboxItem>> {
+pub fn list(api: &Api, p: &Principal, q: InboxListQuery) -> Result<Vec<InboxItem>> {
     p.require(&Scope::InboxRead)?;
     let filter = Filter {
         states: parse_states(q.state.as_deref())?,

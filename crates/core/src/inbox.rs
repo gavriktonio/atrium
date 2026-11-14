@@ -156,6 +156,43 @@ impl InboxItem {
     }
 }
 
+/// `GET /v1/inbox`'s query.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct InboxListQuery {
+    /// `ready` (the default), `processing`, `done`, `dismissed`, or several
+    /// separated by commas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// `suggestion` or `meeting_note`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ItemKind>,
+    /// Only items from this source (a `source_key`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_key: Option<String>,
+    /// Leave out items snoozed now. Default false: snoozed items come with
+    /// `snoozed_until` set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_snoozed: bool,
+    /// Default 100, at most 500.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// `GET /v1/inbox/skipped`'s query.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct SkippedQuery {
+    /// Emails skipped in the last this many days (default 1, at most 30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<i64>,
+    /// Default 100, at most 500.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
 /// `POST /v1/inbox`: one item. A suggestion gives `action`; a meeting note
 /// gives `note`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

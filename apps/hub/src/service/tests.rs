@@ -2264,6 +2264,11 @@ async fn mcp_tools_run_as_the_calling_token() {
             "update_task",
             "delete_task",
             "create_suggestion",
+            "inbox_list",
+            "inbox_get",
+            "inbox_add",
+            "inbox_complete",
+            "inbox_return",
             "list_meetings",
             "list_calendars",
             "create_meeting",
@@ -3078,4 +3083,68 @@ async fn meeting_notes_and_skipped_email_come_into_the_inbox() {
     assert_eq!(again["id"], item["id"]);
     let (_, log) = s.call("GET", "/v1/inbox/skipped", &me, None).await;
     assert_eq!(log[0]["promoted"], item["id"]);
+}
+
+#[tokio::test]
+async fn agents_propose_and_complete_inbox_items_over_mcp() {
+    let s = setup().await;
+    let agent = s.token(
+        "claude-mac",
+        &["tasks:read", "tasks:write:personal", "inbox:add"],
+    );
+    let me = s.token("atrium-app", &["inbox:review", "tasks:read"]);
+    let text = |r: &Value| -> Value {
+        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let (_, added) = s
+        .mcp(
+            &agent,
+            1,
+            "tools/call",
+            json!({ "name": "inbox_add", "arguments": {
+                "action": { "action": "update_task", "task": s.old_ref(),
+                            "change": { "priority": "high" } },
+                "source_key": "conversation:7",
+            }}),
+        )
+        .await;
+    assert_eq!(added["isError"], false, "{added}");
+    let item = text(&added);
+    assert_eq!(item["source_key"], "conversation:7");
+    let id = item["id"].as_str().unwrap();
+
+    // Not handed off yet: refused.
+    let call = |n: u64, name: &str, args: Value| (n, json!({ "name": name, "arguments": args }));
+    let (n, req) = call(2, "inbox_complete", json!({ "id": id }));
+    let (_, res) = s.mcp(&agent, n, "tools/call", req).await;
+    assert_eq!(res["isError"], true, "{res}");
+
+    s.call(
+        "POST",
+        &format!("/v1/inbox/{id}/handoff"),
+        &me,
+        Some(json!({ "comment": "Make it urgent" })),
+    )
+    .await;
+    let (n, req) = call(3, "inbox_get", json!({ "id": id }));
+    let (_, got) = s.mcp(&agent, n, "tools/call", req).await;
+    assert_eq!(text(&got)["handoff"]["comment"], "Make it urgent");
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/pages/{OLD_PAGE}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture_page(OLD_PAGE)))
+        .mount(&s.server)
+        .await;
+    let (n, req) = call(
+        4,
+        "inbox_complete",
+        json!({ "id": id, "action": { "action": "update_task", "task": s.old_ref(),
+                                      "change": { "priority": "urgent" } } }),
+    );
+    let (_, done) = s.mcp(&agent, n, "tools/call", req).await;
+    assert_eq!(done["isError"], false, "{done}");
+    let done = text(&done);
+    assert_eq!(done["item"]["state"], "done");
+    assert_eq!(done["write"]["status"], "sent");
+    assert_eq!(done["item"]["decided_by"], "claude-mac");
 }

@@ -4725,7 +4725,6 @@
             "name": "hide_snoozed",
             "required": false,
             "schema": {
-              "default": false,
               "type": "boolean"
             }
           },
