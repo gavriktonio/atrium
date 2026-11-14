@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use atrium_ai::jobs::guess_task_properties::body_with_capture;
 use atrium_core::api::{
-    AcceptResponse, HubEvent, WriteStatus, parse_database_ref, parse_task_ref, task_ref,
+    AcceptResponse, HandoffJob, HandoffJobRequest, HubEvent, TaskThread, WriteStatus,
+    parse_database_ref, parse_task_ref, task_ref,
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
@@ -410,6 +411,58 @@ pub fn handoff(api: &Api, p: &Principal, id: Uuid, req: InboxHandoffRequest) -> 
     let item = visible_row(api, p, id)?.item;
     announce(api, &reg, &item, false);
     Ok(view(&reg, item))
+}
+
+/// Asks a machine to hand an item off (ADR 0025, 0030): it starts the T3
+/// thread and the job's finish records it on the item. `note` is the
+/// user's comment.
+pub fn request_handoff(
+    api: &Api,
+    p: &Principal,
+    id: Uuid,
+    mut req: HandoffJobRequest,
+) -> Result<HandoffJob> {
+    p.require(&Scope::InboxReview)?;
+    let row = visible_row(api, p, id)?;
+    if row.item.kind != ItemKind::Suggestion {
+        return bad("only a suggestion can be handed off");
+    }
+    if row.item.state != ItemState::Ready {
+        return Err(not_open(&row.item));
+    }
+    req.repo = None;
+    let machine = super::handoff::check_job(api, &mut req)?;
+    let account = item_account(&api.registry(), &row.item).unwrap_or_default();
+    let job = api
+        .handoffs
+        .request_item(id, &account, &req, &p.name, Utc::now())?;
+    tracing::info!(job, item = %id, machine = %machine.label, by = %p.name, "inbox hand-off requested");
+    let (job, account) = super::handoff::found(api.handoffs.job(job)?, job)?;
+    super::handoff::announce(api, &job, account);
+    Ok(job)
+}
+
+/// Records the thread a machine started for an item's job: the item is
+/// handed off, with the job's note as the comment.
+pub fn record_thread(api: &Api, id: Uuid, job: &HandoffJob, thread: &TaskThread) -> Result<()> {
+    let h = ItemHandoff {
+        comment: job.note.clone(),
+        thread_id: Some(thread.thread_id.clone()),
+        link: Some(thread.link.clone()),
+        machine: thread.machine.clone(),
+        model: thread.model.clone(),
+        by: job.requested_by.clone(),
+        at: thread.started_at,
+    };
+    if !api.inbox.hand_off(id, &h)? {
+        return Err(Error::Conflict(
+            "the thread started, but the item was decided meanwhile".into(),
+        ));
+    }
+    if let Some(row) = api.inbox.get(id)? {
+        announce(api, &api.registry(), &row.item, false);
+    }
+    Ok(())
 }
 
 pub fn give_back(api: &Api, p: &Principal, id: Uuid, req: ReturnItemRequest) -> Result<InboxItem> {

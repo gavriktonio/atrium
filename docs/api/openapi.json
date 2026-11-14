@@ -996,6 +996,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "item": {
+            "description": "The inbox item handed off, instead of a task (ADR 0030); `note` is\nwhat the user wants changed.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "machine": {
             "type": "string"
           },
@@ -1031,6 +1039,7 @@
             "type": "boolean"
           },
           "task": {
+            "description": "The task's ref; for an inbox item, `inbox:<id>`.",
             "type": "string"
           },
           "thread": {
@@ -5250,6 +5259,62 @@
           }
         },
         "summary": "Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}/handoff/request": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: local.",
+        "operationId": "inbox.handoff.request",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Ask a machine (from `handoff.machines`) to hand a suggestion off with the user's comment (`note`): it starts the T3 thread, and the item leaves the Inbox once it has; follow the job with `handoff.jobs.get` or the `handoff.changed` event",
         "tags": [
           "inbox"
         ],

@@ -15,7 +15,7 @@ import { api, events, message } from "./bridge.js";
 import { Calendar, MeetingPane, NewMeeting, weekOf } from "./calendar.js";
 import { addDays, isOpen, short, today as localToday } from "./format.js";
 import { Handoff } from "./handoff.js";
-import { draftOf, Inbox, SuggestionPane } from "./inbox.js";
+import { Inbox, isSnoozed, ItemPane, shown, timeWords } from "./inbox.js";
 import { Menu } from "./menu.js";
 import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js";
 import { NewTask } from "./newtask.js";
@@ -37,8 +37,8 @@ import { Today } from "./today.js";
  * @typedef {import("../types/views").AppInfo} AppInfo
  * @typedef {import("../types/views").FormOptions} FormOptions
  * @typedef {import("../types/views").TaskItem} TaskItem
- * @typedef {import("../types/views").Suggestion} Suggestion
- * @typedef {import("../types/views").TaskDraft} TaskDraft
+ * @typedef {import("../types/views").InboxItem} InboxItem
+ * @typedef {import("../types/views").InboxAction} InboxAction
  * @typedef {import("../types/views").TodayView} TodayView
  * @typedef {import("../types/views").InboxView} InboxView
  * @typedef {import("../types/views").ProjectsView} ProjectsView
@@ -147,13 +147,13 @@ function App() {
   const [palette, setPalette] = useState(false);
   const [newTask, setNewTask] = useState(/** @type {Preset|null} */ (null));
   const [newMeeting, setNewMeeting] = useState(/** @type {{ day?: string }|null} */ (null));
-  // The task the Hand off popup is open for (the desktop only).
+  // The task the Hand off popup is open for, or `item:<id>` for an inbox item.
   const [handoff, setHandoff] = useState(/** @type {string|null} */ (null));
   // Hand-offs asked of another machine, by job: their task's title.
   const handoffJobs = useRef(/** @type {Map<number, string>} */ (new Map()));
   const [toast, setToast] = useState(/** @type {Toast|null} */ (null));
   const [note, setNote] = useState(/** @type {{ msg: string, bad?: boolean }|null} */ (null));
-  const [drafts, setDrafts] = useState(/** @type {Map<string, TaskDraft>} */ (new Map()));
+  const [drafts, setDrafts] = useState(/** @type {Map<string, InboxAction>} */ (new Map()));
   const [edited, setEdited] = useState(/** @type {Map<string, Set<string>>} */ (new Map()));
   const [fresh, setFresh] = useState(/** @type {{ id: string, ref?: string }[]} */ ([]));
   // The task being dragged, so the sidebar greys the projects it cannot go to.
@@ -725,35 +725,62 @@ function App() {
     }, { write: id });
   };
 
-  /** @param {Suggestion} s */
+  /** The inbox items still to decide, in the order the Inbox shows them. */
+  const readyItems = () => (inboxData?.items ?? []).filter((x) => !isSnoozed(x) && shown(ctx, x));
+  /** @param {string} id @returns {Selected|null} */
+  const nextSuggestion = (id) => {
+    const l = readyItems();
+    const i = l.findIndex((x) => x.id === id);
+    const n = l[i + 1] ?? l[i - 1];
+    return n && n.id !== id ? { kind: "suggestion", id: n.id } : null;
+  };
+  /** Moves the pane on from a decided item. @param {InboxItem} s */
+  const leave = (s) => {
+    if (sel?.kind === "suggestion" && sel.id === s.id) select(nextSuggestion(s.id), true);
+  };
+  /** @param {InboxItem} s */
   const accept = (s) => {
-    const d = drafts.get(s.id) ?? draftOf(s);
-    if (!d.target || !d.project) {
+    const a = drafts.get(s.id) ?? s.action ?? null;
+    if (!a) return;
+    if (a.action === "create_task" && (!a.target || !a.project)) {
       select({ kind: "suggestion", id: s.id });
       say("Choose a project for this task first.", true);
       return;
     }
-    const next = nextSuggestion(s.id);
-    if (sel?.kind === "suggestion" && sel.id === s.id) select(next, true);
-    api.accept(s.id, { ...d, title: d.title.trim() }, UNDO_MS).then((id) => {
-      act(`Task created in ${m.project(d.project).name}`, () => api.cancel(id).then((ok) => !ok && say("Already sent to the hub: open the task to change it.", true)), { write: id });
+    const sent = a.action === "create_task" ? { ...a, title: (a.title || s.title).trim() } : a;
+    const msg = a.action === "create_task" ? `Task created in ${m.project(a.project).name}` : a.action === "update_task" ? `Task changed: ${short(s.title, 30)}` : `Calendar event created: ${short(a.title, 30)}`;
+    leave(s);
+    api.accept(s.id, drafts.has(s.id) || a.action === "create_task" ? sent : null, UNDO_MS).then((id) => {
+      act(msg, () => api.cancel(id).then((ok) => !ok && say("Already sent to the hub: change it where it was written.", true)), { write: id });
     }, (e) => say(message(e), true));
   };
-  /** @param {Suggestion} s */
+  /** @param {InboxItem} s */
   const dismiss = (s) => {
-    const next = nextSuggestion(s.id);
-    if (sel?.kind === "suggestion" && sel.id === s.id) select(next, true);
+    leave(s);
     api.dismiss(s.id, UNDO_MS).then((id) => {
-      act("Suggestion dismissed", () => api.cancel(id).then((ok) => !ok && say("Too late: the suggestion was dismissed on the hub.", true)), { write: id });
+      act("Dismissed", () => api.cancel(id).then((ok) => !ok && say("Too late: it was dismissed on the hub.", true)), { write: id });
     }, (e) => say(message(e), true));
   };
-  /** @param {string} id @returns {Selected|null} */
-  const nextSuggestion = (id) => {
-    const l = inboxData?.suggestions ?? [];
-    const i = l.findIndex((x) => x.id === id);
-    const n = l[i + 1] ?? l[i - 1];
-    return n ? { kind: "suggestion", id: n.id } : null;
-  };
+  /** @param {InboxItem} s @param {HTMLElement} at */
+  const snooze = (s, at) =>
+    setMenu({
+      kind: "i-snooze",
+      at,
+      pick: (/** @type {string} */ until) => {
+        leave(s);
+        api.snooze(s.id, until, UNDO_MS).then((id) => {
+          act(`Snoozed until ${timeWords(until)}`, () => api.cancel(id).then((ok) => void (!ok && api.snooze(s.id, null))), { write: id });
+        }, (e) => say(message(e), true));
+      },
+    });
+  /** @param {InboxItem} s */
+  const wake = (s) => api.snooze(s.id, null).then(() => say("Back in the Inbox"), (e) => say(message(e), true));
+  /** @param {InboxItem} s @param {"push"|"process"} which */
+  const step = (s, which) =>
+    api.noteStep(s.id, which).then(
+      () => say(which === "push" ? "Pushed to Notion" : "Processing: its items show up here"),
+      (e) => say(message(e), true),
+    );
 
   /**
    * Creates a task, with Undo. A new task shows under "Just added" unless
@@ -854,7 +881,13 @@ function App() {
       setDrafts((x) => new Map(x).set(id, d));
       setEdited((x) => new Map(x).set(id, new Set([...(x.get(id) ?? []), field])));
     },
-    accept, dismiss,
+    accept, dismiss, snooze, wake, step,
+    handoffItem: (s) => {
+      setMenu(null);
+      setPalette(false);
+      setHandoff(`item:${s.id}`);
+    },
+    calName: (ref) => calendarData?.calendars.find((c) => c.ref === ref)?.name ?? ref.split(":").slice(-1)[0],
   };
 
   // ---- Keyboard: one cursor; keys act on the focused row, else the open task ----
@@ -909,12 +942,22 @@ function App() {
       const row = el.closest?.("[data-row]");
       const rowTask = row?.getAttribute("data-row")?.startsWith("task:") ? m.task(/** @type {string} */ (row.getAttribute("data-row")).slice(5)) : undefined;
       const kt = rowTask ?? (sel?.kind === "task" ? m.task(sel.ref) : undefined);
-      // In the Inbox: Enter creates and E dismisses, but not while a button has the focus.
-      if (sel?.kind === "suggestion" && (k === "enter" || k === "e") && !el.closest("button")) {
-        const s = inboxData?.suggestions.find((x) => x.id === sel.id);
-        if (s) {
+      // In the Inbox: ↵ accepts, H hands off, E dismisses, S snoozes; P and
+      // R push and process a note. Not while a button has the focus.
+      if (sel?.kind === "suggestion" && "ehspr".includes(k.length === 1 ? k : "-") || (sel?.kind === "suggestion" && k === "enter")) {
+        const s = inboxData?.items.find((x) => sel?.kind === "suggestion" && x.id === sel.id);
+        const note = s?.kind === "meeting_note";
+        const run = !s || el.closest("button") ? null
+          : k === "e" ? () => dismiss(s)
+          : k === "s" ? () => snooze(s, /** @type {HTMLElement} */ (document.querySelector(".detail .actions .ib") ?? document.querySelector(`[data-row="sugg:${s.id}"] .actions .ib`) ?? el))
+          : note && k === "p" && !s.steps?.pushed_at ? () => step(s, "push")
+          : note && k === "r" && !s.steps?.processed_at ? () => step(s, "process")
+          : !note && k === "enter" ? () => accept(s)
+          : !note && k === "h" ? () => ctx.handoffItem?.(s)
+          : null;
+        if (run) {
           e.preventDefault();
-          k === "enter" ? accept(s) : dismiss(s);
+          run();
           return;
         }
       }
@@ -1010,7 +1053,7 @@ function App() {
   // ---- The pane: docked from 1180 px (Today from where two columns still fit), else over the list ----
   const selTask = sel?.kind === "task" ? m.task(sel.ref) : undefined;
   const selMeeting = sel?.kind === "meeting" ? allMeetings.find((x) => x.ref === sel.ref) : undefined;
-  const selSugg = sel?.kind === "suggestion" ? inboxData?.suggestions.find((x) => x.id === sel.id) : undefined;
+  const selSugg = sel?.kind === "suggestion" ? inboxData?.items.find((x) => x.id === sel.id) : undefined;
   const paneMode = narrow ? "full" : route.screen === "calendar" ? "cal" : width >= 1180 && (route.screen !== "today" || width - sw - 400 >= 760) ? "docked" : "drawer";
   const paneDay = selMeeting ? (selMeeting.all_day ? selMeeting.start_date : new Date(selMeeting.start).toISOString().slice(0, 10)) : selTask?.due;
   const paneLeft = paneMode === "cal" && cal.mode !== "agenda" && paneDay ? (Math.round((Date.parse(paneDay) - Date.parse(weekStart)) / 864e5) % 7 + 7) % 7 >= 4 : false;
@@ -1019,7 +1062,7 @@ function App() {
     : selMeeting
       ? html`<${MeetingPane} key=${selMeeting.ref} m=${selMeeting} ctx=${ctx} calendars=${calendarData?.calendars ?? []} onClose=${closePane} />`
       : selSugg
-        ? html`<${SuggestionPane} key=${selSugg.id} s=${selSugg} ctx=${ctx} onClose=${closePane} />`
+        ? html`<${ItemPane} key=${selSugg.id} s=${selSugg} items=${inboxData?.items ?? []} ctx=${ctx} onClose=${closePane} />`
         : null;
   const paneCls = paneMode === "full" ? "full" : paneMode === "docked" ? "" : paneMode === "cal" ? `drawer cal${paneLeft ? " left" : ""}` : "drawer";
   // A tap outside the pane only closes it: the tap does nothing else. With
@@ -1051,7 +1094,7 @@ function App() {
   }, []);
 
   // ---- The main column ----
-  const inboxCount = inboxData ? inboxData.suggestions.filter((s) => !s.action.project || m.inFocus(s.action.project, s.action.target?.account ?? "")).length : todayData?.inbox ?? 0;
+  const inboxCount = inboxData ? readyItems().length : todayData?.inbox ?? 0;
   const waiting = marks.filter((x) => x.text != null);
   const screen = route.screen;
   const body =
@@ -1100,7 +1143,8 @@ function App() {
   }
   const noteEl = note && html`<div class=${`toast note${note.bad ? " bad" : ""}`} role="status">
       <button class="tx" onClick=${() => setNote(null)} title="Dismiss" aria-label="Dismiss">${ICON.x}</button><span>${note.msg}</span></div>`;
-  const handoffTask = handoff ? m.task(handoff) : undefined;
+  const handoffTask = handoff && !handoff.startsWith("item:") ? m.task(handoff) : undefined;
+  const handoffItem = handoff?.startsWith("item:") ? inboxData?.items.find((x) => `item:${x.id}` === handoff) : undefined;
   const overlays = html`
     ${palette && html`<${Palette} ctx=${ctx} meetings=${allMeetings} onClose=${() => setPalette(false)}
       theme=${() => setUi("theme", document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark")}
@@ -1113,6 +1157,18 @@ function App() {
           say(`Sent to ${s.machine ?? "the other machine"}: ${short(handoffTask.title, 30)}`);
         } else if (s.warning) say(`Started in T3, but ${s.warning}`, true);
         else say(`Started in T3${s.branch ? ` on ${s.branch}` : ""}: ${short(handoffTask.title, 30)}`);
+      }} />`}
+    ${handoffItem && html`<${Handoff} key=${handoffItem.id} item=${handoffItem} ctx=${ctx} onClose=${() => setHandoff(null)}
+      onStarted=${(/** @type {import("../types/views").HandoffStarted} */ s) => {
+        leave(handoffItem);
+        if (s.job != null) {
+          handoffJobs.current.set(s.job, handoffItem.title);
+          say(`Sent to ${s.machine ?? "the other machine"}: ${short(handoffItem.title, 30)}`);
+        } else if (s.warning) say(`Started in T3, but ${s.warning}`, true);
+        else {
+          const link = s.link;
+          act(`Handed off: ${short(handoffItem.title, 30)}`, null, link ? { action: { label: "Open in T3", run: () => api.openUrl(link).catch((e) => say(message(e), true)) } } : {});
+        }
       }} />`}
     ${newMeeting && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx} day=${newMeeting.day} onClose=${() => setNewMeeting(null)} onAdded=${meetingAdded} />`}
     ${menu && html`<${Menu} key=${`${menu.kind}:${menu.ref ?? ""}`} req=${menu} ctx=${ctx} onClose=${closeMenu} />`}

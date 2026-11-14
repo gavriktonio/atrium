@@ -475,6 +475,54 @@ SUGGESTIONS = dict(
     ]
 )
 
+# Inbox items beyond the suggestions above (ADR 0030): one email asking
+# for two things, and the Skipped log.
+EMAIL = {"kind": "email", "message_id": "m-lease", "account": "personal", "from": "Mara Lind",
+         "subject": "Lease renewal", "excerpt": "Could you send the signed lease back by Friday, and does Thursday at 10 work for the inspection?"}
+EXTRA = {}
+SKIPPED = [
+    {"id": 1, "account": "personal", "message_id": "m-news", "thread_id": None, "from": "Garden Weekly",
+     "subject": "Ten bulbs to plant before the frost", "reason": "newsletter", "received_at": None,
+     "created_at": now(), "promoted": None},
+    {"id": 2, "account": "personal", "message_id": "m-bank", "thread_id": None, "from": "Bank",
+     "subject": "Your statement is ready", "reason": "notification", "received_at": None,
+     "created_at": now(), "promoted": None},
+]
+
+
+def item_of(s):
+    """A suggestion as an inbox item."""
+    o = s["origin"]
+    key = f"agent:{o['client']}" if o["kind"] == "agent" else f"email:{o.get('account')}:{o['message_id']}" if o["kind"] == "email" else f"{o['kind']}:{s['id']}"
+    return {"id": s["id"], "kind": "suggestion", "title": s["action"]["title"], "action": s["action"], "source": o,
+            "source_key": key, "guesses": s["guesses"],
+            "state": {"pending": "ready", "accepted": "done"}.get(s["status"], s["status"]),
+            "snoozed_until": s.get("snoozed_until"), "added_by": "dev", "created_at": s["created_at"]}
+
+
+def extra_items():
+    """The email's two items, made once there are tasks and calendars."""
+    if not EXTRA and TASKS:
+        ev = str(uuid.uuid4())
+        EXTRA[ev] = {"id": ev, "kind": "suggestion", "title": "Flat inspection with Mara",
+                     "action": {"action": "create_event", "title": "Flat inspection with Mara",
+                                "calendar": CALENDARS[0]["ref"], "start": f"{day(4)}T10:00:00+00:00",
+                                "end": f"{day(4)}T11:00:00+00:00", "attendees": []},
+                     "source": EMAIL, "source_key": "email:personal:m-lease", "guesses": [], "state": "ready",
+                     "added_by": "rules", "created_at": now()}
+        ref = list(TASKS)[0]
+        ch = str(uuid.uuid4())
+        EXTRA[ch] = {"id": ch, "kind": "suggestion", "title": TASKS[ref]["title"],
+                     "action": {"action": "update_task", "task": ref, "change": {"due": day(5), "priority": "high"}},
+                     "source": EMAIL, "source_key": "email:personal:m-lease", "guesses": [], "state": "ready",
+                     "added_by": "rules", "created_at": now()}
+    return [x for x in EXTRA.values() if x["state"] == "ready"]
+
+
+def inbox_changed(item_id, state):
+    emit({"type": "inbox.changed", "id": item_id, "state": state, "account": None})
+
+
 EVENTS = []  # one queue per open event stream
 LOCK = threading.Lock()
 
@@ -905,6 +953,14 @@ class Hub(BaseHTTPRequestHandler):
             return self.send_json(j) if j else self.error(404, "no such job")
         if p == "/v1/form-options":
             return self.send_json(form_options())
+        if p == "/v1/inbox":
+            out = [item_of(s) for s in SUGGESTIONS.values() if s["status"] == "pending"] + extra_items()
+            if q.get("hide_snoozed", ["false"])[0] == "true":
+                out = [x for x in out if not x.get("snoozed_until") or x["snoozed_until"] < now()]
+            out.sort(key=lambda s: s["created_at"], reverse=True)
+            return self.send_json(out)
+        if p == "/v1/inbox/skipped":
+            return self.send_json(SKIPPED)
         if p == "/v1/suggestions":
             status = q.get("status", ["pending"])[0]
             out = [s for s in SUGGESTIONS.values() if s["status"] == status]
@@ -1186,6 +1242,55 @@ class Hub(BaseHTTPRequestHandler):
                            "branch": req.get("branch"), "started_at": now(), "started_by": "dev"}
             task_changed(ref)
             return self.send_json(shown(t))
+        m = re.fullmatch(r"/v1/inbox/skipped/(\d+)/promote", p)
+        if m:
+            x = next((y for y in SKIPPED if y["id"] == int(m.group(1))), None)
+            if not x:
+                return self.error(404, "no such skipped email")
+            sid, sg = suggestion(f"Follow up: {x['subject']}", None,
+                                 {"kind": "email", "message_id": x["message_id"], "account": x["account"],
+                                  "from": x["from"], "subject": x["subject"]}, [])
+            SUGGESTIONS[sid] = sg
+            x["promoted"] = sid
+            inbox_changed(sid, "ready")
+            return self.send_json(item_of(sg))
+        m = re.fullmatch(r"/v1/inbox/([0-9a-f-]+)/(accept|dismiss|snooze|handoff|push|process)", p)
+        if m:
+            iid, verb = m.groups()
+            if verb in ("push", "process"):
+                return self.error(501, "meeting notes come with Meeting notes (M5)")
+            s = SUGGESTIONS.get(iid)
+            x = EXTRA.get(iid)
+            if verb == "snooze":
+                until = self.body().get("until")
+                (s if s else x or {})["snoozed_until"] = until
+                inbox_changed(iid, "ready")
+                return self.send_json(item_of(s) if s else x)
+            if verb == "dismiss" or verb == "handoff":
+                state = "dismissed" if verb == "dismiss" else "processing"
+                if s:
+                    s["status"] = "dismissed" if verb == "dismiss" else "processing"
+                elif x:
+                    x["state"] = state
+                inbox_changed(iid, state)
+                return self.send_json(item_of(s) if s else x)
+            if x:
+                x["state"] = "done"
+                inbox_changed(iid, "done")
+                return self.send_json({"item": x, "write": {"status": "sent", "url": None, "error": None}, "outbox_id": None})
+            if not s or s["status"] != "pending":
+                return self.error(404, "no ready item with that id")
+            draft = (self.body().get("action") or s["action"])
+            project = draft.get("project") or "atrium"
+            if project not in PROJ or not PROJ[project][4]:
+                return self.error(409, "that database is read-only")
+            add_task(draft["title"], project, draft.get("due"), priority=draft.get("priority") or "medium",
+                     assignees=draft.get("assignees") or [])
+            s["status"] = "accepted"
+            ref = list(TASKS)[-1]
+            inbox_changed(iid, "done")
+            task_changed(ref)
+            return self.send_json({"item": item_of(s), "write": {"status": "sent", "url": TASKS[ref]["url"], "error": None}, "outbox_id": None})
         m = re.fullmatch(r"/v1/suggestions/([0-9a-f-]+)/(accept|dismiss)", p)
         if m:
             s = SUGGESTIONS.get(m.group(1))
@@ -1267,6 +1372,7 @@ class Hub(BaseHTTPRequestHandler):
             )
             SUGGESTIONS[sid] = s
             emit({"type": "suggestion.created", "id": sid, "account": None})
+            inbox_changed(sid, "ready")
             return self.send_json({"suggestion": s, "guess_error": None})
         self.error(404, f"no route {p}")
 

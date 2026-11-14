@@ -314,8 +314,8 @@ impl Store {
         touched.into_iter().map(|(k, _)| k).collect()
     }
 
-    /// Drops a suggestion that was accepted or dismissed.
-    pub fn forget_suggestion(&self, id: Uuid) -> bool {
+    /// Drops an inbox item that was decided or handed off.
+    pub fn forget_item(&self, id: Uuid) -> bool {
         let cached = {
             let mut inner = self.lock();
             let Some(c) = inner.views.get_mut(&ViewKey::Inbox) else {
@@ -324,9 +324,9 @@ impl Store {
             let ViewData::Inbox(inbox) = &mut c.data else {
                 return false;
             };
-            let before = inbox.suggestions.len();
-            inbox.suggestions.retain(|s| s.id != id);
-            if inbox.suggestions.len() == before {
+            let before = inbox.items.len();
+            inbox.items.retain(|s| s.id != id);
+            if inbox.items.len() == before {
                 return false;
             }
             c.clone()
@@ -647,9 +647,22 @@ fn apply(data: &mut ViewData, write: &Write) {
         Write::DeleteTask { task_ref, .. } => {
             data.drop_task(task_ref);
         }
-        Write::Accept { suggestion, .. } | Write::Dismiss { suggestion } => match data {
-            ViewData::Inbox(inbox) => inbox.suggestions.retain(|s| s.id != *suggestion),
+        Write::Accept { suggestion: id, .. }
+        | Write::AcceptItem { item: id, .. }
+        | Write::Dismiss { suggestion: id } => match data {
+            ViewData::Inbox(inbox) => inbox.items.retain(|s| s.id != *id),
             ViewData::Today(today) => today.inbox = today.inbox.saturating_sub(1),
+            _ => {}
+        },
+        Write::Snooze { item, until } => match data {
+            ViewData::Inbox(inbox) => {
+                if let Some(i) = inbox.items.iter_mut().find(|i| i.id == *item) {
+                    i.snoozed_until = until.map(|t| t.with_timezone(&Utc));
+                }
+            }
+            ViewData::Today(today) if until.is_some() => {
+                today.inbox = today.inbox.saturating_sub(1);
+            }
             _ => {}
         },
         Write::CreateTask { request } => {
@@ -1100,9 +1113,7 @@ mod tests {
         store.put(&ViewKey::Today, today(vec![task("a", None, None)]));
         store.put(
             &ViewKey::Inbox,
-            ViewData::Inbox(InboxView {
-                suggestions: vec![],
-            }),
+            ViewData::Inbox(InboxView { items: vec![] }),
         );
         let mut written = task("a", None, None);
         written.title = "new".into();

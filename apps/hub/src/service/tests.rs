@@ -3148,3 +3148,95 @@ async fn agents_propose_and_complete_inbox_items_over_mcp() {
     assert_eq!(done["write"]["status"], "sent");
     assert_eq!(done["item"]["decided_by"], "claude-mac");
 }
+
+#[tokio::test]
+async fn an_inbox_item_handed_off_to_another_machine_leaves_the_inbox_once_started() {
+    let s = setup().await;
+    let pc = s.token(
+        "pc",
+        &["tasks:read", "tasks:write:personal", "suggestions:review"],
+    );
+    let phone = s.token("phone", &["inbox:review", "tasks:read"]);
+    let agent = s.token("rules", &["inbox:add", "tasks:read"]);
+    let report = json!({ "label": "DESKTOP-1", "os": "windows", "models": [{ "label": "Opus" }],
+                         "places": [], "active_at": Utc::now() });
+    s.call("POST", "/v1/handoff/machines/pc-1", &pc, Some(report))
+        .await;
+    let (_, item) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &agent,
+            Some(
+                json!({ "action": { "action": "create_task", "title": "Reply to Lena",
+                                     "project": "home" } }),
+            ),
+        )
+        .await;
+    let id = item["id"].as_str().unwrap();
+    let uri = format!("/v1/inbox/{id}/handoff/request");
+    let (status, _) = s
+        .call(
+            "POST",
+            &uri,
+            &agent,
+            Some(json!({ "machine": "pc-1", "model": "Opus" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, job) = s
+        .call(
+            "POST",
+            &uri,
+            &phone,
+            Some(json!({ "machine": "pc-1", "model": "Opus", "note": "Due Monday" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    assert_eq!(job["item"], id);
+    assert_eq!(job["task"], format!("inbox:{id}"));
+    let job_id = job["id"].as_i64().unwrap();
+
+    // Still in the Inbox until the thread has started.
+    let (_, list) = s.call("GET", "/v1/inbox", &phone, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let (_, pending) = s
+        .call("GET", "/v1/handoff/machines/pc-1/jobs", &pc, None)
+        .await;
+    assert_eq!(pending["jobs"][0]["item"], id, "{pending}");
+    assert_eq!(pending["jobs"][0]["note"], "Due Monday");
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/v1/handoff/jobs/{job_id}/claim"),
+            &pc,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let link = "https://app.t3.codes/threads/env/mcp%3Apc";
+    let finish = json!({ "thread": { "thread_id": "mcp:pc", "link": link, "model": "Opus",
+                                     "machine": "DESKTOP-1" } });
+    let (status, done) = s
+        .call(
+            "POST",
+            &format!("/v1/handoff/jobs/{job_id}/finish"),
+            &pc,
+            Some(finish),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["state"], "started");
+    assert!(done.get("warning").is_none(), "{done}");
+
+    let (_, got) = s
+        .call("GET", &format!("/v1/inbox/{id}"), &phone, None)
+        .await;
+    assert_eq!(got["state"], "processing");
+    assert_eq!(got["handoff"]["comment"], "Due Monday");
+    assert_eq!(got["handoff"]["link"], link);
+    assert_eq!(got["handoff"]["by"], "phone");
+    let (_, list) = s.call("GET", "/v1/inbox", &phone, None).await;
+    assert!(list.as_array().unwrap().is_empty(), "{list}");
+}

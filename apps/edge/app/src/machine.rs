@@ -16,11 +16,13 @@ use atrium_core::api::{
     FinishHandoffJob, HandoffJob, HandoffMachine, HandoffModel, HandoffPlace, HandoffRequest,
     MachineReport, ProjectInfo, UpdateProjectRequest, UpdateTaskRequest,
 };
+use atrium_core::inbox::InboxHandoffRequest;
 use atrium_core::model::TaskStatus;
 use atrium_edge_client::Settings;
 use atrium_edge_client::chat::expand_home;
 use atrium_edge_client::handoff::{
-    self, HandoffStarted, HandoffTarget, StartHandoff, Workspace, place_for, repo_key,
+    self, HandoffStarted, HandoffTarget, StartHandoff, StartItemHandoff, Workspace, place_for,
+    repo_key,
 };
 use chrono::{DateTime, Utc};
 use tauri::{AppHandle, Manager};
@@ -339,6 +341,20 @@ impl Runner {
             by = job.requested_by,
             "running a hand-off job"
         );
+        if let Some(item) = job.item {
+            let request = StartItemHandoff {
+                item,
+                model: job.model.clone(),
+                comment: job.note.clone(),
+                t3_tools: job.t3_tools,
+                machine: Some(self.id.clone()),
+            };
+            let finish = finished(start_item(app, &request, false).await);
+            if let Err(e) = client.finish_handoff(job.id, &finish).await {
+                tracing::warn!(job = job.id, error = %e, "cannot report the hand-off job");
+            }
+            return;
+        }
         let request = StartHandoff {
             task_ref: job.task_ref.clone(),
             model: job.model.clone(),
@@ -349,29 +365,127 @@ impl Runner {
             machine: Some(self.id.clone()),
             repo: job.repo.clone(),
         };
-        let finish = match start(app, &request, false).await {
-            Ok((started, Some(thread))) => FinishHandoffJob {
-                thread: Some(thread),
-                error: None,
-                warning: started.warning,
-            },
-            Ok((started, None)) => FinishHandoffJob {
-                error: Some(
-                    started
-                        .warning
-                        .unwrap_or_else(|| "t3 started the thread but gave no link for it".into()),
-                ),
-                ..FinishHandoffJob::default()
-            },
-            Err(e) => FinishHandoffJob {
-                error: Some(e),
-                ..FinishHandoffJob::default()
-            },
-        };
+        let finish = finished(start(app, &request, false).await);
         if let Err(e) = client.finish_handoff(job.id, &finish).await {
             tracing::warn!(job = job.id, error = %e, "cannot report the hand-off job");
         }
     }
+}
+
+/// How a job went, for the hub: the thread, or why there is none.
+fn finished(r: Result<(HandoffStarted, Option<HandoffRequest>), String>) -> FinishHandoffJob {
+    match r {
+        Ok((started, Some(thread))) => FinishHandoffJob {
+            thread: Some(thread),
+            error: None,
+            warning: started.warning,
+        },
+        Ok((started, None)) => FinishHandoffJob {
+            error: Some(
+                started
+                    .warning
+                    .unwrap_or_else(|| "t3 started the thread but gave no link for it".into()),
+            ),
+            ..FinishHandoffJob::default()
+        },
+        Err(e) => FinishHandoffJob {
+            error: Some(e),
+            ..FinishHandoffJob::default()
+        },
+    }
+}
+
+/// Hands an inbox item off here (ADR 0030): a T3 thread in No project
+/// with the item and the user's comment, recorded on the hub (unless
+/// `record` is false: a job records it when it finishes). The item leaves
+/// the Inbox.
+pub async fn start_item(
+    app: &AppHandle,
+    request: &StartItemHandoff,
+    record: bool,
+) -> Result<(HandoffStarted, Option<HandoffRequest>), String> {
+    let s = app.state::<State>();
+    let settings = Settings::load_or_create(&s.settings)?;
+    let model = settings
+        .chat
+        .model(&request.model)
+        .ok_or_else(|| format!("{} has no model {:?}", label(), request.model))?
+        .clone();
+    let client = s
+        .hub
+        .get()
+        .ok_or("Not paired with a hub: pair this device first.")?;
+    let item = client
+        .inbox_item(request.item)
+        .await
+        .map_err(|e| format!("cannot read the item: {e}"))?;
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let command_path = expand_home(&settings.chat.t3.command, &home);
+    let folder = expand_home(&settings.handoff.no_project, &home);
+    if !Path::new(&folder).is_dir() {
+        return Err(format!(
+            "{folder} does not exist on {}: change it in Settings → Capture and keys → Hand off to T3",
+            label()
+        ));
+    }
+    let message = handoff::item_message(&item, &request.comment);
+    let title = handoff::item_title(&item);
+    let t3_default = settings.chat.is_t3_default(&model, request.t3_tools);
+    let args = handoff::t3_start_args(&folder, &model, request.t3_tools, t3_default, &title, None);
+    let cmd = command_path.clone();
+    let thread = tauri::async_runtime::spawn_blocking(move || start_t3(&cmd, &args, &message))
+        .await
+        .map_err(|e| e.to_string())??;
+    tracing::info!(thread, item = %request.item, model = model.label, "inbox item handed off to T3");
+
+    let mut warnings = Vec::new();
+    let (cmd, id) = (command_path, thread.clone());
+    let link = match tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        thread_shown(&cmd, &id)
+    })
+    .await
+    {
+        Ok(Ok(shown)) => Some(shown.link),
+        Ok(Err(e)) => {
+            warnings.push(e);
+            None
+        }
+        Err(e) => {
+            warnings.push(e.to_string());
+            None
+        }
+    };
+    let recorded = link.as_ref().map(|link| HandoffRequest {
+        thread_id: thread.clone(),
+        link: link.clone(),
+        model: Some(model.label.clone()),
+        branch: None,
+        machine: Some(label()),
+    });
+    if record {
+        let req = InboxHandoffRequest {
+            comment: request.comment.clone(),
+            thread_id: Some(thread.clone()),
+            link: link.clone(),
+            machine: Some(label()),
+            model: Some(model.label.clone()),
+        };
+        match client.handoff_item(request.item, &req).await {
+            Ok(_) => s.dash.handed_off(request.item).await,
+            Err(e) => warnings.push(format!("the hub did not record the hand-off: {e}")),
+        }
+    }
+    Ok((
+        HandoffStarted {
+            link,
+            job: None,
+            machine: None,
+            branch: None,
+            warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
+        },
+        recorded,
+    ))
 }
 
 fn settings(app: &AppHandle) -> Settings {

@@ -106,6 +106,18 @@ pub fn request_handoff(
     if api.tasks.get(&source)?.is_none() {
         return Err(Error::NotFound(format!("no task {r}")));
     }
+    let machine = check_job(api, &mut req)?;
+    let id = api.handoffs.request(&source, &req, &p.name, Utc::now())?;
+    tracing::info!(job = id, task = %task_ref(&source), machine = %machine.label, by = %p.name, "hand-off requested");
+    let (job, account) = found(api.handoffs.job(id)?, id)?;
+    announce(api, &job, account);
+    Ok(job)
+}
+
+/// Checks a job for its machine: online, offering the model and the
+/// repository; the note's length. Sets the machine's id and the cleaned
+/// repository on `req`.
+pub(super) fn check_job(api: &Api, req: &mut HandoffJobRequest) -> Result<HandoffMachine> {
     let Some(machine) = api.handoffs.machine(req.machine.trim(), Utc::now())? else {
         return Err(Error::NotFound(format!(
             "no machine {:?}; handoff.machines lists them",
@@ -133,6 +145,7 @@ pub fn request_handoff(
     }
     req.repo = req
         .repo
+        .take()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     if let Some(repo) = &req.repo
@@ -144,18 +157,14 @@ pub fn request_handoff(
         return bad(format!("note is over {MAX_NOTE} characters"));
     }
     req.machine = machine.id.clone();
-    let id = api.handoffs.request(&source, &req, &p.name, Utc::now())?;
-    tracing::info!(job = id, task = %task_ref(&source), machine = %machine.label, by = %p.name, "hand-off requested");
-    let (job, account) = found(api.handoffs.job(id)?, id)?;
-    announce(api, &job, account);
-    Ok(job)
+    Ok(machine)
 }
 
-fn found(job: Option<(HandoffJob, String)>, id: i64) -> Result<(HandoffJob, String)> {
+pub(super) fn found(job: Option<(HandoffJob, String)>, id: i64) -> Result<(HandoffJob, String)> {
     job.ok_or_else(|| Error::NotFound(format!("no hand-off job {id}")))
 }
 
-fn announce(api: &Api, job: &HandoffJob, account: String) {
+pub(super) fn announce(api: &Api, job: &HandoffJob, account: String) {
     api.events.emit(HubEvent::HandoffChanged {
         job: job.id,
         machine: job.machine.clone(),
@@ -173,7 +182,7 @@ pub fn pending_jobs(api: &Api, p: &Principal, machine: &str) -> Result<HandoffJo
         .handoffs
         .jobs(machine, HandoffJobState::Pending)?
         .into_iter()
-        .filter(|(_, account)| p.allows(&Scope::TasksWrite(Some(account.clone()))))
+        .filter(|(job, account)| may_run(p, job, account))
         .map(|(j, _)| j)
         .collect();
     Ok(HandoffJobs { jobs })
@@ -183,24 +192,45 @@ pub fn pending_jobs(api: &Api, p: &Principal, machine: &str) -> Result<HandoffJo
 pub fn get_job(api: &Api, p: &Principal, id: i64) -> Result<HandoffJob> {
     expire(api)?;
     let (job, account) = found(api.handoffs.job(id)?, id)?;
-    if !p.allows(&Scope::TasksWrite(Some(account.clone()))) {
+    if job.item.is_some() {
+        p.require(&Scope::InboxRead)?;
+    } else if !p.allows(&Scope::TasksWrite(Some(account.clone()))) {
         p.require(&Scope::TasksRead(Some(account)))?;
     }
     Ok(job)
 }
 
-fn job_account(api: &Api, id: i64) -> Result<String> {
-    Ok(found(api.handoffs.job(id)?, id)?.1)
+/// Whether the caller may run a job: write access to its task's account,
+/// or for an inbox item, `inbox:review` (the user's apps have it).
+fn may_run(p: &Principal, job: &HandoffJob, account: &str) -> bool {
+    match job.item {
+        Some(_) => p.allows(&Scope::InboxReview),
+        None => p.allows(&Scope::TasksWrite(Some(account.to_owned()))),
+    }
+}
+
+/// [`may_run`], as a 403.
+fn require_run(api: &Api, p: &Principal, id: i64) -> Result<()> {
+    let (job, account) = found(api.handoffs.job(id)?, id)?;
+    if may_run(p, &job, &account) {
+        return Ok(());
+    }
+    Err(match job.item {
+        Some(_) => p.require(&Scope::InboxReview).unwrap_err().into(),
+        None => p
+            .require(&Scope::TasksWrite(Some(account)))
+            .unwrap_err()
+            .into(),
+    })
 }
 
 /// The machine takes a pending job; a second claim is refused.
 pub fn claim_job(api: &Api, p: &Principal, id: i64) -> Result<HandoffJob> {
-    may_write_somewhere(p)?;
     expire(api)?;
-    p.require(&Scope::TasksWrite(Some(job_account(api, id)?)))?;
+    require_run(api, p, id)?;
     match api.handoffs.claim(id, Utc::now())? {
         Claim::Claimed(job) => {
-            let account = job_account(api, id)?;
+            let account = found(api.handoffs.job(id)?, id)?.1;
             announce(api, &job, account);
             Ok(*job)
         }
@@ -214,9 +244,8 @@ pub fn claim_job(api: &Api, p: &Principal, id: i64) -> Result<HandoffJob> {
 /// The machine says how a claimed job went: the thread it started, which
 /// becomes the task's thread, or why it could not.
 pub fn finish_job(api: &Api, p: &Principal, id: i64, req: FinishHandoffJob) -> Result<HandoffJob> {
-    may_write_somewhere(p)?;
-    let (job, account) = found(api.handoffs.job(id)?, id)?;
-    p.require(&Scope::TasksWrite(Some(account.clone())))?;
+    require_run(api, p, id)?;
+    let (job, _) = found(api.handoffs.job(id)?, id)?;
     if !matches!(
         job.state,
         HandoffJobState::Claimed | HandoffJobState::Pending
@@ -230,11 +259,21 @@ pub fn finish_job(api: &Api, p: &Principal, id: i64, req: FinishHandoffJob) -> R
             .filter(|s| !s.is_empty())
     };
     let (error, warning) = (clip(req.error), clip(req.warning));
+    let mut warning = warning;
     let thread = match req.thread {
         Some(t) => {
-            let source = super::resolve(&api.tasks, &reachable(api, p), &job.task_ref)?;
             let thread = checked_thread(p, t)?;
-            record(api, &source, &thread)?;
+            match job.item {
+                Some(item) => {
+                    if let Err(e) = super::inbox::record_thread(api, item, &job, &thread) {
+                        warning = Some(e.to_string());
+                    }
+                }
+                None => {
+                    let source = super::resolve(&api.tasks, &reachable(api, p), &job.task_ref)?;
+                    record(api, &source, &thread)?;
+                }
+            }
             Some(thread)
         }
         None if error.is_none() => return bad("give the thread it started, or the error"),

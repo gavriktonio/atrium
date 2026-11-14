@@ -5,8 +5,8 @@
 //! [`crate::Queue`] does with captures.
 //!
 //! Every write is safe to retry: task and calendar writes carry an
-//! idempotency key, captures their client id, and accepting a suggestion is
-//! keyed by the suggestion on the hub.
+//! idempotency key, captures their client id, and accepting an inbox item
+//! is keyed by the item on the hub.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,10 @@ use atrium_core::api::{
     UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
+use atrium_core::inbox::{AcceptItemRequest, SnoozeRequest};
 use atrium_core::model::TaskDraft;
-use chrono::{DateTime, Utc};
+use atrium_core::suggestion::Action;
+use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -38,10 +40,19 @@ pub enum Write {
         task_ref: String,
         idempotency_key: String,
     },
-    /// `suggestions.accept`
+    /// `suggestions.accept`, from before inbox items (kept so a write
+    /// queued then is still sent).
     Accept { suggestion: Uuid, draft: TaskDraft },
-    /// `suggestions.dismiss`
+    /// `inbox.accept`: the item's action as the user edited it, or its own.
+    AcceptItem { item: Uuid, action: Option<Action> },
+    /// `inbox.dismiss` (any inbox item; named for the suggestions it began
+    /// with).
     Dismiss { suggestion: Uuid },
+    /// `inbox.snooze`: hidden until `until`; none brings it back.
+    Snooze {
+        item: Uuid,
+        until: Option<DateTime<FixedOffset>>,
+    },
     /// `captures.create` (quick add): the hub guesses the fields and the
     /// result shows up in the Inbox.
     Capture {
@@ -87,7 +98,16 @@ impl Write {
         )
     }
 
-    /// What the write is about: a task or entry ref, a suggestion id or a
+    /// The inbox item it decides, if any.
+    pub fn inbox_item(&self) -> Option<Uuid> {
+        match self {
+            Self::Accept { suggestion, .. } | Self::Dismiss { suggestion } => Some(*suggestion),
+            Self::AcceptItem { item, .. } | Self::Snooze { item, .. } => Some(*item),
+            _ => None,
+        }
+    }
+
+    /// What the write is about: a task or entry ref, an inbox item id or a
     /// project id.
     pub fn target(&self) -> String {
         match self {
@@ -100,6 +120,7 @@ impl Write {
             Self::Accept { suggestion, .. } | Self::Dismiss { suggestion } => {
                 suggestion.to_string()
             }
+            Self::AcceptItem { item, .. } | Self::Snooze { item, .. } => item.to_string(),
             Self::Capture { client_id, .. } => client_id.to_string(),
             Self::CreateMeeting { request } => {
                 new_meeting_ref(request.idempotency_key.as_deref().unwrap_or_default())
@@ -216,13 +237,34 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
             Ok(res) => Outcome::from_status(res.status, res.error, None),
             Err(e) => Outcome::from_error(e),
         },
-        Write::Dismiss { suggestion } => match client.dismiss(*suggestion).await {
+        Write::AcceptItem { item, action } => {
+            let req = AcceptItemRequest {
+                action: action.clone(),
+            };
+            match client.accept_item(*item, &req).await {
+                Ok(d) => Outcome::from_status(d.write.status, d.write.error, d.outbox_id),
+                Err(e) => Outcome::from_error(e),
+            }
+        }
+        Write::Dismiss { suggestion } => match client.dismiss_item(*suggestion).await {
             Ok(_) => Outcome::Done {
                 task: None,
                 created: None,
             },
             Err(e) => Outcome::from_error(e),
         },
+        Write::Snooze { item, until } => {
+            match client
+                .snooze_item(*item, &SnoozeRequest { until: *until })
+                .await
+            {
+                Ok(_) => Outcome::Done {
+                    task: None,
+                    created: None,
+                },
+                Err(e) => Outcome::from_error(e),
+            }
+        }
         Write::Capture { client_id, capture } => match client.capture(*client_id, capture).await {
             Ok(_) => Outcome::Done {
                 task: None,

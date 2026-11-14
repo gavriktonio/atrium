@@ -289,12 +289,63 @@ async fn run(app: &App, cmd: &str, a: &Value) -> Result<Value, String> {
             send(app, id, None)
         }
         "dash_accept" => {
-            let id = d.accept(arg(a, "suggestion")?, arg(a, "draft")?);
+            let id = d.accept(arg(a, "item")?, arg(a, "action")?);
             send(app, id, hold)
         }
         "dash_dismiss" => {
-            let id = d.dismiss(arg(a, "suggestion")?);
+            let id = d.dismiss(arg(a, "item")?);
             send(app, id, hold)
+        }
+        "dash_snooze" => {
+            let id = d.snooze(arg(a, "item")?, arg(a, "until")?);
+            send(app, id, hold)
+        }
+        "dash_skipped" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let q = atrium_core::inbox::SkippedQuery {
+                days: arg(a, "days")?,
+                limit: None,
+            };
+            json!(c.skipped(&q).await.map_err(|e| e.to_string())?)
+        }
+        "dash_promote" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let item = c
+                .promote_skipped(arg(a, "id")?)
+                .await
+                .map_err(|e| e.to_string())?;
+            d.refresh_inbox().await;
+            json!(item)
+        }
+        "dash_note_step" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let id: Uuid = arg(a, "item")?;
+            let step: String = arg(a, "step")?;
+            let r = if step == "push" {
+                c.push_note(id).await
+            } else {
+                c.process_note(id).await
+            };
+            json!(r.map_err(|e| e.to_string())?)
+        }
+        "dash_handoff_item" => {
+            let c = app.hub.get().ok_or("not paired")?;
+            let r: atrium_edge_client::handoff::StartItemHandoff = arg(a, "request")?;
+            let job = c
+                .request_item_handoff(
+                    r.item,
+                    &atrium_core::api::HandoffJobRequest {
+                        machine: r.machine.ok_or("choose a machine")?,
+                        model: r.model,
+                        mode: Default::default(),
+                        note: r.comment,
+                        repo: None,
+                        t3_tools: r.t3_tools,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            json!({ "job": job.id, "machine": job.machine_label })
         }
         "dash_quick_add" => {
             let text: String = arg(a, "text")?;

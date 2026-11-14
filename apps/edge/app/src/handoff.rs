@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use atrium_core::api::{
     HandoffJob, HandoffJobRequest, HandoffMachine, ProjectRepo, UpdateProjectRequest,
 };
-use atrium_edge_client::handoff::{HandoffStarted, StartHandoff};
+use atrium_edge_client::handoff::{HandoffStarted, StartHandoff, StartItemHandoff};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -129,6 +129,54 @@ pub async fn dash_handoff(app: AppHandle, request: StartHandoff) -> Result<Hando
                 mode: request.mode,
                 note: request.note.clone(),
                 repo: request.repo.clone(),
+                t3_tools: request.t3_tools,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(HandoffStarted {
+        link: None,
+        job: Some(job.id),
+        machine: Some(job.machine_label),
+        branch: None,
+        warning: None,
+    })
+}
+
+/// Hands an inbox item off (ADR 0030): here, or by asking the hub for
+/// another machine. The item leaves the Inbox once the thread has started.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_handoff_item(
+    app: AppHandle,
+    request: StartItemHandoff,
+) -> Result<HandoffStarted, String> {
+    #[cfg(desktop)]
+    {
+        let runner = crate::machine::runner(&app);
+        if request.machine.as_ref().is_none_or(|m| *m == runner.id) {
+            return crate::machine::start_item(&app, &request, true)
+                .await
+                .map(|(s, _)| s);
+        }
+    }
+    let machine = request
+        .machine
+        .clone()
+        .ok_or("Choose a machine to start it on.")?;
+    let s = app.state::<State>();
+    let client = s
+        .hub
+        .get()
+        .ok_or("Not paired with a hub: pair this device first.")?;
+    let job = client
+        .request_item_handoff(
+            request.item,
+            &HandoffJobRequest {
+                machine,
+                model: request.model.clone(),
+                mode: Default::default(),
+                note: request.comment.clone(),
+                repo: None,
                 t3_tools: request.t3_tools,
             },
         )

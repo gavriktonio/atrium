@@ -7,7 +7,7 @@
 // Esc closes it and gives the focus back to what opened it.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { addDays, dow, isOpen, parseDate, PRIORITY, short, shortDate, STATUS } from "./format.js";
+import { addDays, dow, isOpen, parseDate, PRIORITY, short, shortDate, snoozeTimes, STATUS } from "./format.js";
 import { DUE, focusLabel, idsOf } from "./model.js";
 import { Avatars, chainOf, flagOk, HELD, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf, TOUCH } from "./parts.js";
 import { isParent, SIZES, StatusIcon } from "./sizes.js";
@@ -143,6 +143,10 @@ export function build(req, ctx) {
         });
       }
       return { items, single: true, title: t.title, note: "This database's own statuses, from Notion" };
+    }
+    case "i-snooze": {
+      const pick = /** @type {(until: string) => void} */ (req.pick);
+      return { items: snoozeTimes(new Date()).map(([l, iso, n]) => ({ v: l, l, n, run: () => pick(iso) })), single: true, title: "Snooze until" };
     }
     case "t-pri": {
       if (!o) return { items: [] };

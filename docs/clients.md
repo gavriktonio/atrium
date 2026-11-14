@@ -264,6 +264,7 @@ The Rust types live in `crates/core/src/api.rs`. The common routes:
 | `POST /v1/inbox/{id}/complete` | `inbox:add` + the target's write scope | `CompleteItemRequest` | `InboxDecision` |
 | `POST /v1/inbox/{id}/return` | `inbox:add` | `ReturnItemRequest` (`reason`) | `InboxItem` |
 | `POST /v1/inbox/{id}/dismiss`, `/snooze`, `/handoff` | `inbox:review` | none, `SnoozeRequest`, `InboxHandoffRequest` | `InboxItem` |
+| `POST /v1/inbox/{id}/handoff/request` | `inbox:review` | `HandoffJobRequest` (`note`: what to change) | `HandoffJob` (with `item`) |
 | `GET /v1/inbox/skipped`, `POST /v1/inbox/skipped` | `inbox:read`, `inbox:add` | `?days=&limit=`, `SkipEmailRequest` | `SkippedEmail[]`, `SkippedEmail` |
 | `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` (an alias of `inbox.add`) |
 | `GET /v1/search` | `search` | `?q=&project=&include_archived=&limit=` | `SearchResponse` |

@@ -19,6 +19,10 @@
  * @typedef {import("../types/views").SettingsInfo} SettingsInfo
  * @typedef {import("../types/views").EdgeSettings} EdgeSettings
  * @typedef {import("../types/views").StartHandoff} StartHandoff
+ * @typedef {import("../types/views").StartItemHandoff} StartItemHandoff
+ * @typedef {import("../types/views").InboxAction} InboxAction
+ * @typedef {import("../types/views").InboxItem} InboxItem
+ * @typedef {import("../types/views").SkippedEmail} SkippedEmail
  * @typedef {import("../types/views").HandoffStarted} HandoffStarted
  * @typedef {import("../types/views").HandoffMachines} HandoffMachines
  * @typedef {import("../types/views").HandoffJob} HandoffJob
@@ -57,10 +61,20 @@ export const api = {
   updateMeeting: (meeting_ref, change) => call("dash_update_meeting", { meeting_ref, change }),
   /** @param {string} meeting_ref @returns {Promise<string>} */
   deleteMeeting: (meeting_ref) => call("dash_delete_meeting", { meeting_ref }),
-  /** Sent after `hold_ms` (its Undo) unless cancelled. @param {string} suggestion @param {TaskDraft} draft @param {number} [hold_ms] @returns {Promise<string>} */
-  accept: (suggestion, draft, hold_ms) => call("dash_accept", { suggestion, draft, hold_ms }),
-  /** @param {string} suggestion @param {number} [hold_ms] @returns {Promise<string>} */
-  dismiss: (suggestion, hold_ms) => call("dash_dismiss", { suggestion, hold_ms }),
+  /** Accepts an inbox item with its action as edited, sent after `hold_ms` (its Undo) unless cancelled. @param {string} item @param {InboxAction|null} action @param {number} [hold_ms] @returns {Promise<string>} */
+  accept: (item, action, hold_ms) => call("dash_accept", { item, action, hold_ms }),
+  /** @param {string} item @param {number} [hold_ms] @returns {Promise<string>} */
+  dismiss: (item, hold_ms) => call("dash_dismiss", { item, hold_ms }),
+  /** Hides an item until `until` (RFC 3339), or brings it back (null). @param {string} item @param {string|null} until @param {number} [hold_ms] @returns {Promise<string>} */
+  snooze: (item, until, hold_ms) => call("dash_snooze", { item, until, hold_ms }),
+  /** The Skipped log for the last `days` days. @param {number} days @returns {Promise<SkippedEmail[]>} */
+  skipped: (days) => call("dash_skipped", { days }),
+  /** Makes an inbox item from a skipped email. @param {number} id @returns {Promise<InboxItem>} */
+  promote: (id) => call("dash_promote", { id }),
+  /** A meeting note's step: push to Notion or process. @param {string} item @param {"push"|"process"} step @returns {Promise<InboxItem>} */
+  noteStep: (item, step) => call("dash_note_step", { item, step }),
+  /** Hands an inbox item off to an agent in T3, here or on another machine (ADR 0030). @param {StartItemHandoff} request @returns {Promise<HandoffStarted>} */
+  handoffItem: (request) => call("dash_handoff_item", { request }),
   /** @param {string} text @returns {Promise<string>} */
   quickAdd: (text) => call("dash_quick_add", { text }),
   /** @returns {Promise<Connection>} */

@@ -5,6 +5,8 @@
 //! popup's (`chat:`).
 
 use atrium_core::api::{HandoffPlace, TaskBody, TaskItem};
+use atrium_core::inbox::InboxItem;
+use atrium_core::suggestion::{Action, Origin};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatModel;
@@ -319,6 +321,133 @@ pub fn first_message(
     out
 }
 
+/// What the Hand off popup sends for an inbox item (ADR 0030).
+#[derive(Debug, Clone, Deserialize)]
+pub struct StartItemHandoff {
+    pub item: uuid::Uuid,
+    /// A `label` from `chat.models`.
+    pub model: String,
+    /// What the user wants changed.
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default = "yes")]
+    pub t3_tools: bool,
+    /// Another machine's id; none or this machine's starts here.
+    #[serde(default)]
+    pub machine: Option<String>,
+}
+
+/// An inbox item's thread title: `Inbox:` and its title, shortened.
+pub fn item_title(item: &InboxItem) -> String {
+    let line = format!("Inbox: {}", item.title.trim());
+    if line.chars().count() <= TITLE_CHARS {
+        return line;
+    }
+    let cut: String = line.chars().take(TITLE_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// What an item would do, in words.
+fn item_kind(action: &Action) -> &'static str {
+    match action {
+        Action::CreateTask(_) => "create a task",
+        Action::UpdateTask { .. } => "change a task",
+        Action::CreateEvent(_) => "create a calendar entry",
+    }
+}
+
+/// Where an item came from, in words.
+fn item_source(source: &Origin) -> String {
+    match source {
+        Origin::Capture(c) => {
+            let at = [c.app_name.as_deref(), c.window_title.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let mut out = if at.is_empty() {
+                "Captured.".to_owned()
+            } else {
+                format!("Captured from {at}.")
+            };
+            if !c.selection.trim().is_empty() {
+                out.push_str(&format!(
+                    "\n\n> {}",
+                    c.selection.trim().replace('\n', "\n> ")
+                ));
+            }
+            out
+        }
+        Origin::Email {
+            from,
+            subject,
+            excerpt,
+            link,
+            ..
+        } => {
+            let mut out = format!(
+                "An email{}{}.",
+                from.as_ref()
+                    .map(|f| format!(" from {f}"))
+                    .unwrap_or_default(),
+                subject
+                    .as_ref()
+                    .map(|s| format!(", “{s}”"))
+                    .unwrap_or_default()
+            );
+            if let Some(l) = link {
+                out.push_str(&format!(" {l}"));
+            }
+            if let Some(e) = excerpt.as_ref().filter(|e| !e.trim().is_empty()) {
+                out.push_str(&format!("\n\n> {}", e.trim().replace('\n', "\n> ")));
+            }
+            out
+        }
+        Origin::Meeting { .. } => "A meeting note.".into(),
+        Origin::Agent { client } => format!("Proposed by {client}."),
+    }
+}
+
+/// The first message for an inbox item handed off with the user's
+/// comment: the item, where it came from, what to change, and to apply
+/// only that with `atrium inbox complete`.
+pub fn item_message(item: &InboxItem, comment: &str) -> String {
+    let id = item.id;
+    let title = item.title.trim();
+    let kind = item
+        .action
+        .as_ref()
+        .map_or("decide on a meeting note", item_kind);
+    let mut out = format!(
+        "An item in my Atrium Inbox is handed off to you: “{title}”. It would {kind}. Its id is `{id}`.\n"
+    );
+    if let Some(action) = &item.action {
+        let json = serde_json::to_string_pretty(action).unwrap_or_default();
+        out.push_str(&format!(
+            "\n## The item\nWhat it would do, as `inbox.add` takes it:\n```json\n{json}\n```\n"
+        ));
+    }
+    out.push_str(&format!(
+        "\n## Where it came from\n{}\n",
+        item_source(&item.source)
+    ));
+    out.push_str("\n## What I want changed\n");
+    match comment.trim() {
+        "" => out.push_str("Nothing: apply it as it is.\n"),
+        c => out.push_str(&format!("{c}\n")),
+    }
+    out.push_str(&format!(
+        "\n## How to work\n\
+         - Apply this one item, changed as I asked, and nothing else. Read it with `atrium inbox get {id}`, then `atrium inbox complete {id} --set field=value` (fields of its action; for a task change, fields of `change`), or `--action-file` with the whole changed action. It keeps its kind.\n\
+         - Don't create, change or delete anything else in Notion or the calendar. If something else should happen, add it to my Inbox with `atrium inbox add`.\n\
+         - If what I asked is unclear, ask me here. If it can't be done, run `atrium inbox return {id} --reason \"...\"`.\n\
+         - When you write to me about a task, name it by its title, linked to its Notion page (the `url` from `atrium tasks get`), not by its key.\n\
+         \n## When it's finished\n\
+         When `atrium inbox complete` answers with the item `done`, tell me in one line what was written, with its link (`write.url`).\n"
+    ));
+    out
+}
+
 /// A unit enum's serde name (`high`).
 fn serde_plain<T: Serialize>(v: &T) -> String {
     serde_json::to_value(v)
@@ -384,6 +513,64 @@ mod tests {
             blocking: vec![],
             blocked: false,
         }
+    }
+
+    #[test]
+    fn an_inbox_item_is_handed_off_with_its_source_and_the_comment() {
+        use atrium_core::inbox::{ItemKind, ItemState};
+        use atrium_core::model::TaskDraft;
+        let item = InboxItem {
+            id: uuid::Uuid::nil(),
+            kind: ItemKind::Suggestion,
+            title: "Reply to Lena about the Q3 VAT return".into(),
+            action: Some(Action::CreateTask(TaskDraft {
+                title: "Reply to Lena about the Q3 VAT return".into(),
+                ..TaskDraft::default()
+            })),
+            note: None,
+            source: Origin::Email {
+                message_id: "m1".into(),
+                account: Some("personal".into()),
+                thread_id: None,
+                from: Some("Lena".into()),
+                subject: Some("Q3 VAT return".into()),
+                excerpt: Some("Could you send the invoice list?".into()),
+                link: None,
+            },
+            source_key: "email:personal:m1".into(),
+            guesses: vec![],
+            state: ItemState::Ready,
+            snoozed_until: None,
+            steps: None,
+            handoff: None,
+            returned: None,
+            account: None,
+            added_by: "rules".into(),
+            created_at: "2026-11-14T10:00:00Z".parse().unwrap(),
+            decided_at: None,
+            decided_by: None,
+            result: None,
+        };
+        let m = item_message(&item, "Make it due Monday.");
+        assert!(m.contains("It would create a task"), "{m}");
+        assert!(m.contains("\"action\": \"create_task\""), "{m}");
+        assert!(m.contains("An email from Lena, “Q3 VAT return”."), "{m}");
+        assert!(m.contains("> Could you send the invoice list?"), "{m}");
+        assert!(
+            m.contains("## What I want changed\nMake it due Monday."),
+            "{m}"
+        );
+        let id = uuid::Uuid::nil();
+        assert!(
+            m.contains(&format!("atrium inbox complete {id} --set")),
+            "{m}"
+        );
+        assert!(m.contains(&format!("atrium inbox return {id}")), "{m}");
+        assert!(item_message(&item, " ").contains("Nothing: apply it as it is."));
+        assert_eq!(
+            item_title(&item),
+            "Inbox: Reply to Lena about the Q3 VAT return"
+        );
     }
 
     #[test]

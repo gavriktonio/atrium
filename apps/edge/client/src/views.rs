@@ -8,8 +8,8 @@ use atrium_core::api::{
     CalendarInfo, MeetingItem, MeetingListQuery, PersonLoad, ProjectsQuery, ProjectsResponse,
     ReviewCounts, ReviewedTask, SearchHit, TaskItem, TaskListQuery, TaskReviewQuery,
 };
+use atrium_core::inbox::{InboxItem, InboxListQuery};
 use atrium_core::model::{AccountId, PersonId, ProjectId, TaskStatus};
-use atrium_core::suggestion::Suggestion;
 use chrono::{Datelike, Days, Months, NaiveDate};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,7 @@ pub struct TodayView {
     pub me: Option<PersonId>,
     /// `tasks.today`: the user's open tasks due today or earlier.
     pub tasks: Vec<TaskItem>,
-    /// Pending suggestions, for the Inbox prompt.
+    /// Ready inbox items that aren't snoozed, for the Inbox prompt.
     pub inbox: usize,
     pub note: Option<String>,
     /// Today's calendar entries, earliest first.
@@ -157,10 +157,11 @@ pub struct CalendarView {
     pub month: Option<NaiveDate>,
 }
 
-/// The Inbox: pending suggestions, newest first.
+/// The Inbox: ready items, newest first, snoozed ones with their time
+/// (ADR 0030).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InboxView {
-    pub suggestions: Vec<Suggestion>,
+    pub items: Vec<InboxItem>,
 }
 
 /// The projects, their databases and people.
@@ -306,7 +307,7 @@ pub async fn fetch(
     Ok(match key {
         ViewKey::Today => ViewData::Today(fetch_today(client).await?),
         ViewKey::Inbox => ViewData::Inbox(InboxView {
-            suggestions: client.pending().await?,
+            items: client.inbox(&InboxListQuery::default()).await?,
         }),
         // Archived ones too: Settings lists them, and the screens hide them.
         ViewKey::Projects => ViewData::Projects(ProjectsView {
@@ -416,8 +417,14 @@ async fn fetch_calendar(
 
 async fn fetch_today(client: &HubClient) -> Result<TodayView, ClientError> {
     let today = client.today().await?;
-    let (pending, schedule) =
-        tokio::join!(client.pending(), meetings(client, today.date, today.date));
+    let ready = InboxListQuery {
+        hide_snoozed: true,
+        ..InboxListQuery::default()
+    };
+    let (pending, schedule) = tokio::join!(
+        client.inbox(&ready),
+        meetings(client, today.date, today.date)
+    );
     let (calendar, mut meetings) = match schedule? {
         Some((m, _)) => (true, m),
         None => (false, Vec::new()),

@@ -300,6 +300,13 @@ pub fn visible(api: &Api, p: &Principal, event: &HubEvent) -> bool {
         HubEvent::MeetingsChanged { account, .. } => {
             p.allows(&Scope::MeetingsRead(Some(account.clone())))
         }
+        // An inbox item's hand-off follows the item.
+        HubEvent::HandoffChanged { task, account, .. }
+            if task.starts_with(crate::handoffs::ITEM_PREFIX) =>
+        {
+            p.allows(&Scope::InboxRead)
+                && may_see_suggestion(api, p, Some(account.as_str()).filter(|a| !a.is_empty()))
+        }
         // Archiving hides tasks and calendar entries alike.
         HubEvent::ProjectChanged {
             account: Some(account),

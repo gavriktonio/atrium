@@ -145,9 +145,11 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Task sizes and subtasks ([ADR 0022](adr/0022-task-sizes-and-subtasks.md)): one status icon (shape = size, fill = progress), parent tasks folding their subtasks in every list, the board and the pane, progress and next subtask from the hub, reorder by dragging, to-dos into subtasks
 - [x] Task dependencies ([ADR 0028](adr/0028-task-dependencies.md)): rows say what blocks them, the pane lists both sides, blocked tasks in Today, Review and the lists' Blocked filter, finishing a task says what it frees
 - [ ] Project settings (aliases, icons, groups) stored on the hub, so every device shares them; checklist counts on list rows; each database's statuses as board columns; what "Still relevant" stores; snooze; a "Not sent · Retry" state from the outbox
-- [ ] Inbox v2 ([ADR 0030](adr/0030-inbox-items.md)): inbox items (one action each, grouped by source), `inbox.*` in the API, CLI and MCP, the app's Inbox with Hand off, Snoozed and the Skipped log
+- [x] Inbox v2 ([ADR 0030](adr/0030-inbox-items.md)): inbox items (one action each, grouped by source), `inbox.*` in the API, CLI and MCP, the app's Inbox with Hand off, Snoozed and the Skipped log
   - [x] The hub: inbox items, `inbox.*` operations and scopes, suggestions copied in and kept as aliases, the Skipped log
   - [x] `atrium inbox ...`, the MCP tools `inbox_list`, `inbox_get`, `inbox_add`, `inbox_complete`, `inbox_return`, and the skill
+  - [x] The app's Inbox: grouped by source and folding, Accept with edits, Snoozed, meeting-note steps, the Skipped log
+  - [x] Hand off an item with a comment, here or on another machine (`inbox.handoff.request`)
 - [ ] Windows build of the app
 - [x] The Today widget on macOS and Android ([ADR 0027](adr/0027-today-widget.md)): the day beside the tasks that matter now, a tap steps a task, one filter shared with the window
 - [ ] Later: Android share target, push notifications (needs an ADR)
