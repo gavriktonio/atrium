@@ -164,6 +164,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "inbox.dismiss" => on(m, dismiss_inbox_item),
         "inbox.snooze" => on(m, snooze_inbox_item),
         "inbox.handoff" => on(m, handoff_inbox_item),
+        "inbox.handoff.request" => on(m, request_item_handoff),
         "inbox.return" => on(m, return_inbox_item),
         "inbox.push_note" => on(m, push_note),
         "inbox.process_note" => on(m, process_note),
@@ -772,6 +773,18 @@ async fn handoff_inbox_item(
     let req = req?.0;
     Ok(Json(
         db::blocking(move || service::inbox::handoff(&api, &caller, id, req)).await?,
+    ))
+}
+
+async fn request_item_handoff(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+    req: Result<Json<HandoffJobRequest>, JsonRejection>,
+) -> ApiResult<HandoffJob> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::request_handoff(&api, &caller, id, req)).await?,
     ))
 }
 

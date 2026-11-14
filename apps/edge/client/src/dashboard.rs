@@ -16,8 +16,9 @@ use atrium_core::api::{
     database_ref, parse_task_ref,
 };
 use atrium_core::capture::{CaptureMethod, CapturePayload};
-use atrium_core::model::TaskDraft;
-use chrono::{DateTime, Utc};
+use atrium_core::inbox::ItemState;
+use atrium_core::suggestion::Action;
+use chrono::{DateTime, FixedOffset, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -350,12 +351,32 @@ impl Dashboard {
         Ok(id)
     }
 
-    pub fn accept(&self, suggestion: Uuid, draft: TaskDraft) -> Uuid {
-        self.begin(Write::Accept { suggestion, draft })
+    /// Accepts an inbox item, with the user's edits to its action.
+    pub fn accept(&self, item: Uuid, action: Option<Action>) -> Uuid {
+        self.begin(Write::AcceptItem { item, action })
     }
 
-    pub fn dismiss(&self, suggestion: Uuid) -> Uuid {
-        self.begin(Write::Dismiss { suggestion })
+    pub fn dismiss(&self, item: Uuid) -> Uuid {
+        self.begin(Write::Dismiss { suggestion: item })
+    }
+
+    /// Snoozes an inbox item until `until`, or brings it back (none).
+    pub fn snooze(&self, item: Uuid, until: Option<DateTime<FixedOffset>>) -> Uuid {
+        self.begin(Write::Snooze { item, until })
+    }
+
+    /// Drops an item handed off from this device, and refreshes the Inbox
+    /// and Today's count.
+    pub async fn handed_off(&self, item: Uuid) {
+        self.store.forget_item(item);
+        self.changed_everywhere();
+        self.refresh_inbox().await;
+    }
+
+    /// Reads the Inbox and Today's count from the hub again.
+    pub async fn refresh_inbox(&self) {
+        let _ = self.refresh(&ViewKey::Inbox).await;
+        let _ = self.refresh(&ViewKey::Today).await;
     }
 
     /// Quick add: the text becomes a capture, and the hub's suggestion
@@ -480,8 +501,10 @@ impl Dashboard {
                         self.store.replace_task(&t);
                     }
                 }
-                if let Write::Accept { suggestion, .. } | Write::Dismiss { suggestion } = write {
-                    self.store.forget_suggestion(*suggestion);
+                if let Some(item) = write.inbox_item()
+                    && !matches!(write, Write::Snooze { .. })
+                {
+                    self.store.forget_item(item);
                 }
                 if let Write::DeleteTask { task_ref, .. } = write {
                     self.store.remove_task(task_ref);
@@ -502,8 +525,10 @@ impl Dashboard {
             }
             Outcome::HubQueued { outbox_id: None } => {
                 // An accept the hub retries on its own: done from here.
-                if let Write::Accept { suggestion, .. } = write {
-                    self.store.forget_suggestion(*suggestion);
+                if let Write::Accept { suggestion: id, .. } | Write::AcceptItem { item: id, .. } =
+                    write
+                {
+                    self.store.forget_item(*id);
                 }
                 self.store.remove_pending(id);
                 self.sink.write_settled(&Settled {
@@ -527,13 +552,14 @@ impl Dashboard {
             Outcome::Retry(_) => unreachable!("handled by the caller"),
         }
         self.changed_everywhere();
-        // A new task or suggestion shows up in other views.
-        if matches!(write, Write::Accept { .. } | Write::Capture { .. }) {
+        // A new task or inbox item shows up in other views.
+        if write.inbox_item().is_some() || matches!(write, Write::Capture { .. }) {
             let _ = self.refresh(&ViewKey::Inbox).await;
             let _ = self.refresh(&ViewKey::Today).await;
         }
-        if matches!(write, Write::Accept { .. }) {
+        if matches!(write, Write::Accept { .. } | Write::AcceptItem { .. }) {
             let _ = self.refresh(&ViewKey::Tasks).await;
+            self.meetings_changed().await;
         }
         if write.is_meeting() {
             self.meetings_changed().await;
@@ -587,17 +613,15 @@ impl Dashboard {
     /// What a hub event changes.
     pub async fn handle(&self, event: HubEvent) {
         match event {
-            HubEvent::SuggestionCreated { .. } => {
+            // Items that create a task also send `inbox.changed`.
+            HubEvent::SuggestionCreated { .. } | HubEvent::SuggestionUpdated { .. } => {}
+            HubEvent::InboxChanged { id, state, .. } => {
+                if state != ItemState::Ready {
+                    self.store.forget_item(id);
+                }
                 let _ = self.refresh(&ViewKey::Inbox).await;
                 let _ = self.refresh(&ViewKey::Today).await;
             }
-            HubEvent::SuggestionUpdated { id, .. } => {
-                self.store.forget_suggestion(id);
-                let _ = self.refresh(&ViewKey::Inbox).await;
-                let _ = self.refresh(&ViewKey::Today).await;
-            }
-            // The Inbox shows suggestions, which have their own events.
-            HubEvent::InboxChanged { .. } => {}
             HubEvent::TaskChanged {
                 task: Some(task_ref),
                 database,
@@ -850,7 +874,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/v1/suggestions"))
+            .and(path("/v1/inbox"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
             .mount(&server)
             .await;
@@ -1081,7 +1105,7 @@ mod tests {
     async fn a_held_write_is_shown_and_can_be_taken_back_unsent() {
         let server = hub().await;
         Mock::given(method("POST"))
-            .and(path_regex("^/v1/suggestions/.*/dismiss$"))
+            .and(path_regex("^/v1/inbox/.*/dismiss$"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .expect(0)
             .mount(&server)
@@ -1240,7 +1264,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path_regex("^/v1/suggestions/.*/dismiss$"))
+            .and(path_regex("^/v1/inbox/.*/dismiss$"))
             .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "error": "gone" })))
             .expect(1)
             .mount(&server)

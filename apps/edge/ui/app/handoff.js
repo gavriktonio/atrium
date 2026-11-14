@@ -13,6 +13,7 @@ import { PMark } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").TaskItem} TaskItem
+ * @typedef {import("../types/views").InboxItem} InboxItem
  * @typedef {import("../types/views").HandoffMode} HandoffMode
  * @typedef {import("../types/views").HandoffStarted} HandoffStarted
  * @typedef {import("../types/views").HandoffMachines} HandoffMachines
@@ -27,9 +28,15 @@ const MODES = [
   ["research", "Research", "The agent writes its findings into the task's notes; no code."],
 ];
 
-/** @param {{ task: TaskItem, ctx: Ctx, onClose: () => void, onStarted: (s: HandoffStarted) => void }} p */
-export function Handoff({ task: t, ctx, onClose, onStarted }) {
+/**
+ * The popup, for a task or for an inbox item (ADR 0030). An item gets no
+ * mode and no place: its agent works in No project, applies the item with
+ * the changes asked for, and nothing else.
+ * @param {{ task?: TaskItem, item?: InboxItem, ctx: Ctx, onClose: () => void, onStarted: (s: HandoffStarted) => void }} p
+ */
+export function Handoff({ task, item, ctx, onClose, onStarted }) {
   const { m } = ctx;
+  const t = task ?? /** @type {TaskItem} */ ({ ref: "", title: item?.title ?? "", project: projectOfItem(m, item) });
   const P = m.project(t.project);
   const [info, setInfo] = useState(/** @type {HandoffMachines|null} */ (null));
   const [machineId, setMachineId] = useState("");
@@ -43,7 +50,7 @@ export function Handoff({ task: t, ctx, onClose, onStarted }) {
   const [defaultModel, setDefaultModel] = useState("");
   useEffect(() => {
     const settings = api.settings().then((s) => s.settings.chat.default_model, () => "");
-    Promise.all([api.handoffMachines(t.project ?? null), settings]).then(
+    Promise.all([api.handoffMachines(item ? null : t.project ?? null), settings]).then(
       ([r, def]) => {
         setInfo(r);
         setDefaultModel(def);
@@ -82,6 +89,11 @@ export function Handoff({ task: t, ctx, onClose, onStarted }) {
     setBusy(true);
     setError(null);
     try {
+      if (item) {
+        onStarted(await api.handoffItem({ item: item.id, model, comment: note, t3_tools: picked?.lite ? tools : true, machine: machineId || null }));
+        onClose();
+        return;
+      }
       const done = await api.handoff({
         task_ref: t.ref, model, mode, note,
         t3_tools: picked?.lite ? tools : true,
@@ -109,7 +121,7 @@ export function Handoff({ task: t, ctx, onClose, onStarted }) {
       }}>
       <div class="hh"><span class="caps faint">Hand off to T3</span>
         <b class="ell">${t.title || "Untitled"}</b>
-        <span class="faint small"><${PMark} m=${m} id=${t.project} /> ${t.project ? P.name : "No project"}${t.key ? ` · ${t.key}` : ""}</span></div>
+        <span class="faint small"><${PMark} m=${m} id=${t.project} /> ${item ? `Inbox item · ${t.project ? P.name : "no project"}` : t.project ? P.name : "No project"}${t.key ? ` · ${t.key}` : ""}</span></div>
       <dl class="props">
         <dt class="caps">Machine</dt>
         <dd><div class="seg">${(info?.machines ?? []).map((x) => html`<button key=${x.id} class=${x.id === machineId ? "on" : ""} aria-pressed=${x.id === machineId} disabled=${!x.online}
@@ -117,16 +129,19 @@ export function Handoff({ task: t, ctx, onClose, onStarted }) {
         <dt class="caps">Agent</dt>
         <dd><div class="seg">${(machine?.models ?? []).map((x) => html`<button key=${x.label} class=${x.label === model ? "on" : ""} aria-pressed=${x.label === model} onClick=${() => setModel(x.label)}>${x.label}</button>`)}</div>
           ${picked?.lite && html`<label class="faint small"><input type="checkbox" checked=${tools} onChange=${(/** @type {any} */ e) => setTools(e.currentTarget.checked)} /> T3 tools</label>`}</dd>
-        <dt class="caps">Mode</dt>
+        ${!item && html`<dt class="caps">Mode</dt>
         <dd><div class="seg">${MODES.map(([v, l]) => html`<button key=${v} class=${v === mode ? "on" : ""} aria-pressed=${v === mode} onClick=${() => setMode(v)}>${l}</button>`)}</div>
           <span class="faint small">${MODES.find(([v]) => v === mode)?.[2]}</span></dd>
         <dt class="caps">Where</dt>
-        <dd class="small">${where}</dd>
+        <dd class="small">${where}</dd>`}
       </dl>
-      <textarea class="mdedit" id="ho-note" rows="3" placeholder="A note for the agent (optional)" value=${note}
+      ${item && html`<div class="caps faint">What should change</div>`}
+      <textarea class="mdedit" id="ho-note" rows="3" placeholder=${item ? "e.g. Make it due Thursday, and put the address in the notes" : "A note for the agent (optional)"} value=${note}
         ref=${(/** @type {HTMLTextAreaElement|null} */ el) => el && !el.dataset.f && ((el.dataset.f = "1"), el.focus())}
         onInput=${(/** @type {any} */ e) => setNote(e.currentTarget.value)}></textarea>
-      <div class="hint">The agent gets the task and its notes, asks its questions in the thread, and asks you before it marks the task done. The task is set in progress.${machine && !here ? ` ${machine.label} starts it; you get a note when it has.` : ""}</div>
+      <div class="hint">${item
+        ? "An agent applies this item with the changes you ask for, then marks it done. It leaves the Inbox once the thread has started; follow it in T3."
+        : "The agent gets the task and its notes, asks its questions in the thread, and asks you before it marks the task done. The task is set in progress."}${machine && !here ? ` ${machine.label} starts it; you get a note when it has.` : ""}</div>
       ${error && html`<div class="err" role="alert">${error}</div>`}
       <div class="actions">
         <span class="hint khint" style="margin:0 auto 0 0">⌘↵ starts · esc closes</span>
@@ -135,4 +150,12 @@ export function Handoff({ task: t, ctx, onClose, onStarted }) {
       </div>
     </div>
   </div>`;
+}
+
+/** The project an inbox item is about, if it names one. @param {import("./model.js").Model} m @param {InboxItem|undefined} item @returns {string|null} */
+function projectOfItem(m, item) {
+  const a = item?.action;
+  if (a?.action === "create_task" || a?.action === "create_event") return a.project ?? null;
+  if (a?.action === "update_task") return m.task(a.task)?.project ?? null;
+  return null;
 }

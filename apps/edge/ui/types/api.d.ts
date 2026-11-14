@@ -412,6 +412,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/inbox/{id}/handoff/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask a machine (from `handoff.machines`) to hand a suggestion off with the user's comment (`note`): it starts the T3 thread, and the item leaves the Inbox once it has; follow the job with `handoff.jobs.get` or the `handoff.changed` event
+         * @description Scope: `inbox:review`. Effect: local.
+         */
+        post: operations["inbox.handoff.request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/inbox/{id}/process": {
         parameters: {
             query?: never;
@@ -1323,6 +1343,12 @@ export interface components {
             error?: string | null;
             /** Format: int64 */
             id: number;
+            /**
+             * Format: uuid
+             * @description The inbox item handed off, instead of a task (ADR 0030); `note` is
+             *     what the user wants changed.
+             */
+            item?: string | null;
             machine: string;
             machine_label: string;
             mode: components["schemas"]["HandoffMode"];
@@ -1334,6 +1360,7 @@ export interface components {
             requested_by: string;
             state: components["schemas"]["HandoffJobState"];
             t3_tools: boolean;
+            /** @description The task's ref; for an inbox item, `inbox:<id>`. */
             task: string;
             /** @description Set once it has started. */
             thread?: components["schemas"]["TaskThread"] | null;
@@ -3266,6 +3293,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.handoff.request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffJobRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffJob"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

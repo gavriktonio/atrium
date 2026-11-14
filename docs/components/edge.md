@@ -53,7 +53,7 @@ sequenceDiagram
   participant H as Hub
   UI->>S: dash_view("today")
   S-->>UI: cached view, at once
-  S->>H: GET /v1/today, /v1/tasks, /v1/suggestions
+  S->>H: GET /v1/today, /v1/tasks, /v1/inbox
   S--)UI: views:changed ["today"] if it differs
   UI->>S: dash_peek("today")
   UI->>S: dash_update_task(ref, {status: done})
@@ -66,12 +66,12 @@ sequenceDiagram
 
 | View | Built from |
 |---|---|
-| `today` | `tasks.today` (the hub's date and user), `suggestions.list` (count), `meetings.list` (today's schedule) |
+| `today` | `tasks.today` (the hub's date and user), `inbox.list` (count of ready items not snoozed), `meetings.list` (today's schedule) |
 | `tasks` | `projects.list`, then `tasks.list?account=` per account; an account cut at 200 is read again per project (`truncated` when a list still cannot be read whole) |
 | `review` | `projects.list`, then `tasks.review?project=&done_days=14` for every project |
 | `calendar` | `meetings.list` (today and the next 13 days), `calendar.status` (calendars a New entry can go to) |
 | `month:YYYY-MM` | `meetings.list` for the month and a week on each side |
-| `inbox` | `suggestions.list` (pending) |
+| `inbox` | `inbox.list` (ready items, snoozed ones with their time; ADR 0030) |
 | `projects` | `projects.list` |
 | `project:<id>` | `tasks.list?project=`, `knowledge.search` (background) |
 
@@ -87,8 +87,8 @@ Calendar merges the month views it shows.
   behind it. A × on the message's left, away from Undo, dismisses it
   (⌘Z still undoes). Undo is the inverse write (`dash_update_task` with the old
   values, an entry created again after a delete, a created task deleted).
-  Deleting a task (`dash_delete_task`, to Notion's trash) and accepting or
-  dismissing a suggestion have no inverse on the hub, so they are held
+  Deleting a task (`dash_delete_task`, to Notion's trash) and accepting,
+  dismissing or snoozing an inbox item have no inverse on the hub, so they are held
   (`hold_ms`) and sent when the message goes; `dash_cancel` takes one back
   unsent. `write:settled` carries the ref a create made.
 - A task moves to another project with `dash_update_task` and `project`,
@@ -152,7 +152,20 @@ Calendar merges the month views it shows.
   added".
 - Hub events carry ids: a changed task is fetched with `tasks.get` and
   patched into every view that has it; a sync pass refetches the views
-  that show that database; suggestion events refetch the Inbox.
+  that show that database; `inbox.changed` refetches the Inbox and
+  Today's count.
+- The Inbox ([ADR 0030](../adr/0030-inbox-items.md), `ui/app/inbox.js`):
+  items grouped by source (an email, a note, a capture, an agent), each
+  group folding, with a kind tag (New task, Change task, New calendar
+  event, Meeting note). Accept writes what the item shows, with the
+  pane's edits (`dash_accept` with the edited action); Hand off opens the
+  hand-off popup with *What should change* (`dash_handoff_item`); Dismiss
+  and Snooze (`dash_dismiss`, `dash_snooze`) have Undo. A meeting note
+  has Push to Notion and Process (`dash_note_step`), each ticked once
+  done. Snoozed items sit in a folded section at the bottom and don't
+  count. The Skipped log (`dash_skipped`, `dash_promote`) is reached from
+  the bottom of the list. Keys: ↵ accept, H hand off, E dismiss, S
+  snooze, P push, R process.
 - The task pane also reads the task's details from the hub when it opens
   (`dash_task_details`: `tasks.get`, `tasks.body` and `databases.get`).
   It shows the database's own status options, every other property with

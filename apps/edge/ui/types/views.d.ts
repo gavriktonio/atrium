@@ -43,14 +43,41 @@ export type CalendarInfo = S["CalendarInfo"];
 export type CreateMeetingRequest = Partial<S["CreateMeetingRequest"]> & { title: string; calendar: string };
 export type UpdateMeetingRequest = Partial<S["UpdateMeetingRequest"]>;
 
+/** Where an inbox item came from. */
+export type Origin =
+  | (CapturePayload & { kind: "capture" })
+  | { kind: "meeting"; note_id: string; event_id?: string | null }
+  | {
+      kind: "email";
+      message_id: string;
+      account?: string | null;
+      thread_id?: string | null;
+      from?: string | null;
+      subject?: string | null;
+      excerpt?: string | null;
+      link?: string | null;
+    }
+  | { kind: "agent"; client: string };
+
+/** One action an inbox item would take, tagged by `action` (ADR 0030). */
+export type InboxAction =
+  | (TaskDraft & { action: "create_task" })
+  | { action: "update_task"; task: string; change: UpdateTaskRequest }
+  | (CreateMeetingRequest & { action: "create_event" });
+
+/** An inbox item as the hub sends it. */
+export type InboxItem = Omit<S["InboxItem"], "action" | "source"> & {
+  action?: InboxAction | null;
+  source: Origin;
+};
+export type ItemHandoff = S["ItemHandoff"];
+export type SkippedEmail = S["SkippedEmail"];
+export type NoteSteps = S["NoteSteps"];
+
 /** A suggestion as the hub sends it: the draft carries the `action` tag. */
 export type Suggestion = Omit<S["Suggestion"], "action" | "origin"> & {
   action: TaskDraft & { action: "create_task" };
-  origin:
-    | (CapturePayload & { kind: "capture" })
-    | { kind: "meeting"; note_id: string; event_id?: string | null }
-    | { kind: "email"; message_id: string }
-    | { kind: "agent"; client: string };
+  origin: Origin;
 };
 
 export type TodayView = {
@@ -99,7 +126,8 @@ export type ReviewView = {
   failed: string[];
 };
 
-export type InboxView = { view: "inbox"; suggestions: Suggestion[] };
+/** Ready items, newest first; snoozed ones carry `snoozed_until`. */
+export type InboxView = { view: "inbox"; items: InboxItem[] };
 
 export type ProjectsView = {
   view: "projects";
@@ -210,6 +238,16 @@ export type StartHandoff = {
   machine?: string | null;
   /** A repository key; none runs in No project. */
   repo?: string | null;
+};
+
+/** dash_handoff_item's request: an inbox item and what to change (ADR 0030). */
+export type StartItemHandoff = {
+  item: string;
+  model: string;
+  comment: string;
+  t3_tools: boolean;
+  /** Another machine's id; none starts here. */
+  machine?: string | null;
 };
 
 /** dash_handoff's answer: started here, or asked of another machine (`job`). */

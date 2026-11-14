@@ -1,39 +1,62 @@
 // @ts-check
-// The Inbox: suggestions from captures, meetings and agents, with the
-// hub's guesses as chips you can change, and quick adds still on their
-// way. With one selected, Enter creates the task and E dismisses it. Its
-// pane edits the same draft.
+// The Inbox (ADR 0030): one thing to decide per item, grouped by where it
+// came from, each group folding. A suggestion is one action (a new task, a
+// change to a task, a new calendar event) with Accept, Hand off and
+// Dismiss; a meeting note has Push to Notion and Process, two steps ticked
+// once done. Snoozed items sit in a folded section at the bottom and don't
+// count. With one selected: ↵ accepts, H hands off, E dismisses, S snoozes.
+// The pane edits what Accept writes.
 
-import { html } from "../vendor/preact-htm.js";
-import { dueLabel, PRIORITY, word, pl } from "./format.js";
+import { html, useEffect, useState } from "../vendor/preact-htm.js";
+import { api, message } from "./bridge.js";
+import { dueLabel, PRIORITY, STATUS, word, pl, short, toRfc } from "./format.js";
 import { Editable } from "./calendar.js";
 import { Avatars, Head, ICON, None, PendingTag, pcolor, PMark, PriBars } from "./parts.js";
 
 /**
  * @typedef {import("../types/views").InboxView} InboxView
- * @typedef {import("../types/views").Suggestion} Suggestion
+ * @typedef {import("../types/views").InboxItem} InboxItem
+ * @typedef {import("../types/views").InboxAction} InboxAction
  * @typedef {import("../types/views").TaskDraft} TaskDraft
+ * @typedef {import("../types/views").UpdateTaskRequest} UpdateTaskRequest
  * @typedef {import("../types/views").Mark} Mark
  * @typedef {import("../types/views").FieldGuess} FieldGuess
+ * @typedef {import("../types/views").SkippedEmail} SkippedEmail
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {import("./menu.js").Draft} Draft
  */
 
-/** The draft to accept: the suggestion's, without its `action` tag. @param {Suggestion} s @returns {TaskDraft} */
+/** The task draft of an item that creates one, without its `action` tag. @param {InboxItem} s @returns {TaskDraft} */
 export function draftOf(s) {
-  const { action: _tag, ...draft } = s.action;
+  const a = s.action;
+  if (a?.action !== "create_task") return { title: s.title, assignees: [] };
+  const { action: _tag, ...draft } = a;
   return { ...draft, assignees: draft.assignees ?? [] };
 }
 
-/** Where a suggestion came from: an icon and words. @param {Suggestion} s @returns {[unknown, string]} */
+/** What an item is, as its tag says. @param {InboxItem} s */
+export function kindOf(s) {
+  switch (s.action?.action) {
+    case "create_task":
+      return "New task";
+    case "update_task":
+      return "Change task";
+    case "create_event":
+      return "New calendar event";
+    default:
+      return "Meeting note";
+  }
+}
+
+/** Where an item came from: an icon and words. @param {InboxItem} s @returns {[unknown, string]} */
 export function originOf(s) {
-  const o = s.origin;
+  const o = s.source;
   if (o.kind === "capture") {
     const where = [o.app_name, o.window_title].filter(Boolean).join(" · ");
     return [ICON.capture, where ? `Captured from ${where}` : "Captured"];
   }
-  if (o.kind === "meeting") return [ICON.meeting, "From a meeting"];
-  if (o.kind === "email") return [ICON.mail, "From an email"];
+  if (o.kind === "meeting") return [ICON.meeting, `Meeting note${s.kind === "meeting_note" ? "" : `: ${s.note?.title ?? ""}`}`.replace(/: $/, "")];
+  if (o.kind === "email") return [ICON.mail, `Email${o.subject ? ` · ${o.subject}` : ""}${o.from ? ` · ${o.from}` : ""}`];
   return [ICON.agent, `Proposed by ${o.client}`];
 }
 
@@ -44,25 +67,62 @@ const when = (at) => {
   return today ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 };
 
+/** An RFC 3339 time as words: "Mon 17 Nov, 09:00". @param {string|null|undefined} at */
+export const timeWords = (at) =>
+  at ? new Date(at).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "No time";
+
 /** @param {number} c */
 export const confClass = (c) => (c >= 0.8 ? "hi" : c >= 0.6 ? "mid" : "");
 
-/** The guess for a field, if the hub made one. @param {Suggestion} s @param {string} field */
+/** The guess for a field, if the hub made one. @param {InboxItem} s @param {string} field */
 export const guessFor = (s, field) => s.guesses?.find((g) => g.field === field);
 
-/** The captured text, with what was selected marked. @param {{ s: Suggestion }} p */
+/** Snoozed now. @param {InboxItem} s */
+export const isSnoozed = (s) => !!s.snoozed_until && Date.parse(s.snoozed_until) > Date.now();
+
+/** The project an item is about, for its colour and the project filter. @param {Ctx} ctx @param {InboxItem} s @returns {string|null} */
+function projectOf(ctx, s) {
+  const a = s.action;
+  if (a?.action === "create_task") return a.project ?? null;
+  if (a?.action === "update_task") return a.change.project ?? ctx.m.task(a.task)?.project ?? null;
+  if (a?.action === "create_event") return a.project ?? null;
+  return null;
+}
+
+/** Whether the project filter shows an item. @param {Ctx} ctx @param {InboxItem} s */
+export function shown(ctx, s) {
+  const p = projectOf(ctx, s);
+  return !p || ctx.m.inFocus(p, s.account ?? "");
+}
+
+/** The captured or emailed text, with what asks for the action marked. @param {{ s: InboxItem }} p */
 export function Quote({ s }) {
-  const o = s.origin;
+  const o = s.source;
+  if (o.kind === "email" && o.excerpt) return html`<div class="quote"><mark>${o.excerpt}</mark></div>`;
   if (o.kind !== "capture" || !o.selection) return null;
   return html`<div class="quote">${o.context_before ? `…${o.context_before.slice(-160)}` : ""}<mark>${o.selection}</mark>${o.context_after ? `${o.context_after.slice(0, 160)}…` : ""}</div>`;
 }
 
 /**
- * The draft of a suggestion as the menus edit it.
- * @param {Ctx & { drafts: Map<string, TaskDraft>, setDraft: (id: string, d: TaskDraft, field: string) => void }} ctx @param {Suggestion} s
+ * The edits to an item's action, as the field menus change them: a task
+ * draft for a new task, the new values for a change. Kept per item until
+ * it is decided.
+ * @typedef {Ctx & { drafts: Map<string, InboxAction>, edited: Map<string, Set<string>>, setDraft: (id: string, a: InboxAction, field: string) => void,
+ *   accept: (s: InboxItem) => void, dismiss: (s: InboxItem) => void, snooze: (s: InboxItem, at: HTMLElement) => void,
+ *   wake: (s: InboxItem) => void, handoffItem?: (s: InboxItem) => void, step: (s: InboxItem, step: "push"|"process") => void,
+ *   calName?: (ref: string) => string }} InboxCtx
+ */
+
+/** The action Accept writes: the edited one, or the item's own. @param {InboxCtx} ctx @param {InboxItem} s @returns {InboxAction|null} */
+export const actionOf = (ctx, s) => ctx.drafts.get(s.id) ?? s.action ?? null;
+
+/**
+ * A new task's draft as the menus edit it.
+ * @param {InboxCtx} ctx @param {InboxItem} s
  */
 export function draftCtl(ctx, s) {
-  const d = ctx.drafts.get(s.id) ?? draftOf(s);
+  const a = actionOf(ctx, s);
+  const d = a?.action === "create_task" ? (({ action: _t, ...x }) => ({ ...x, assignees: x.assignees ?? [] }))(a) : draftOf(s);
   /** @type {Draft} */
   const value = { project: d.project ?? null, due: d.due ?? null, priority: d.priority ?? null, assignees: d.assignees ?? [] };
   return {
@@ -76,69 +136,211 @@ export function draftCtl(ctx, s) {
         const db = p.databases[0];
         const parts = db?.split(":") ?? [];
         next.target = parts.length >= 3 ? { connector: parts[0], account: parts[1], container_id: parts.slice(2).join(":") } : d.target;
-        if (!c.assignees) next.assignees = (d.assignees ?? []).filter((a) => p.people.includes(a));
+        if (!c.assignees) next.assignees = (d.assignees ?? []).filter((x) => p.people.includes(x));
       }
-      ctx.setDraft(s.id, next, Object.keys(c)[0]);
+      ctx.setDraft(s.id, { ...next, title: next.title ?? s.title, action: "create_task" }, Object.keys(c)[0]);
     },
   };
 }
 
 /**
- * @typedef {Ctx & { drafts: Map<string, TaskDraft>, edited: Map<string, Set<string>>, setDraft: (id: string, d: TaskDraft, field: string) => void,
- *   accept: (s: Suggestion) => void, dismiss: (s: Suggestion) => void }} InboxCtx
+ * A change's new values as the menus edit them, over the task as it is.
+ * @param {InboxCtx} ctx @param {InboxItem} s
  */
-
-/** One suggestion as a card. @param {{ s: Suggestion, ctx: InboxCtx }} p */
-function Card({ s, ctx }) {
-  const { m } = ctx;
-  const ctl = draftCtl(ctx, s);
-  const d = ctl.d;
-  const sel = ctx.sel?.kind === "suggestion" && ctx.sel.id === s.id;
-  const [ic, text] = originOf(s);
-  const edited = ctx.edited.get(s.id) ?? new Set();
-  /** @param {string} field @param {string} kind @param {string} lab @param {unknown} val */
-  const chip = (field, kind, lab, val) => {
-    const g = guessFor(s, field);
-    return html`<button class="g" title=${`${g?.reason ? `${g.reason}. ` : ""}Click to change.`}
-        onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), draft: ctl }); }}>
-      ${g && html`<span class=${`conf ${edited.has(field) ? "hi" : confClass(g.confidence)}`}></span>`}<span class="lab">${lab}</span>${val}</button>`;
+export function changeCtl(ctx, s) {
+  const a = actionOf(ctx, s);
+  const task = a?.action === "update_task" ? a.task : "";
+  const change = a?.action === "update_task" ? a.change : {};
+  const t = ctx.m.task(task);
+  /** @type {Draft} */
+  const value = {
+    project: t?.project ?? null,
+    due: change.clear_due ? null : change.due ?? t?.due ?? null,
+    priority: change.priority ?? t?.priority ?? null,
+    assignees: change.assignees ?? t?.assignees ?? [],
   };
-  /** @param {Event} e @param {(s: Suggestion) => void} fn */
-  const act = (e, fn) => {
+  return {
+    t,
+    change,
+    value,
+    /** @param {Partial<Draft>} c */
+    set: (c) => {
+      /** @type {UpdateTaskRequest} */
+      const next = { ...change };
+      if (c.due !== undefined) {
+        if (c.due) Object.assign(next, { due: c.due, clear_due: false });
+        else Object.assign(next, { due: undefined, clear_due: true });
+      }
+      if (c.priority !== undefined) next.priority = c.priority ?? undefined;
+      if (c.assignees !== undefined) next.assignees = c.assignees;
+      ctx.setDraft(s.id, { action: "update_task", task, change: next }, Object.keys(c)[0]);
+    },
+  };
+}
+
+/** What a change does, field by field: [label, before, after]. @param {Ctx} ctx @param {InboxAction|null} a @returns {[string, string, string][]} */
+export function diffOf(ctx, a) {
+  if (a?.action !== "update_task") return [];
+  const { m } = ctx;
+  const t = m.task(a.task);
+  const c = a.change;
+  /** @type {[string, string, string][]} */
+  const out = [];
+  if (c.title) out.push(["Title", t?.title ?? "—", c.title]);
+  if (c.status) out.push(["Status", t?.status ? STATUS[t.status] : "—", STATUS[c.status]]);
+  if (c.status_option) out.push(["Status", t?.status_option ?? "—", c.status_option]);
+  if (c.priority) out.push(["Priority", PRIORITY[t?.priority ?? "none"], PRIORITY[c.priority]]);
+  if (c.due) out.push(["Due", t?.due ? dueLabel(t.due, m.today) : "No date", dueLabel(c.due, m.today)]);
+  if (c.clear_due) out.push(["Due", t?.due ? dueLabel(t.due, m.today) : "No date", "No date"]);
+  if (c.assignees) out.push(["For", (t?.assignees ?? []).map((x) => m.first(x)).join(", ") || "Nobody", c.assignees.map((x) => m.first(x)).join(", ") || "Nobody"]);
+  if (c.project) out.push(["Project", m.project(t?.project ?? null).name, m.project(c.project).name]);
+  if (c.size !== undefined) out.push(["Size", t?.size ?? "—", c.size ?? "—"]);
+  if (c.append_body) out.push(["Notes", "", `+ ${short(c.append_body, 60)}`]);
+  if (c.body) out.push(["Notes", "", "replaced"]);
+  return out;
+}
+
+/** The buttons of an item. @param {{ s: InboxItem, ctx: InboxCtx, keys?: boolean }} p */
+function Actions({ s, ctx, keys }) {
+  /** @param {(s: InboxItem) => void} fn */
+  const act = (fn) => (/** @type {Event} */ e) => {
     e.stopPropagation();
     fn(s);
   };
-  return html`
-    <div class=${`scard${sel ? " sel" : ""}`} style=${`--c:${pcolor(m, d.project)}`} role="button" tabindex="0" data-row=${`sugg:${s.id}`}
-      onClick=${() => ctx.select({ kind: "suggestion", id: s.id })}>
-      <div class="origin">${ic}${text} · ${when(s.created_at)} <${PendingTag} mark=${ctx.mark(s.id)} /></div>
-      <h3>${d.title || "Untitled"}</h3>
-      <${Quote} s=${s} />
+  const k = (/** @type {string} */ key) => (keys ? html` <kbd>${key}</kbd>` : null);
+  const snooze = isSnoozed(s)
+    ? html`<button class="btn quiet" onClick=${act(ctx.wake)}>${ICON.clock}Unsnooze</button>`
+    : html`<button class="btn quiet ib" title="Snooze (S)" aria-label="Snooze"
+        onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.snooze(s, /** @type {HTMLElement} */ (e.currentTarget)); }}>${ICON.clock}</button>`;
+  if (s.kind === "meeting_note") {
+    /** @type {import("../types/views").NoteSteps} */
+    const st = s.steps ?? { made: 0, pushed_at: null, processing_since: null, processed_at: null };
+    const step = (/** @type {"push"|"process"} */ which, /** @type {string} */ label, /** @type {string} */ doneLabel, /** @type {boolean} */ done, /** @type {boolean} */ running, /** @type {string} */ key) =>
+      done
+        ? html`<span class="step done"><span class="box">${ICON.check}</span>${doneLabel}</span>`
+        : running
+          ? html`<span class="step run"><span class="saving"><i></i></span>Processing…</span>`
+          : html`<button class="step" onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.step(s, which); }}><span class="box"></span>${label}${k(key)}</button>`;
+    const left = [!st.pushed_at && "push", !st.processed_at && "process"].filter(Boolean);
+    return html`<div class="actions">
+      ${step("push", "Push to Notion", "Pushed to Notion", !!st.pushed_at, false, "P")}
+      ${step("process", "Process", `Processed${st.made ? ` · ${st.made} ${pl(st.made, "item")}` : ""}`, !!st.processed_at, !!st.processing_since, "R")}
+      <button class="btn quiet" onClick=${act(ctx.dismiss)}>Dismiss${k("E")}</button>${snooze}
+      ${left.length === 1 && html`<span class="hint">Leaves the Inbox once it is ${left[0] === "push" ? "pushed" : "processed"}</span>`}
+    </div>`;
+  }
+  return html`<div class="actions">
+    <button class="btn primary" onClick=${act(ctx.accept)}>Accept${k("↵")}</button>
+    ${ctx.handoffItem && html`<button class="btn" onClick=${act(ctx.handoffItem)}>${ICON.hand}Hand off${k("H")}</button>`}
+    <button class="btn quiet" onClick=${act(ctx.dismiss)}>Dismiss${k("E")}</button>${snooze}
+  </div>`;
+}
+
+/** What an item would do, on its card. @param {{ s: InboxItem, ctx: InboxCtx }} p */
+function Body({ s, ctx }) {
+  const { m } = ctx;
+  const a = actionOf(ctx, s);
+  const edited = ctx.edited.get(s.id) ?? new Set();
+  /** @param {string} field @param {string} kind @param {string} lab @param {unknown} val @param {unknown} draft */
+  const chip = (field, kind, lab, val, draft) => {
+    const g = guessFor(s, field);
+    return html`<button class="g" title=${`${g?.reason ? `${g.reason}. ` : ""}${draft ? "Click to change." : ""}`}
+        onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); if (draft) ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), draft }); }}>
+      ${g && html`<span class=${`conf ${edited.has(field) ? "hi" : confClass(g.confidence)}`}></span>`}<span class="lab">${lab}</span>${val}</button>`;
+  };
+  if (a?.action === "create_task") {
+    const ctl = draftCtl(ctx, s);
+    const d = ctl.d;
+    return html`<${Quote} s=${s} />
       <div class="guesses">
-        ${chip("project", "t-pr", "Project", d.project ? m.project(d.project).name : "None")}
-        ${(d.assignees?.length || m.project(d.project).people.length > 0) && chip("assignees", "t-who", "For", d.assignees?.length ? `${m.first(d.assignees[0])}${d.assignees[0] === m.me ? " (me)" : ""}` : "Nobody")}
-        ${chip("due", "t-due", "Due", d.due ? dueLabel(d.due, m.today) : "No date")}
-        ${chip("priority", "t-pri", "Priority", PRIORITY[d.priority ?? "none"])}
-      </div>
-      <div class="actions">
-        <button class="btn primary" onClick=${(/** @type {Event} */ e) => act(e, ctx.accept)}>Create task</button>
-        <button class="btn quiet" onClick=${(/** @type {Event} */ e) => act(e, ctx.dismiss)}>Dismiss</button>
-      </div>
+        ${chip("project", "t-pr", "Project", d.project ? m.project(d.project).name : "None", ctl)}
+        ${(d.assignees?.length || m.project(d.project).people.length > 0) && chip("assignees", "t-who", "For", d.assignees?.length ? `${m.first(d.assignees[0])}${d.assignees[0] === m.me ? " (me)" : ""}` : "Nobody", ctl)}
+        ${chip("due", "t-due", "Due", d.due ? dueLabel(d.due, m.today) : "No date", ctl)}
+        ${chip("priority", "t-pri", "Priority", PRIORITY[d.priority ?? "none"], ctl)}
+      </div>`;
+  }
+  if (a?.action === "update_task") {
+    const t = m.task(a.task);
+    return html`<${Quote} s=${s} />
+      <div class="target"><span class="faint">Changes</span> ${t ? html`<${PMark} m=${m} id=${t.project} />${t.title}` : "a task this device doesn't have"}</div>
+      <dl class="diff">${diffOf(ctx, a).map(([f, b, x]) => html`<dt>${f}</dt><dd>${b && html`<s>${b}</s> → `}<b>${x}</b></dd>`)}</dl>`;
+  }
+  if (a?.action === "create_event") {
+    const cal = a.calendar.split(":").slice(-1)[0];
+    return html`<${Quote} s=${s} />
+      <div class="guesses">
+        ${chip("start", "", "When", a.start ? timeWords(a.start) : a.date ?? "No time", null)}
+        ${chip("calendar", "", "Calendar", ctx.calName?.(a.calendar) ?? cal, null)}
+        ${a.attendees?.length ? chip("attendees", "", "With", a.attendees.map((x) => m.first(x)).join(", "), null) : null}
+      </div>`;
+  }
+  const n = s.note;
+  return html`<div class="origin">${[n?.minutes && `${n.minutes} min`, n?.people?.join(", ")].filter(Boolean).join(" · ")}</div>
+    ${n?.summary && html`<div class="summary">${n.summary}</div>`}`;
+}
+
+/** One item as a card. @param {{ s: InboxItem, ctx: InboxCtx }} p */
+function Card({ s, ctx }) {
+  const sel = ctx.sel?.kind === "suggestion" && ctx.sel.id === s.id;
+  const a = actionOf(ctx, s);
+  const title = a?.action === "update_task" ? `Change “${s.title}”` : a?.action === "create_task" ? a.title || s.title : s.title;
+  return html`
+    <div class=${`scard${sel ? " sel" : ""}`} style=${`--c:${pcolor(ctx.m, projectOf(ctx, s))}`} role="button" tabindex="0" data-row=${`sugg:${s.id}`}
+      onClick=${() => ctx.select({ kind: "suggestion", id: s.id })}>
+      <div class="origin"><span class=${`kind k-${s.action?.action ?? "note"}`}>${kindOf(s)}</span>
+        ${isSnoozed(s) && html`<span>${ICON.clock}Until ${timeWords(s.snoozed_until)}</span>`}
+        ${s.returned && html`<span class="warnt">Given back: ${short(s.returned, 60)}</span>`}
+        <${PendingTag} mark=${ctx.mark(s.id)} /></div>
+      <h3>${title || "Untitled"}</h3>
+      <${Body} s=${s} ctx=${ctx} />
+      <${Actions} s=${s} ctx=${ctx} />
     </div>`;
 }
 
+/** Items grouped by source, newest source first. @param {InboxItem[]} items @returns {{ key: string, items: InboxItem[] }[]} */
+export function groupsOf(items) {
+  /** @type {Map<string, InboxItem[]>} */
+  const by = new Map();
+  for (const s of items) by.set(s.source_key, [...(by.get(s.source_key) ?? []), s]);
+  // A note leads its group; what processing it made follows.
+  return [...by].map(([key, xs]) => ({ key, items: [...xs].sort((a, b) => Number(b.kind === "meeting_note") - Number(a.kind === "meeting_note")) }));
+}
+
+/** A group's fold id. @param {string} key */
+const foldId = (key) => `ib:${key}`;
+const SNOOZED = "ib:snoozed:open";
+
 /** @param {{ data: InboxView|null, waiting: Mark[], ctx: InboxCtx }} p */
 export function Inbox({ data, waiting, ctx }) {
-  const ss = (data?.suggestions ?? []).filter((s) => !s.action.project || ctx.m.inFocus(s.action.project, s.action.target?.account ?? ""));
-  const hidden = (data?.suggestions.length ?? 0) - ss.length;
+  const [filter, setFilter] = useState(/** @type {"all"|"sugg"|"note"} */ ("all"));
+  const [skipped, setSkipped] = useState(/** @type {SkippedEmail[]|null} */ (null));
+  const [showSkipped, setShowSkipped] = useState(false);
+  useEffect(() => {
+    api.skipped(1).then(setSkipped, () => setSkipped([]));
+  }, [data]);
+  if (showSkipped) return html`<${Skipped} ctx=${ctx} list=${skipped} onBack=${() => setShowSkipped(false)} onPromoted=${() => api.skipped(1).then(setSkipped, () => {})} />`;
+  const all = (data?.items ?? []).filter((s) => shown(ctx, s));
+  const hidden = (data?.items.length ?? 0) - all.length;
+  const wanted = (/** @type {InboxItem} */ s) => filter === "all" || (filter === "note") === (s.kind === "meeting_note");
+  const ready = all.filter((s) => !isSnoozed(s));
+  const snoozed = all.filter((s) => isSnoozed(s) && wanted(s));
+  const groups = groupsOf(ready.filter(wanted));
   const narrow = ctx.tier === "narrow";
   const lede = !data
     ? "Reading the Inbox…"
-    : ss.length
-      ? `${word(ss.length)} ${pl(ss.length, "suggestion")} to review.${narrow ? "" : " With one open: ↵ creates the task, E dismisses it, J and K move."}`
-      : "Nothing to review.";
+    : ready.length
+      ? `${word(ready.length)} ${pl(ready.length, "thing")} to decide.${narrow ? "" : " ↵ accepts, H hands off, E dismisses, S snoozes, J and K move."}`
+      : "Nothing to decide.";
+  const counts = { all: ready.length, sugg: ready.filter((s) => s.kind !== "meeting_note").length, note: ready.filter((s) => s.kind === "meeting_note").length };
+  const chip = (/** @type {"all"|"sugg"|"note"} */ k, /** @type {string} */ l) =>
+    html`<button class=${`fchip${filter === k ? " on" : ""}`} aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${l} <span class="faint">${counts[k]}</span></button>`;
+  const allClosed = groups.length > 0 && groups.every((g) => ctx.collapsed.has(foldId(g.key)));
+  const snzOpen = ctx.collapsed.has(SNOOZED);
   return html`<${Head} title="Inbox" lede=${lede} />
     <div class="vbody" data-sc="inbox"><div class="scards">
+      <div class="ibar">${chip("all", "All")}${chip("sugg", "Suggestions")}${chip("note", "Meeting notes")}
+        <span class="grow"></span>
+        ${groups.length > 1 && html`<button class="lnk" onClick=${() => groups.forEach((g) => (ctx.collapsed.has(foldId(g.key)) === allClosed) && ctx.toggle(foldId(g.key)))}>${allClosed ? "Unfold all" : "Fold all"}</button>`}</div>
       ${waiting.map(
         (w) => html`<div class="scard ghost" key=${w.id}>
           <div class="origin"><span class="saving"><i></i></span>Quick add · ${w.state === "waiting" ? "waiting for the hub" : "just now"}</div>
@@ -146,17 +348,65 @@ export function Inbox({ data, waiting, ctx }) {
           <div class="origin">${w.state === "waiting" ? "Kept on this device; it goes to the hub when it is back, and the guesses follow." : "The hub is guessing the project, the date and the priority."}</div>
         </div>`,
       )}
-      ${ss.map((s) => html`<${Card} key=${s.id} s=${s} ctx=${ctx} />`)}
-      ${data && !ss.length && !waiting.length && html`<${None}>Suggestions from captures, meetings and agents show up here.<//>`}
+      ${groups.map((g) => {
+        const first = g.items[0];
+        const [ic, text] = originOf(first);
+        const closed = ctx.collapsed.has(foldId(g.key));
+        const kinds = [...new Set(g.items.map(kindOf))].join(" · ");
+        return html`<div class="igroup" key=${g.key}>
+          <button class=${`ihead${closed ? "" : " open"}`} aria-expanded=${!closed} onClick=${() => ctx.toggle(foldId(g.key))}>
+            <span class="chev">${ICON.right}</span>${ic}<b class="ell">${text}</b><span class="cnt">${g.items.length}</span>
+            ${closed && html`<span class="kinds ell">${kinds}</span>`}<span class="at">${when(first.created_at)}</span></button>
+          ${!closed && g.items.map((s) => html`<${Card} key=${s.id} s=${s} ctx=${ctx} />`)}
+        </div>`;
+      })}
+      ${data && !groups.length && !waiting.length && html`<${None}>Email, meeting notes, captures and agents' proposals show up here, one decision each.<//>`}
       ${hidden > 0 && html`<p class="none">${hidden} more outside the project filter.</p>`}
+      ${snoozed.length > 0 && html`<div class="igroup snz">
+        <button class=${`ihead${snzOpen ? " open" : ""}`} aria-expanded=${snzOpen} onClick=${() => ctx.toggle(SNOOZED)}>
+          <span class="chev">${ICON.right}</span>${ICON.clock}<b>Snoozed</b><span class="cnt">${snoozed.length}</span>
+          ${!snzOpen && html`<span class="kinds ell">back ${snoozed.map((s) => timeWords(s.snoozed_until)).join(", ")}</span>`}</button>
+        ${snzOpen && snoozed.map((s) => html`<${Card} key=${s.id} s=${s} ctx=${ctx} />`)}
+      </div>`}
+      ${skipped && skipped.length > 0 && html`<p class="foot">${word(skipped.length)} ${pl(skipped.length, "email")} skipped today: nothing to do in ${skipped.length === 1 ? "it" : "them"}. <button class="lnk" onClick=${() => setShowSkipped(true)}>See the Skipped log</button></p>`}
     </div></div>`;
 }
 
-/** One suggestion, as an editable draft with how sure the hub was. @param {{ s: Suggestion, ctx: InboxCtx, onClose: () => void }} p */
-export function SuggestionPane({ s, ctx, onClose }) {
+/** The Skipped log: email the classifier found nothing to do in. @param {{ ctx: InboxCtx, list: SkippedEmail[]|null, onBack: () => void, onPromoted: () => void }} p */
+function Skipped({ ctx, list, onBack, onPromoted }) {
+  const [days, setDays] = useState(1);
+  const [rows, setRows] = useState(list);
+  useEffect(() => {
+    api.skipped(days).then(setRows, (e) => ctx.toast(message(e), true));
+  }, [days]);
+  /** @param {SkippedEmail} x */
+  const promote = (x) =>
+    api.promote(x.id).then(
+      () => {
+        ctx.toast(`In the Inbox: ${short(x.subject ?? "the email", 40)}`);
+        setRows((r) => (r ?? []).map((y) => (y.id === x.id ? { ...y, promoted: "pending" } : y)));
+        onPromoted();
+      },
+      (e) => ctx.toast(message(e), true),
+    );
+  return html`<${Head} title="Skipped email" lede="Email the classifier found nothing to do in. If it missed something, make an item from it." />
+    <div class="vbody" data-sc="skipped"><div class="scards">
+      <div class="ibar">
+        <button class=${`fchip${days === 1 ? " on" : ""}`} onClick=${() => setDays(1)}>Today</button>
+        <button class=${`fchip${days === 7 ? " on" : ""}`} onClick=${() => setDays(7)}>This week</button>
+        <span class="grow"></span><button class="lnk" onClick=${onBack}>Back to the Inbox</button></div>
+      ${!rows ? html`<p class="none">Reading…</p>` : !rows.length ? html`<${None}>Nothing was skipped.<//>` : html`<div class="skip">
+        ${rows.map((x) => html`<div class=${`skrow${x.promoted ? " done" : ""}`} key=${x.id}>
+          <span class="from ell">${x.from ?? x.account}</span><span class="subj ell">${x.subject ?? "(no subject)"}</span><span class="why">${x.reason}</span>
+          ${x.promoted ? html`<span class="why">In the Inbox</span>` : html`<button class="btn sm" onClick=${() => promote(x)}>Make an item</button>`}
+        </div>`)}</div>`}
+      <p class="foot">Kept for 30 days.</p>
+    </div></div>`;
+}
+
+/** One item in the pane: what Accept writes, editable, and where it came from. @param {{ s: InboxItem, items: InboxItem[], ctx: InboxCtx, onClose: () => void }} p */
+export function ItemPane({ s, items, ctx, onClose }) {
   const { m } = ctx;
-  const ctl = draftCtl(ctx, s);
-  const d = ctl.d;
   const [ic, text] = originOf(s);
   const narrow = ctx.tier === "narrow";
   const edited = ctx.edited.get(s.id) ?? new Set();
@@ -166,38 +416,98 @@ export function SuggestionPane({ s, ctx, onClose }) {
     const g = guessFor(s, field);
     return g ? html`<span class=${`gtag ${confClass(g.confidence)}`} title=${g.reason ?? ""}>${Math.round(g.confidence * 100)}%${g.reason ? ` · ${g.reason}` : ""}</span>` : null;
   };
-  /** @param {string} kind */
-  const menu = (kind) => (/** @type {Event} */ e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), draft: ctl });
-  const P = m.project(d.project);
+  /** @param {string} kind @param {unknown} draft */
+  const menu = (kind, draft) => (/** @type {Event} */ e) => ctx.menu({ kind, at: /** @type {HTMLElement} */ (e.currentTarget), draft });
+  const a = actionOf(ctx, s);
+  /** @type {unknown} */
+  let form = null;
+  let titleEl = html`<div class="dtitle ro">${s.title}</div>`;
+  if (a?.action === "create_task") {
+    const ctl = draftCtl(ctx, s);
+    const d = ctl.d;
+    const P = m.project(d.project);
+    titleEl = html`<${Editable} value=${d.title} ro=${false} id="sugg-title" onSave=${(/** @type {string} */ v) => ctx.setDraft(s.id, { ...d, title: v, action: "create_task" }, "title")} />`;
+    form = html`<div class="caps faint">The task it creates</div><dl class="props">
+      <dt class="caps">Project</dt>
+      <dd><button class="pill" id="sugg-project" onClick=${menu("t-pr", ctl)}><${PMark} m=${m} id=${d.project} />${d.project ? P.name : "Choose a project"}${ICON.down}</button>${tag("project")}</dd>
+      <dt class="caps">For</dt>
+      <dd>
+        ${(d.assignees ?? []).map((x) => html`<span class="person" key=${x}><${Avatars} ids=${[x]} m=${m} />${m.first(x)}${x === m.me ? " (me)" : ""}</span>`)}
+        ${P.people.length
+          ? html`<button class="pill ghost" onClick=${menu("t-who", ctl)}>${d.assignees?.length ? "Change" : "Assign"}${ICON.down}</button>`
+          : html`<span class="faint">${d.project ? "Yours: no people field" : "—"}</span>`}
+        ${tag("assignees")}
+      </dd>
+      <dt class="caps">Due</dt>
+      <dd><button class=${`pill${d.due ? "" : " ghost"}`} onClick=${menu("t-due", ctl)}>${d.due ? dueLabel(d.due, m.today) : "No date"}${ICON.down}</button>${tag("due")}</dd>
+      <dt class="caps">Priority</dt>
+      <dd><button class=${`pill${d.priority ? "" : " ghost"}`} onClick=${menu("t-pri", ctl)}><${PriBars} p=${d.priority} />${PRIORITY[d.priority ?? "none"]}${ICON.down}</button>${tag("priority")}</dd>
+    </dl>`;
+  } else if (a?.action === "update_task") {
+    const ctl = changeCtl(ctx, s);
+    const t = ctl.t;
+    form = html`<div class="caps faint">The change</div>
+      <div class="target">${t ? html`<button class="lnk" onClick=${() => ctx.select({ kind: "task", ref: t.ref })}><${PMark} m=${m} id=${t.project} />${t.title}</button>` : "A task this device doesn't have (it may be finished)"}</div>
+      <dl class="props">
+        ${diffOf(ctx, a).map(([f, b, x]) => html`<dt class="caps">${f}</dt><dd>${b && html`<s class="faint">${b}</s> → `}${f === "Due" && t
+          ? html`<button class="pill" onClick=${menu("t-due", ctl)}>${x}${ICON.down}</button>`
+          : f === "Priority" && t
+            ? html`<button class="pill" onClick=${menu("t-pri", ctl)}>${x}${ICON.down}</button>`
+            : html`<b>${x}</b>`}</dd>`)}
+      </dl>`;
+  } else if (a?.action === "create_event") {
+    const local = a.start ? new Date(new Date(a.start).getTime() - new Date(a.start).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : "";
+    /** @param {string} v */
+    const setStart = (v) => {
+      if (!v) return;
+      const start = new Date(v);
+      const len = a.start && a.end ? Date.parse(a.end) - Date.parse(a.start) : 36e5;
+      ctx.setDraft(s.id, { ...a, start: toRfc(start), end: toRfc(new Date(start.getTime() + len)), date: undefined, end_date: undefined }, "start");
+    };
+    form = html`<div class="caps faint">The calendar event it creates</div><dl class="props">
+      <dt class="caps">When</dt>
+      <dd>${a.date && !a.start ? html`<span>${a.date}${a.end_date && a.end_date !== a.date ? ` – ${a.end_date}` : ""} (all day)</span>`
+        : html`<input class="pill" type="datetime-local" value=${local} onChange=${(/** @type {any} */ e) => setStart(e.currentTarget.value)} />`}${tag("start")}</dd>
+      <dt class="caps">Calendar</dt><dd>${ctx.calName?.(a.calendar) ?? a.calendar}</dd>
+      ${a.attendees?.length ? html`<dt class="caps">With</dt><dd>${a.attendees.map((x) => m.first(x)).join(", ")} <span class="faint small">nobody is invited</span></dd>` : null}
+      ${a.location ? html`<dt class="caps">Where</dt><dd>${a.location}</dd>` : null}
+    </dl>`;
+  } else if (s.kind === "meeting_note") {
+    form = html`<div class="caps faint">Two things to do with it</div><div class="hist">
+      <div><b>Push to Notion</b> adds the summary under “AI Summary” on the meeting's Notion page.</div>
+      <div><b>Process</b> has an agent read the note and add one item per action it finds, under this note.</div>
+      <div>The note leaves the Inbox when both are ticked, or when you dismiss it.</div></div>`;
+  }
+  const o = s.source;
+  const src = o.kind === "email"
+    ? html`<div class="src"><div class="origin">${ICON.mail}<b>${o.from ?? "An email"}</b>${o.subject ? ` · ${o.subject}` : ""}</div><${Quote} s=${s} />${o.link && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.link))}>Open the email</button>`}</div>`
+    : s.kind === "meeting_note" || o.kind === "meeting"
+      ? html`<div class="src"><div class="origin">${ICON.meeting}<b>${s.note?.title ?? "A meeting note"}</b></div>${s.note?.summary && html`<div class="quote">${s.note.summary}</div>`}</div>`
+      : o.kind === "capture"
+        ? html`<div class="src"><div class="origin">${ic}${text}</div><${Quote} s=${s} />${o.url && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.url))}>Open where it was captured</button>`}</div>`
+        : html`<div class="src"><div class="origin">${ic}${text}</div>${a?.action === "create_task" && a.body ? html`<div class="quote">${short(a.body, 400)}</div>` : null}</div>`;
+  const sibs = items.filter((x) => x.source_key === s.source_key);
+  const where = o.kind === "email" ? "email" : o.kind === "meeting" ? "note" : o.kind === "capture" ? "capture" : "agent";
   return html`
     <div class="dbar">
       ${narrow && html`<button class="ib" onClick=${onClose} aria-label="Back">${ICON.back}</button>`}
-      <span class="origin grow">${ic}${text}</span>
+      <span class="origin grow">${ic}${text} · ${when(s.created_at)}</span>
       ${!narrow && html`<button class="ib" onClick=${onClose} title="Close (Esc)" aria-label="Close">${ICON.x}</button>`}
     </div>
     <div class="dscroll" data-sc=${`pane:${s.id}`}>
-      <${Quote} s=${s} />
-      <${Editable} value=${d.title} ro=${false} id="sugg-title" onSave=${(/** @type {string} */ v) => ctx.setDraft(s.id, { ...d, title: v }, "title")} />
-      <dl class="props">
-        <dt class="caps">Project</dt>
-        <dd><button class="pill" id="sugg-project" onClick=${menu("t-pr")}><${PMark} m=${m} id=${d.project} />${d.project ? P.name : "Choose a project"}${ICON.down}</button>${tag("project")}</dd>
-        <dt class="caps">For</dt>
-        <dd>
-          ${(d.assignees ?? []).map((a) => html`<span class="person" key=${a}><${Avatars} ids=${[a]} m=${m} />${m.first(a)}${a === m.me ? " (me)" : ""}</span>`)}
-          ${P.people.length
-            ? html`<button class="pill ghost" onClick=${menu("t-who")}>${d.assignees?.length ? "Change" : "Assign"}${ICON.down}</button>`
-            : html`<span class="faint">${d.project ? "Yours: no people field" : "—"}</span>`}
-          ${tag("assignees")}
-        </dd>
-        <dt class="caps">Due</dt>
-        <dd><button class=${`pill${d.due ? "" : " ghost"}`} onClick=${menu("t-due")}>${d.due ? dueLabel(d.due, m.today) : "No date"}${ICON.down}</button>${tag("due")}</dd>
-        <dt class="caps">Priority</dt>
-        <dd><button class=${`pill${d.priority ? "" : " ghost"}`} onClick=${menu("t-pri")}><${PriBars} p=${d.priority} />${PRIORITY[d.priority ?? "none"]}${ICON.down}</button>${tag("priority")}</dd>
-      </dl>
-      <div class="actions">
-        <button class="btn primary" disabled=${!d.title.trim()} onClick=${() => ctx.accept(s)}>Create task</button>
-        <button class="btn quiet" onClick=${() => ctx.dismiss(s)}>Dismiss</button>
-        ${!narrow && html`<span class="hint">↵ create · E dismiss</span>`}
-      </div>
+      <div class="origin"><span class=${`kind k-${s.action?.action ?? "note"}`}>${kindOf(s)}</span>${isSnoozed(s) && html`<span>${ICON.clock}Until ${timeWords(s.snoozed_until)}</span>`}</div>
+      ${titleEl}
+      ${s.returned && html`<div class="err">The agent gave it back: ${s.returned}</div>`}
+      <${Actions} s=${s} ctx=${ctx} keys=${!narrow} />
+      ${form}
+      <div class="caps faint">Where it came from</div>${src}
+      ${sibs.length > 1 && html`<div class="caps faint">Also from this ${where}</div><div class="sibs">
+        ${sibs.map((x) => html`<button class=${`sib${x.id === s.id ? " on" : ""}`} key=${x.id} onClick=${() => ctx.select({ kind: "suggestion", id: x.id })}>
+          <span class=${`kind k-${x.action?.action ?? "note"}`}>${kindOf(x)}</span><span class="ell">${x.title}</span>${isSnoozed(x) ? html`<span class="faint small">snoozed</span>` : null}</button>`)}</div>`}
+      <div class="caps faint">History</div>
+      <div class="hist"><div>Added by ${s.added_by} · ${when(s.created_at)}</div>
+        ${s.handoff && html`<div>Handed off by ${s.handoff.by} · ${when(s.handoff.at)}${s.handoff.comment ? `: “${short(s.handoff.comment, 80)}”` : ""}</div>`}
+        ${s.steps?.pushed_at && html`<div>Pushed to Notion · ${when(s.steps.pushed_at)}</div>`}
+        ${s.steps?.processed_at && html`<div>Processed · ${when(s.steps.processed_at)}</div>`}</div>
     </div>`;
 }

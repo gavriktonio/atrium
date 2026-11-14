@@ -444,9 +444,31 @@ impl HubClient {
         self.post(&format!("/v1/inbox/{id}/handoff"), req).await
     }
 
+    /// `inbox.handoff.request`: another machine starts the thread.
+    pub async fn request_item_handoff(
+        &self,
+        id: Uuid,
+        req: &HandoffJobRequest,
+    ) -> Result<HandoffJob> {
+        self.post(&format!("/v1/inbox/{id}/handoff/request"), req)
+            .await
+    }
+
     /// `inbox.return`
     pub async fn return_item(&self, id: Uuid, req: &ReturnItemRequest) -> Result<InboxItem> {
         self.post(&format!("/v1/inbox/{id}/return"), req).await
+    }
+
+    /// `inbox.push_note`
+    pub async fn push_note(&self, id: Uuid) -> Result<InboxItem> {
+        self.call::<(), (), _>(Method::POST, &format!("/v1/inbox/{id}/push"), None, None)
+            .await
+    }
+
+    /// `inbox.process_note`
+    pub async fn process_note(&self, id: Uuid) -> Result<InboxItem> {
+        self.call::<(), (), _>(Method::POST, &format!("/v1/inbox/{id}/process"), None, None)
+            .await
     }
 
     /// `inbox.skipped`

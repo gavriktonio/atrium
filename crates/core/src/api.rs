@@ -507,8 +507,13 @@ pub enum HandoffJobState {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct HandoffJob {
     pub id: i64,
+    /// The task's ref; for an inbox item, `inbox:<id>`.
     #[serde(rename = "task")]
     pub task_ref: String,
+    /// The inbox item handed off, instead of a task (ADR 0030); `note` is
+    /// what the user wants changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Uuid>,
     pub machine: String,
     pub machine_label: String,
     pub model: String,

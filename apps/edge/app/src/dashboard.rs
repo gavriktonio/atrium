@@ -18,11 +18,13 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateTaskRequest, FormOptions, HandoffJobState, UpdateMeetingRequest,
     UpdateTaskRequest,
 };
-use atrium_core::model::TaskDraft;
+use atrium_core::inbox::{InboxItem, SkippedEmail, SkippedQuery};
+use atrium_core::suggestion::Action;
 use atrium_edge_client::{
     Connection, Dashboard, HubClient, Prefs, PrefsStore, Settings, Settled, SharedClient, Sink,
     TaskDetails, View, ViewKey,
 };
+use chrono::{DateTime, FixedOffset};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
@@ -260,21 +262,73 @@ pub fn dash_delete_meeting(app: AppHandle, meeting_ref: String) -> Uuid {
     send(&app, id)
 }
 
+/// Accepts an inbox item (ADR 0030), with the user's edits to its action.
 #[tauri::command(rename_all = "snake_case")]
 pub fn dash_accept(
     app: AppHandle,
-    suggestion: Uuid,
-    draft: TaskDraft,
+    item: Uuid,
+    action: Option<Action>,
     hold_ms: Option<u64>,
 ) -> Uuid {
-    let id = state(&app).dash.accept(suggestion, draft);
+    let id = state(&app).dash.accept(item, action);
     send_later(&app, id, hold_ms)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn dash_dismiss(app: AppHandle, suggestion: Uuid, hold_ms: Option<u64>) -> Uuid {
-    let id = state(&app).dash.dismiss(suggestion);
+pub fn dash_dismiss(app: AppHandle, item: Uuid, hold_ms: Option<u64>) -> Uuid {
+    let id = state(&app).dash.dismiss(item);
     send_later(&app, id, hold_ms)
+}
+
+/// Snoozes an inbox item until `until`, or brings it back (none).
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_snooze(
+    app: AppHandle,
+    item: Uuid,
+    until: Option<DateTime<FixedOffset>>,
+    hold_ms: Option<u64>,
+) -> Uuid {
+    let id = state(&app).dash.snooze(item, until);
+    send_later(&app, id, hold_ms)
+}
+
+/// The Skipped log for the last `days` days, read from the hub now.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_skipped(app: AppHandle, days: i64) -> Result<Vec<SkippedEmail>, String> {
+    let client = state(&app).hub.get().ok_or("Not paired with a hub.")?;
+    let q = SkippedQuery {
+        days: Some(days),
+        limit: None,
+    };
+    client.skipped(&q).await.map_err(|e| e.to_string())
+}
+
+/// Makes an inbox item from a skipped email, and shows it in the Inbox.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_promote(app: AppHandle, id: i64) -> Result<InboxItem, String> {
+    let s = state(&app);
+    let client = s.hub.get().ok_or("Not paired with a hub.")?;
+    let item = client
+        .promote_skipped(id)
+        .await
+        .map_err(|e| e.to_string())?;
+    s.dash.refresh_inbox().await;
+    Ok(item)
+}
+
+/// A meeting note's step: `push` to Notion or `process`.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_note_step(app: AppHandle, item: Uuid, step: String) -> Result<InboxItem, String> {
+    let s = state(&app);
+    let client = s.hub.get().ok_or("Not paired with a hub.")?;
+    let done = match step.as_str() {
+        "push" => client.push_note(item).await,
+        "process" => client.process_note(item).await,
+        other => return Err(format!("no step {other:?}")),
+    }
+    .map_err(|e| e.to_string())?;
+    s.dash.refresh_inbox().await;
+    Ok(done)
 }
 
 #[tauri::command(rename_all = "snake_case")]

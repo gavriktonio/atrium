@@ -298,3 +298,30 @@ export function parseQuick(text, today, { projects, people, skip = new Set() }) 
   out.t = t.replace(/\s+/g, " ").trim();
   return out;
 }
+
+/** A local time as RFC 3339 with this device's offset. @param {Date} d */
+export function toRfc(d) {
+  const off = -d.getTimezoneOffset();
+  const pad = (/** @type {number} */ n) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+  const local = new Date(d.getTime() + off * 6e4).toISOString().slice(0, 19);
+  return `${local}${off >= 0 ? "+" : "-"}${pad(off / 60)}:${pad(off % 60)}`;
+}
+
+/** When Snooze can bring an item back: later today, tomorrow, Monday, in a week. @param {Date} now @returns {[string, string, string][]} */
+export function snoozeTimes(now) {
+  const at = (/** @type {number} */ days, /** @type {number} */ hour) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(hour, 0, 0, 0);
+    return d;
+  };
+  const later = now.getHours() < 15 ? at(0, 18) : new Date(now.getTime() + 3 * 36e5);
+  const toMonday = ((8 - now.getDay()) % 7) || 7;
+  const fmt = (/** @type {Date} */ d) => d.toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return [
+    ["Later today", toRfc(later), fmt(later)],
+    ["Tomorrow", toRfc(at(1, 9)), fmt(at(1, 9))],
+    ["Next week", toRfc(at(toMonday, 9)), fmt(at(toMonday, 9))],
+    ["In a week", toRfc(at(7, 9)), fmt(at(7, 9))],
+  ];
+}

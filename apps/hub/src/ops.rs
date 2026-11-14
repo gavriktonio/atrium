@@ -522,6 +522,18 @@ pub const OPS: &[Op] = &[
     ),
     body(
         op(
+            "inbox.handoff.request",
+            Post,
+            "/v1/inbox/{id}/handoff/request",
+            "inbox:review",
+            Local,
+            Json(s::<HandoffJob>),
+            "Ask a machine (from `handoff.machines`) to hand a suggestion off with the user's comment (`note`): it starts the T3 thread, and the item leaves the Inbox once it has; follow the job with `handoff.jobs.get` or the `handoff.changed` event",
+        ),
+        s::<HandoffJobRequest>,
+    ),
+    body(
+        op(
             "inbox.return",
             Post,
             "/v1/inbox/{id}/return",

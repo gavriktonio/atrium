@@ -300,6 +300,39 @@ impl Handoffs {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Queues the hand-off of an inbox item (ADR 0030): its `task` is
+    /// `inbox:<id>`, `account` the item's or empty.
+    pub fn request_item(
+        &self,
+        item: uuid::Uuid,
+        account: &str,
+        req: &HandoffJobRequest,
+        by: &str,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<i64> {
+        let stored = Stored {
+            model: req.model.clone(),
+            mode: req.mode,
+            note: req.note.clone(),
+            repo: None,
+            t3_tools: req.t3_tools,
+        };
+        let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT INTO handoff_jobs (task, account, machine, request, state, requested_at, requested_by, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?5)",
+            params![
+                format!("{ITEM_PREFIX}{item}"),
+                account,
+                req.machine,
+                serde_json::to_string(&stored)?,
+                ts(now),
+                by
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
     /// Fails jobs that waited too long; answers them (id, machine, task,
     /// account), so their change can be announced.
     pub fn expire(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<(i64, String, String, String)>> {
@@ -433,16 +466,24 @@ impl Handoffs {
     }
 }
 
+/// The `task` of a job that hands off an inbox item.
+pub const ITEM_PREFIX: &str = "inbox:";
+
 fn job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(HandoffJob, String)> {
     let stored: String = r.get(4)?;
     let stored: Stored = serde_json::from_str(&stored).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))
     })?;
     let thread: Option<String> = r.get(8)?;
+    let task: String = r.get(1)?;
+    let item = task
+        .strip_prefix(ITEM_PREFIX)
+        .and_then(|id| id.parse().ok());
     Ok((
         HandoffJob {
             id: r.get(0)?,
-            task_ref: r.get(1)?,
+            task_ref: task,
+            item,
             machine: r.get(2)?,
             machine_label: r.get(3)?,
             model: stored.model,

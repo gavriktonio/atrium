@@ -127,6 +127,19 @@ A T3 project with its own default model uses that instead (T3 → Settings
 the model it runs on. If T3's default is another model, the thread runs on
 that one, the toast warns, and the hub records that model.
 
+## Inbox items
+An inbox item can be handed off too ([ADR 0030](adr/0030-inbox-items.md)):
+**Hand off** on the item, or `H` with it open. The popup has the machine
+and the agent, no mode and no place, and **What should change**. The
+agent works in No project. Its first message has the item's action as
+JSON, where it came from and your comment, and tells it to apply that one
+item, changed as asked, with `atrium inbox complete <id> --set
+field=value`, or to give it back with `atrium inbox return`. The item
+leaves the Inbox once the thread has started (`inbox.handoff`); from
+another device or for another machine it goes through a job
+(`inbox.handoff.request`), whose finish records the thread on the item.
+The toast has **Open in T3**.
+
 ## Open in T3
 The hub keeps the thread of each hand-off (`tasks.handoff`), and every
 task it returns carries the latest one as `thread`. The task pane shows
