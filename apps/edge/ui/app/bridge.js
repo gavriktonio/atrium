@@ -22,6 +22,7 @@
  * @typedef {import("../types/views").StartItemHandoff} StartItemHandoff
  * @typedef {import("../types/views").InboxAction} InboxAction
  * @typedef {import("../types/views").InboxItem} InboxItem
+ * @typedef {import("../types/views").PushNoteRequest} PushNoteRequest
  * @typedef {import("../types/views").SkippedEmail} SkippedEmail
  * @typedef {import("../types/views").HandoffStarted} HandoffStarted
  * @typedef {import("../types/views").HandoffMachines} HandoffMachines
@@ -71,8 +72,8 @@ export const api = {
   skipped: (days) => call("dash_skipped", { days }),
   /** Makes an inbox item from a skipped email. @param {number} id @returns {Promise<InboxItem>} */
   promote: (id) => call("dash_promote", { id }),
-  /** A meeting note's step: push to Notion or process. @param {string} item @param {"push"|"process"} step @returns {Promise<InboxItem>} */
-  noteStep: (item, step) => call("dash_note_step", { item, step }),
+  /** Pushes a meeting note's summary to Notion: to its entry, another one (`meeting`), or a new one (`create`). @param {string} item @param {PushNoteRequest} request @returns {Promise<InboxItem>} */
+  pushNote: (item, request) => call("dash_push_note", { item, request }),
   /** Hands an inbox item off to an agent in T3, here or on another machine (ADR 0030). @param {StartItemHandoff} request @returns {Promise<HandoffStarted>} */
   handoffItem: (request) => call("dash_handoff_item", { request }),
   /** @param {string} text @returns {Promise<string>} */

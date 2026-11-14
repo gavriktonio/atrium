@@ -5,7 +5,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::api::AcceptResponse;
+use crate::api::{AcceptResponse, CreateMeetingRequest, MeetingItem};
 use crate::model::AccountId;
 use crate::suggestion::{Action, FieldGuess, Origin};
 
@@ -62,6 +62,11 @@ pub struct MeetingNote {
     pub note_id: String,
     /// The calendar entry it belongs to (a meeting ref), when one matched.
     pub meeting: Option<String>,
+    /// That entry's title and page, for showing it without the entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_url: Option<String>,
     pub title: String,
     pub started_at: Option<DateTime<Utc>>,
     pub minutes: Option<u32>,
@@ -77,11 +82,62 @@ pub struct MeetingNote {
 #[serde(default)]
 pub struct NoteSteps {
     pub pushed_at: Option<DateTime<Utc>>,
+    /// The Notion page the summary went to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed_to: Option<String>,
     /// Set while an agent is processing the note.
     pub processing_since: Option<DateTime<Utc>>,
     pub processed_at: Option<DateTime<Utc>>,
     /// Items processing added.
     pub made: u32,
+}
+
+/// How long a note without a length is taken to last, in minutes.
+pub const NOTE_MINUTES: u32 = 30;
+
+/// The calendar entry a note was recorded in: the Notion entry its time
+/// overlaps most, words its title shares with the note's breaking ties.
+/// Notes start a little late and run over, so an entry counts when it
+/// overlaps the recording at all. Google entries are left out: the summary
+/// goes to a Notion page.
+pub fn match_meeting<'a>(
+    note: &MeetingNote,
+    entries: &'a [MeetingItem],
+) -> Option<&'a MeetingItem> {
+    let start = note.started_at?;
+    let end =
+        start + chrono::TimeDelta::minutes(i64::from(note.minutes.unwrap_or(NOTE_MINUTES).max(1)));
+    let words = |s: &str| -> std::collections::BTreeSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 2)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let mine = words(&note.title);
+    entries
+        .iter()
+        .filter(|e| !e.all_day && e.meeting_ref.starts_with("notion:"))
+        .filter_map(|e| {
+            let overlap = (e.end.min(end) - e.start.max(start)).num_minutes();
+            let shared = words(&e.title).intersection(&mine).count() as i64;
+            (overlap > 0).then_some((overlap + 10 * shared, e))
+        })
+        .max_by_key(|(score, e)| (*score, std::cmp::Reverse(e.start)))
+        .map(|(_, e)| e)
+}
+
+/// `POST /v1/inbox/{id}/push`: where the note's summary goes. Neither
+/// field: the entry the note matched.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct PushNoteRequest {
+    /// Another Notion entry than the one matched (a meeting ref).
+    pub meeting: Option<String>,
+    /// A new entry in a Notion calendar, for a meeting Notion doesn't have:
+    /// the summary becomes its body. Its `body` and `idempotency_key` are
+    /// the hub's.
+    pub create: Option<CreateMeetingRequest>,
 }
 
 /// The agent thread an item was handed off to.
@@ -313,6 +369,82 @@ pub struct SkipEmailRequest {
 mod tests {
     use super::*;
     use crate::api::UpdateTaskRequest;
+
+    fn entry(r: &str, title: &str, start: &str, end: &str) -> MeetingItem {
+        let start: DateTime<Utc> = start.parse().unwrap();
+        MeetingItem {
+            meeting_ref: r.into(),
+            title: title.into(),
+            start,
+            end: end.parse().unwrap(),
+            all_day: false,
+            start_date: start.date_naive(),
+            end_date: start.date_naive(),
+            kind: None,
+            project: None,
+            attendees: vec![],
+            location: None,
+            account: "work".into(),
+            calendar: "notion:work:cal".into(),
+            calendar_name: None,
+            writable: true,
+            repeats: false,
+            url: None,
+            updated_at: start,
+        }
+    }
+
+    #[test]
+    fn a_note_matches_the_notion_entry_it_was_recorded_in() {
+        let entries = [
+            entry(
+                "google:personal:me:x",
+                "XR test",
+                "2026-11-05T12:30:00Z",
+                "2026-11-05T14:30:00Z",
+            ),
+            entry(
+                "notion:work:cal:a",
+                "Pre-test",
+                "2026-11-05T12:30:00Z",
+                "2026-11-05T13:30:00Z",
+            ),
+            entry(
+                "notion:work:cal:b",
+                "Lunch",
+                "2026-11-05T11:00:00Z",
+                "2026-11-05T12:35:00Z",
+            ),
+            entry(
+                "notion:work:cal:c",
+                "Weekly Tech meeting",
+                "2026-11-09T10:00:00Z",
+                "2026-11-09T11:00:00Z",
+            ),
+        ];
+        let note = |title: &str, at: &str, minutes: Option<u32>| MeetingNote {
+            title: title.into(),
+            started_at: Some(at.parse().unwrap()),
+            minutes,
+            ..MeetingNote::default()
+        };
+        // Google entries never match; the longer overlap wins.
+        let n = note("VR integration test", "2026-11-05T12:29:44Z", Some(60));
+        assert_eq!(
+            match_meeting(&n, &entries).unwrap().meeting_ref,
+            "notion:work:cal:a"
+        );
+        // Shared words outweigh a few minutes of overlap.
+        let n = note("Tech weekly", "2026-11-09T10:00:14Z", None);
+        assert_eq!(
+            match_meeting(&n, &entries).unwrap().meeting_ref,
+            "notion:work:cal:c"
+        );
+        assert!(
+            match_meeting(&note("Late call", "2026-11-09T20:00:00Z", None), &entries).is_none()
+        );
+        assert!(match_meeting(&MeetingNote::default(), &entries).is_none());
+    }
 
     #[test]
     fn actions_are_tagged_by_name() {

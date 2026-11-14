@@ -69,7 +69,7 @@ fn may_write_somewhere(p: &Principal) -> Result<()> {
     }
 }
 
-fn item(api: &Api, e: &Event) -> MeetingItem {
+pub(super) fn item(api: &Api, e: &Event) -> MeetingItem {
     let cals = &api.calendars;
     let name = cals.info(&e.source.container).map(|i| i.name);
     MeetingItem::new(e, name, cals.event_writable(e), &api.timezone)
@@ -355,9 +355,9 @@ async fn write(
     let (cals, actor, action) = (api.calendars.clone(), p.name.clone(), w.action());
     let target = match &w {
         CalendarWrite::Create { draft } => draft.target.clone(),
-        CalendarWrite::Update { event, .. } | CalendarWrite::Delete { event } => {
-            Some(event.container.clone())
-        }
+        CalendarWrite::Update { event, .. }
+        | CalendarWrite::Delete { event }
+        | CalendarWrite::AddSection { event, .. } => Some(event.container.clone()),
         _ => None,
     }
     .expect("meeting writes name their calendar");
@@ -484,6 +484,59 @@ async fn writable_entry(api: &Api, p: &Principal, r: &str) -> Result<Event> {
         ));
     }
     Ok(current)
+}
+
+/// Calendar entries the caller may read that overlap `from`..`to`.
+pub(super) fn entries_between(
+    api: &Api,
+    p: &Principal,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<MeetingItem>> {
+    let accounts = p.meeting_accounts(api.calendars.accounts());
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let filter = MeetingFilter {
+        accounts,
+        ends_after: Some(from),
+        starts_before: Some(to),
+        containers: Vec::new(),
+        project: None,
+        kind: None,
+        text: None,
+        limit: None,
+    };
+    let (events, _) = api.calendars.cache().query(&filter)?;
+    Ok(events.iter().map(|e| item(api, e)).collect())
+}
+
+/// Adds a section under `heading` to a Notion entry's page (a meeting
+/// note's summary), through the outbox like any write.
+pub(super) async fn add_section(
+    api: &Api,
+    p: &Principal,
+    r: &str,
+    heading: &str,
+    markdown: &str,
+    key: &str,
+) -> Result<MeetingWriteResult> {
+    let current = writable_entry(api, p, r).await?;
+    if current.source.container.connector != atrium_notion::client::CONNECTOR_ID {
+        return bad("the summary goes to a Notion page: choose an entry from a Notion calendar");
+    }
+    check_text("the summary", &Some(markdown.to_owned()), MAX_BODY)?;
+    write(
+        api,
+        p,
+        CalendarWrite::AddSection {
+            event: current.source,
+            heading: heading.to_owned(),
+            markdown: markdown.to_owned(),
+        },
+        write_key(p, Some(key))?,
+    )
+    .await
 }
 
 pub async fn update_meeting(

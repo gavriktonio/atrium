@@ -13,7 +13,7 @@
 import { html, render, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { api, events, message } from "./bridge.js";
 import { Calendar, MeetingPane, NewMeeting, weekOf } from "./calendar.js";
-import { addDays, isOpen, short, today as localToday } from "./format.js";
+import { addDays, isOpen, isoDate, short, today as localToday } from "./format.js";
 import { Handoff } from "./handoff.js";
 import { Inbox, isSnoozed, ItemPane, shown, timeWords } from "./inbox.js";
 import { Menu } from "./menu.js";
@@ -146,7 +146,7 @@ function App() {
   const [menu, setMenu] = useState(/** @type {MenuReq|null} */ (null));
   const [palette, setPalette] = useState(false);
   const [newTask, setNewTask] = useState(/** @type {Preset|null} */ (null));
-  const [newMeeting, setNewMeeting] = useState(/** @type {{ day?: string }|null} */ (null));
+  const [newMeeting, setNewMeeting] = useState(/** @type {{ day?: string, note?: InboxItem }|null} */ (null));
   // The task the Hand off popup is open for, or `item:<id>` for an inbox item.
   const [handoff, setHandoff] = useState(/** @type {string|null} */ (null));
   // Hand-offs asked of another machine, by job: their task's title.
@@ -155,6 +155,8 @@ function App() {
   const [note, setNote] = useState(/** @type {{ msg: string, bad?: boolean }|null} */ (null));
   const [drafts, setDrafts] = useState(/** @type {Map<string, InboxAction>} */ (new Map()));
   const [edited, setEdited] = useState(/** @type {Map<string, Set<string>>} */ (new Map()));
+  // Where each meeting note goes, when chosen: a Notion entry's ref, or "new".
+  const [noteTo, setNoteTo] = useState(/** @type {Map<string, string>} */ (new Map()));
   const [fresh, setFresh] = useState(/** @type {{ id: string, ref?: string }[]} */ ([]));
   // The task being dragged, so the sidebar greys the projects it cannot go to.
   const [drag, setDrag] = useState(/** @type {string|null} */ (null));
@@ -373,6 +375,11 @@ function App() {
   useEffect(() => {
     if (route.screen === "calendar" || route.screen === "project") for (const mo of months) load(`month:${mo}`);
   }, [route.screen, months.join()]);
+  // The months of the Inbox's meeting notes, for the entries each can go to.
+  const noteMonths = [...new Set((inboxData?.items ?? []).flatMap((x) => (x.note?.started_at ? [isoDate(new Date(x.note.started_at)).slice(0, 7)] : [])))].join();
+  useEffect(() => {
+    if (route.screen === "inbox") for (const mo of noteMonths.split(",").filter(Boolean)) load(`month:${mo}`);
+  }, [route.screen, noteMonths]);
   const monthViews = months.map((mo) => /** @type {CalendarView|null} */ (dataOf(views[`month:${mo}`])));
   /** @param {(MeetingItem[]|undefined)[]} lists */
   const mergeMeetings = (lists) => {
@@ -775,12 +782,25 @@ function App() {
     });
   /** @param {InboxItem} s */
   const wake = (s) => api.snooze(s.id, null).then(() => say("Back in the Inbox"), (e) => say(message(e), true));
-  /** @param {InboxItem} s @param {"push"|"process"} which */
-  const step = (s, which) =>
-    api.noteStep(s.id, which).then(
-      () => say(which === "push" ? "Pushed to Notion" : "Processing: its items show up here"),
+  /** The New entry sheet for a note: a new Notion entry with its summary. @param {InboxItem} s */
+  const addNoteEntry = (s) => setNewMeeting({ day: s.note?.started_at ? isoDate(new Date(s.note.started_at)) : undefined, note: s });
+  /**
+   * A meeting note's steps. Process hands it to an agent; Push sends the
+   * summary to the Notion entry chosen under "Goes to" (the one it matched
+   * unless another was picked), or opens the New entry sheet for "new".
+   * @param {InboxItem} s @param {"push"|"process"} which
+   */
+  const step = (s, which) => {
+    if (which === "process") return ctx.handoffItem?.(s);
+    const n = s.note;
+    const meeting = noteTo.get(s.id) ?? n?.meeting ?? "new";
+    if (meeting === "new") return addNoteEntry(s);
+    const to = allMeetings.find((x) => x.ref === meeting)?.title ?? n?.meeting_title;
+    api.pushNote(s.id, meeting !== n?.meeting ? { meeting } : {}).then(
+      () => say(`Pushed to Notion${to ? `: ${short(to, 30)}` : ""}`),
       (e) => say(message(e), true),
     );
+  };
 
   /**
    * Creates a task, with Undo. A new task shows under "Just added" unless
@@ -882,6 +902,8 @@ function App() {
       setEdited((x) => new Map(x).set(id, new Set([...(x.get(id) ?? []), field])));
     },
     accept, dismiss, snooze, wake, step,
+    noteTo, setNoteTo: (id, to) => setNoteTo((x) => new Map(x).set(id, to)), addNoteEntry,
+    meetings: allMeetings,
     handoffItem: (s) => {
       setMenu(null);
       setPalette(false);
@@ -951,7 +973,7 @@ function App() {
           : k === "e" ? () => dismiss(s)
           : k === "s" ? () => snooze(s, /** @type {HTMLElement} */ (document.querySelector(".detail .actions .ib") ?? document.querySelector(`[data-row="sugg:${s.id}"] .actions .ib`) ?? el))
           : note && k === "p" && !s.steps?.pushed_at ? () => step(s, "push")
-          : note && k === "r" && !s.steps?.processed_at ? () => step(s, "process")
+          : note && k === "r" && !s.steps?.processed_at && !s.steps?.processing_since ? () => step(s, "process")
           : !note && k === "enter" ? () => accept(s)
           : !note && k === "h" ? () => ctx.handoffItem?.(s)
           : null;
@@ -1160,17 +1182,18 @@ function App() {
       }} />`}
     ${handoffItem && html`<${Handoff} key=${handoffItem.id} item=${handoffItem} ctx=${ctx} onClose=${() => setHandoff(null)}
       onStarted=${(/** @type {import("../types/views").HandoffStarted} */ s) => {
-        leave(handoffItem);
+        // A note stays, being processed; a suggestion leaves.
+        if (handoffItem.kind !== "meeting_note") leave(handoffItem);
         if (s.job != null) {
           handoffJobs.current.set(s.job, handoffItem.title);
           say(`Sent to ${s.machine ?? "the other machine"}: ${short(handoffItem.title, 30)}`);
         } else if (s.warning) say(`Started in T3, but ${s.warning}`, true);
         else {
           const link = s.link;
-          act(`Handed off: ${short(handoffItem.title, 30)}`, null, link ? { action: { label: "Open in T3", run: () => api.openUrl(link).catch((e) => say(message(e), true)) } } : {});
+          act(`${handoffItem.kind === "meeting_note" ? "Processing" : "Handed off"}: ${short(handoffItem.title, 30)}`, null, link ? { action: { label: "Open in T3", run: () => api.openUrl(link).catch((e) => say(message(e), true)) } } : {});
         }
       }} />`}
-    ${newMeeting && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx} day=${newMeeting.day} onClose=${() => setNewMeeting(null)} onAdded=${meetingAdded} />`}
+    ${newMeeting && html`<${NewMeeting} calendars=${calendarData?.calendars ?? []} ctx=${ctx} day=${newMeeting.day} note=${newMeeting.note} onClose=${() => setNewMeeting(null)} onAdded=${meetingAdded} />`}
     ${menu && html`<${Menu} key=${`${menu.kind}:${menu.ref ?? ""}`} req=${menu} ctx=${ctx} onClose=${closeMenu} />`}
     ${noteEl}${toastEl}`;
 

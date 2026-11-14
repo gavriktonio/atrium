@@ -815,3 +815,241 @@ async fn a_pass_that_would_empty_the_calendar_is_refused() {
     let r = s.api.calendars.project(false, true).await.unwrap();
     assert_eq!(r.deletes, 12);
 }
+
+#[tokio::test]
+async fn meeting_notes_find_their_notion_entry_and_push_under_ai_summary() {
+    let s = setup().await;
+    s.sync().await;
+    // The standup's page has a template's "AI Summary" heading.
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/blocks/{STANDUP}/children")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "has_more": false, "next_cursor": null, "results": [
+                { "object": "block", "id": "h0000000-0000-4000-8000-000000000001", "type": "heading_2",
+                  "has_children": false, "heading_2": { "rich_text": [{ "plain_text": "AI Summary" }] } },
+                { "object": "block", "id": "h0000000-0000-4000-8000-000000000002", "type": "paragraph",
+                  "has_children": false, "paragraph": { "rich_text": [{ "plain_text": "Agenda" }] } }
+            ]
+        })))
+        .mount(&s.notion)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/blocks/{STANDUP}/children")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "has_more": false, "next_cursor": null, "results": []
+        })))
+        .mount(&s.notion)
+        .await;
+    let tomorrow = day(1);
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/pages/{STANDUP}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            STANDUP,
+            "Standup",
+            json!({ "start": format!("{tomorrow}T10:00:00.000"), "end": format!("{tomorrow}T10:15:00.000"), "time_zone": "Europe/Amsterdam" }),
+            "Meeting",
+        )))
+        .mount(&s.notion)
+        .await;
+    let watcher = s.token("watcher", &["inbox:add", "meetings:read"]);
+    let me = s.token(
+        "atrium-app",
+        &[
+            "inbox:review",
+            "tasks:read",
+            "meetings:read",
+            "meetings:write:work",
+        ],
+    );
+    let note = |id: &str, title: &str, at: chrono::DateTime<Utc>, summary: &str| {
+        json!({ "idempotency_key": format!("openwhispr:{id}"), "note": {
+            "note_id": id, "title": title, "started_at": utc_text(at), "minutes": 14,
+            "summary": summary } })
+    };
+
+    // Recorded a minute into the standup: it finds the Notion entry.
+    let (status, item) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &watcher,
+            Some(note("n1", "Daily sync", amsterdam(1, 10, 1), "- Ship it")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{item}");
+    let standup = meeting_ref(&SourceRef {
+        container: s.cal.clone(),
+        external_id: STANDUP.into(),
+    });
+    assert_eq!(item["note"]["meeting"], standup.as_str());
+    assert_eq!(item["note"]["meeting_title"], "Standup");
+    let id = item["id"].as_str().unwrap().to_owned();
+    // The summary corrected in OpenWhispr follows until it is pushed.
+    let (_, item) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &watcher,
+            Some(note(
+                "n1",
+                "Daily sync",
+                amsterdam(1, 10, 1),
+                "- Ship it on Friday",
+            )),
+        )
+        .await;
+    assert_eq!(item["id"], id.as_str());
+    assert_eq!(item["note"]["summary"], "- Ship it on Friday");
+
+    let (status, pushed) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/push"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{pushed}");
+    assert!(pushed["steps"]["pushed_at"].is_string(), "{pushed}");
+    assert_eq!(pushed["state"], "ready", "processing is still to do");
+    let appended: Vec<Value> = s
+        .notion
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.method.as_str() == "PATCH" && r.url.path() == format!("/v1/blocks/{STANDUP}/children")
+        })
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(appended.len(), 1);
+    assert_eq!(appended[0]["after"], "h0000000-0000-4000-8000-000000000001");
+    assert_eq!(appended[0]["children"][0]["type"], "bulleted_list_item");
+    assert_eq!(s.audited()["actor"], "atrium-app");
+    // Pushed: later edits in OpenWhispr stay there.
+    let (_, item) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &watcher,
+            Some(note("n1", "Daily sync", amsterdam(1, 10, 1), "- Changed")),
+        )
+        .await;
+    assert_eq!(item["note"]["summary"], "- Ship it on Friday");
+
+    // Processing: an agent's thread, the items it adds, then complete.
+    let (status, p) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/process"),
+            &me,
+            Some(json!({ "comment": "", "thread_id": "t1" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert!(p["steps"]["processing_since"].is_string(), "{p}");
+    assert_eq!(p["state"], "ready");
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/process"),
+            &me,
+            Some(json!({ "comment": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "already being processed");
+    let agent = s.token("claude", &["inbox:add", "tasks:read"]);
+    let (status, added) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &agent,
+            Some(
+                json!({ "source": { "kind": "meeting", "note_id": "n1" }, "source_key": "note:n1",
+                         "action": { "action": "create_event", "title": "Retro",
+                                     "calendar": database_ref(&s.cal), "date": day(5) } }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let (status, done) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/complete"),
+            &agent,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["item"]["steps"]["made"], 1);
+    assert_eq!(done["item"]["state"], "done", "pushed and processed");
+
+    // A meeting Notion doesn't have: Push asks where, then adds an entry.
+    let (_, lone) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &watcher,
+            Some(note(
+                "n2",
+                "Call with the plumber",
+                amsterdam(2, 7, 0),
+                "Fix the tap",
+            )),
+        )
+        .await;
+    assert!(lone["note"]["meeting"].is_null(), "{lone}");
+    let lone = lone["id"].as_str().unwrap().to_owned();
+    let (status, r) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{lone}/push"),
+            &me,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{r}");
+    let (status, r) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{lone}/push"),
+            &me,
+            Some(json!({ "create": { "calendar": database_ref(&s.shown) } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "only Notion: {r}");
+    let (status, r) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{lone}/push"),
+            &me,
+            Some(json!({ "create": { "calendar": database_ref(&s.cal), "kind": "meeting" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    assert!(r["steps"]["pushed_at"].is_string(), "{r}");
+    assert_eq!(
+        r["note"]["meeting_title"], "Design review",
+        "the created entry"
+    );
+    let created: Vec<Value> = s
+        .notion
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/v1/pages")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    let sent = created.last().unwrap();
+    assert_eq!(
+        sent["properties"]["Name"]["title"][0]["text"]["content"],
+        "Call with the plumber"
+    );
+    assert_eq!(sent["children"][0]["type"], "heading_2");
+    assert_eq!(
+        sent["properties"]["Date"]["date"]["start"],
+        format!("{}T07:00:00", day(2))
+    );
+}

@@ -60,6 +60,7 @@
   - [0028 Task dependencies](adr/0028-task-dependencies.md)
   - [0029 Task order and finished tasks](adr/0029-task-order-and-finished-tasks.md)
   - [0030 Inbox items](adr/0030-inbox-items.md)
+  - [0031 Meeting notes](adr/0031-meeting-notes.md)
 - [Open questions](open-questions.md)
 
 # Background

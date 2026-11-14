@@ -1062,6 +1062,47 @@ impl NotionConnector {
             .ok_or_else(|| Error::connector(CONNECTOR_ID, "the entry has no date after the update"))
     }
 
+    /// Adds `markdown` under the heading `heading` on a calendar entry's
+    /// page: right below it when the page has that heading (a template's
+    /// "AI Summary"), else at the end with the heading first. Once only: a
+    /// page whose blocks already hold the text's first block is left alone,
+    /// so a retried write doesn't add it twice.
+    pub async fn add_section(
+        &self,
+        source: &SourceRef,
+        heading: &str,
+        markdown: &str,
+    ) -> Result<()> {
+        use crate::body;
+        self.ensure_writable(&source.container.account)?;
+        self.event_mapper(&source.container).await?;
+        let client = self.client(&source.container.account)?;
+        let nodes = body::limit_depth(body::parse(markdown), body::MAX_DEPTH);
+        let Some(first) = nodes.first() else {
+            return Ok(());
+        };
+        let first_text: String = first.text.iter().map(|r| r.text.as_str()).collect();
+        let blocks = client
+            .block_children_up_to(&source.external_id, body::MAX_BLOCKS)
+            .await?;
+        if !first_text.trim().is_empty()
+            && blocks.iter().any(|b| b.text().trim() == first_text.trim())
+        {
+            return Ok(());
+        }
+        let under = blocks.iter().find(|b| {
+            b.kind.starts_with("heading_") && b.text().trim().eq_ignore_ascii_case(heading)
+        });
+        match under {
+            Some(h) => insert_blocks(client, &source.external_id, Some(&h.id), &nodes).await,
+            None => {
+                let mut all = body::parse(&format!("## {heading}"));
+                all.extend(nodes);
+                insert_blocks(client, &source.external_id, None, &all).await
+            }
+        }
+    }
+
     /// Moves a calendar entry's page to the trash (it can be restored in
     /// Notion). A page that is already gone counts as deleted.
     pub async fn delete_event(&self, source: &SourceRef) -> Result<()> {

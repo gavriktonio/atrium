@@ -15,9 +15,9 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
-| Status | macOS capture, form, offline queue, links, the redesigned dashboard and Start chat (T3) done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
+| Status | macOS capture, form, offline queue, links, the redesigned dashboard, Start chat (T3) and the OpenWhispr watcher done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
 ## Crates
 
@@ -161,8 +161,20 @@ Calendar merges the month views it shows.
   pane's edits (`dash_accept` with the edited action); Hand off opens the
   hand-off popup with *What should change* (`dash_handoff_item`); Dismiss
   and Snooze (`dash_dismiss`, `dash_snooze`) have Undo. A meeting note
-  has Push to Notion and Process (`dash_note_step`), each ticked once
-  done. Snoozed items sit in a folded section at the bottom and don't
+  has a *Goes to* picker, on the card and in the pane, and Push to
+  Notion (`dash_push_note`) and Process, each ticked once done
+  ([ADR 0031](../adr/0031-meeting-notes.md)). The picker lists the
+  Notion entries that day, the matched one chosen, and *Create a new
+  calendar entry* (chosen when nothing matched); the choice is kept on
+  the device until the note is pushed. Push goes to the chosen entry.
+  *Create a new calendar entry* opens the New entry sheet filled from
+  the note, to name it and choose its calendar, time, kind and project
+  (Notion calendars only); adding it pushes the note. With nothing
+  matched the button reads Add to Notion and opens the same sheet. The pane shows the
+  summary formatted (headings, lists, bold), under *Where it came from*;
+  the card a one-line preview. Process opens the hand-off popup
+  with *Anything to look out for*; the note stays, "Processing…", until
+  the agent completes it. Snoozed items sit in a folded section at the bottom and don't
   count. The Skipped log (`dash_skipped`, `dash_promote`) is reached from
   the bottom of the list. Keys: ↵ accept, H hand off, E dismiss, S
   snooze, P push, R process.
@@ -206,7 +218,7 @@ Calendar merges the month views it shows.
 
 ### The app's settings
 `edge.yaml` (the hotkeys, how much text a capture reads, Start chat, the
-hand-off folders, the hub address) is read and saved with `dash_settings` and
+hand-off folders, the meeting-note watcher, the hub address) is read and saved with `dash_settings` and
 `dash_save_settings`, from Settings → Capture and keys and Connection. A
 save is validated, written, and applied at once: the hotkeys are
 registered again (the old ones come back if a new one is taken) and the
@@ -450,6 +462,27 @@ given text, and `atrium://review` for the next pending suggestion.
 `atrium://chat` and `atrium://chat?text=…` open [Start chat](../chat.md)
 instead of the task form. On
 Android, `atrium://capture?text=…` becomes a quick add.
+
+## Meeting notes from OpenWhispr
+
+On the desktop the app watches OpenWhispr's database
+(`client/src/openwhispr.rs`, [ADR 0031](../adr/0031-meeting-notes.md)):
+
+- Every minute it opens the database read-only and reads the notes that
+  have a transcript and a summary and aren't deleted, those from before
+  the app ran too.
+- Each new or edited note goes to `inbox.add` as a meeting note, keyed
+  `openwhispr:<note>`; `openwhispr-seen.json` in the app's data folder
+  remembers which version went. The hub matches its Notion entry and
+  refreshes the item with each edit until it is pushed.
+- `meeting_notes` in `edge.yaml` (Settings → Capture and keys → Meeting
+  notes) turns it off or points at another database. Without the
+  database, as on a machine without OpenWhispr, it does nothing; a
+  database that isn't shaped like OpenWhispr's is logged once and left
+  alone.
+- `cargo run -p atrium-edge-client --example openwhispr` reads the
+  database the same way and prints the Notion entry each note matches,
+  from the hub's `meetings.list`, without adding anything.
 
 ## What capture can read
 

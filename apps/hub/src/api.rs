@@ -38,8 +38,8 @@ use atrium_core::api::{
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, InboxListQuery, ItemKind, ItemState, ReturnItemRequest,
-    SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
+    InboxHandoffRequest, InboxItem, InboxListQuery, ItemKind, ItemState, PushNoteRequest,
+    ReturnItemRequest, SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::model::{Task, TaskDraft};
 use atrium_core::suggestion::{Action, Origin, Suggestion};
@@ -218,7 +218,6 @@ impl From<service::Error> for ApiErr {
             E::NotFound(_) => StatusCode::NOT_FOUND,
             E::Conflict(_) => StatusCode::CONFLICT,
             E::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            E::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             E::Internal(e) => {
                 tracing::error!(error = %e, "api error");
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -804,16 +803,24 @@ async fn push_note(
     State(api): State<Arc<Api>>,
     caller: Principal,
     Path(id): Path<Uuid>,
+    req: Result<Json<PushNoteRequest>, JsonRejection>,
 ) -> ApiResult<InboxItem> {
-    Ok(Json(service::inbox::push_note(&api, &caller, id)?))
+    let req = req?.0;
+    Ok(Json(
+        service::inbox::push_note(&api, &caller, id, req).await?,
+    ))
 }
 
 async fn process_note(
     State(api): State<Arc<Api>>,
     caller: Principal,
     Path(id): Path<Uuid>,
+    req: Result<Json<InboxHandoffRequest>, JsonRejection>,
 ) -> ApiResult<InboxItem> {
-    Ok(Json(service::inbox::process_note(&api, &caller, id)?))
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::process_note(&api, &caller, id, req)).await?,
+    ))
 }
 
 async fn list_skipped(

@@ -705,7 +705,8 @@ enum InboxCommand {
     },
     /// Apply an item handed off to you, with the changes the user asked
     /// for, and nothing else. `--set due=2026-11-24` changes one field of
-    /// its action (of `change` for a task change).
+    /// its action (of `change` for a task change). A meeting note you
+    /// processed is completed as it is, once its items are added.
     Complete {
         id: Uuid,
         /// `field=value`, read as JSON when it parses; repeat for several.

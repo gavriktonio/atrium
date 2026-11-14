@@ -2077,6 +2077,19 @@
               "null"
             ]
           },
+          "meeting_title": {
+            "description": "That entry's title and page, for showing it without the entry.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meeting_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "minutes": {
             "default": null,
             "format": "uint32",
@@ -2183,6 +2196,13 @@
           "pushed_at": {
             "default": null,
             "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pushed_to": {
+            "description": "The Notion page the summary went to.",
             "type": [
               "string",
               "null"
@@ -2592,6 +2612,32 @@
           "type",
           "writable"
         ],
+        "type": "object"
+      },
+      "PushNoteRequest": {
+        "description": "`POST /v1/inbox/{id}/push`: where the note's summary goes. Neither\nfield: the entry the note matched.",
+        "properties": {
+          "create": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreateMeetingRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A new entry in a Notion calendar, for a meeting Notion doesn't have:\nthe summary becomes its body. Its `body` and `idempotency_key` are\nthe hub's."
+          },
+          "meeting": {
+            "default": null,
+            "description": "Another Notion entry than the one matched (a meeting ref).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "ReturnItemRequest": {
@@ -5156,7 +5202,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Apply an item handed off to you, with the changes the user asked for in their comment; nothing else",
+        "summary": "Apply an item handed off to you, with the changes the user asked for in their comment; nothing else. A meeting note you processed is completed without an action, once its items are added",
         "tags": [
           "inbox"
         ],
@@ -5258,7 +5304,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it",
+        "summary": "Record the agent thread a suggestion was handed off to, with the user's comment: it leaves the Inbox until the agent completes or returns it. On a meeting note, the same as `inbox.process_note`",
         "tags": [
           "inbox"
         ],
@@ -5338,6 +5384,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InboxHandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -5360,7 +5416,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Have an agent read a meeting note and add one item per action it finds (comes with Meeting notes: 501 until then)",
+        "summary": "Record the agent thread processing a meeting note: the agent adds one item per action under the note, then completes it with `inbox.complete` (or returns it)",
         "tags": [
           "inbox"
         ],
@@ -5384,6 +5440,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushNoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -5406,7 +5472,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Push a meeting note's summary to Notion, under AI Summary (comes with Meeting notes: 501 until then)",
+        "summary": "Push a meeting note's summary to Notion, under AI Summary: on the entry it matched, another one, or a new entry for a meeting Notion doesn't have (through the outbox)",
         "tags": [
           "inbox"
         ],

@@ -13,9 +13,9 @@ view where entries can be created, changed and deleted.
 |---|---|
 | Code | [`connectors/google`](../../connectors/google/) (`atrium-google`), [`connectors/notion/src/engine/events.rs`](../../connectors/notion/src/engine/events.rs), [`apps/hub/src/calendar.rs`](../../apps/hub/src/calendar.rs), [`apps/hub/src/meetings.rs`](../../apps/hub/src/meetings.rs), [`apps/hub/src/service/meetings.rs`](../../apps/hub/src/service/meetings.rs) |
 | Track | M5 (meetings) |
-| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection |
+| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes |
 | Operations | `meetings.list`, `meetings.get`, `meetings.create`, `meetings.update`, `meetings.delete`, `calendar.status` |
-| Status | Reads, writes, projection, CLI, MCP and the app's Calendar done; the OpenWhispr meeting flow (M5) open |
+| Status | Reads, writes, projection, CLI, MCP, the app's Calendar and the OpenWhispr meeting notes done |
 
 ## How it fits together
 
@@ -154,6 +154,41 @@ sequenceDiagram
   cause is understood.
 - **Changing the target calendar** starts over: the old calendar's events
   are left where they are.
+
+## Meeting notes
+
+OpenWhispr's notes reach Notion through the Inbox
+([ADR 0031](../adr/0031-meeting-notes.md)):
+
+```mermaid
+sequenceDiagram
+  participant W as OpenWhispr (read-only)
+  participant A as Atrium app (watcher)
+  participant H as Hub
+  participant N as Notion calendar page
+  A->>W: finished notes, every minute
+  A->>H: inbox.add (note), again after each edit
+  H->>H: match the Notion entry the recording overlaps
+  Note over H: the note waits in the Inbox
+  H->>N: Push: summary under "AI Summary" (meeting.add_section), or a new entry (meeting.create)
+  H-->>A: Process: hand-off to an agent, one item per action, then inbox.complete
+```
+
+- **The match:** among the Notion entries the caller may read, the one the
+  recording (start plus length, 30 minutes when unknown) overlaps most;
+  words shared with the note's title break ties. Google entries never
+  match.
+- **Push** (`inbox.push_note`) writes to the matched entry, to another
+  (`meeting`), or creates one (`create`: a Notion calendar, the title,
+  time, project and kind). On an existing page the summary goes right
+  below an "AI Summary" heading if the page has one, else at the end under
+  a new one. Like any calendar write it goes through the outbox, and a
+  page that already holds the summary is left alone. It needs
+  `inbox:review` and `meetings:write:<account>`.
+- **Process** (`inbox.process_note`, or `inbox.handoff` on a note) records
+  the agent's thread; the agent adds items under the note's source key
+  and completes the note with `inbox.complete`. Pushed and processed, the
+  note is done.
 
 ## Access
 

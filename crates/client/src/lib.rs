@@ -21,8 +21,8 @@ use atrium_core::api::{
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, InboxListQuery, ReturnItemRequest, SkipEmailRequest,
-    SkippedEmail, SkippedQuery, SnoozeRequest,
+    InboxHandoffRequest, InboxItem, InboxListQuery, PushNoteRequest, ReturnItemRequest,
+    SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Suggestion, SuggestionStatus};
@@ -460,15 +460,13 @@ impl HubClient {
     }
 
     /// `inbox.push_note`
-    pub async fn push_note(&self, id: Uuid) -> Result<InboxItem> {
-        self.call::<(), (), _>(Method::POST, &format!("/v1/inbox/{id}/push"), None, None)
-            .await
+    pub async fn push_note(&self, id: Uuid, req: &PushNoteRequest) -> Result<InboxItem> {
+        self.post(&format!("/v1/inbox/{id}/push"), req).await
     }
 
-    /// `inbox.process_note`
-    pub async fn process_note(&self, id: Uuid) -> Result<InboxItem> {
-        self.call::<(), (), _>(Method::POST, &format!("/v1/inbox/{id}/process"), None, None)
-            .await
+    /// `inbox.process_note`: records the thread an agent processes it in.
+    pub async fn process_note(&self, id: Uuid, req: &InboxHandoffRequest) -> Result<InboxItem> {
+        self.post(&format!("/v1/inbox/{id}/process"), req).await
     }
 
     /// `inbox.skipped`

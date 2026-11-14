@@ -89,6 +89,13 @@ pub enum CalendarWrite {
     Delete {
         event: SourceRef,
     },
+    /// Adds a section to a Notion entry's page: a meeting note's summary
+    /// under "AI Summary" (ADR 0030).
+    AddSection {
+        event: SourceRef,
+        heading: String,
+        markdown: String,
+    },
     /// Writes the projected copy of a Notion entry.
     Project {
         calendar: String,
@@ -110,6 +117,7 @@ impl CalendarWrite {
             Self::Create { .. } => "meeting.create",
             Self::Update { .. } => "meeting.update",
             Self::Delete { .. } => "meeting.delete",
+            Self::AddSection { .. } => "meeting.add_section",
             Self::Project { .. } => "calendar.upsert",
             Self::Unproject { .. } => "calendar.delete",
         }
@@ -119,7 +127,9 @@ impl CalendarWrite {
     fn target(&self, google_account: Option<&str>) -> Option<ContainerRef> {
         match self {
             Self::Create { draft } => draft.target.clone(),
-            Self::Update { event, .. } | Self::Delete { event } => Some(event.container.clone()),
+            Self::Update { event, .. }
+            | Self::Delete { event }
+            | Self::AddSection { event, .. } => Some(event.container.clone()),
             Self::Project { calendar, .. } | Self::Unproject { calendar, .. } => google_account
                 .map(|a| ContainerRef {
                     connector: atrium_google::CONNECTOR_ID.into(),
@@ -768,9 +778,9 @@ impl Calendars {
                     _ => String::new(),
                 };
                 let ext = match &write {
-                    CalendarWrite::Update { event, .. } | CalendarWrite::Delete { event } => {
-                        event.external_id.clone()
-                    }
+                    CalendarWrite::Update { event, .. }
+                    | CalendarWrite::Delete { event }
+                    | CalendarWrite::AddSection { event, .. } => event.external_id.clone(),
                     CalendarWrite::Project { id, .. } | CalendarWrite::Unproject { id, .. } => {
                         id.clone()
                     }
@@ -890,6 +900,14 @@ impl Calendars {
                     notion.delete_event(event).await?;
                     None
                 }
+                CalendarWrite::AddSection {
+                    event,
+                    heading,
+                    markdown,
+                } => {
+                    notion.add_section(event, heading, markdown).await?;
+                    notion.get_event(event).await?
+                }
                 _ => bail!("not a notion write"),
             });
         }
@@ -946,6 +964,7 @@ impl Calendars {
                 g.client.delete_event(cal, id).await?;
                 None
             }
+            CalendarWrite::AddSection { .. } => bail!("sections are added to Notion pages only"),
         })
     }
 

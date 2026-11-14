@@ -144,6 +144,7 @@ need updating or are out of date:
 | wants a task's notes or details, or asks you to add to them | `atrium tasks body <id>`; `atrium tasks update <id> --append "..."` |
 | didn't ask, but you noticed a follow-up, a TODO, an action item, a task to change or a meeting to set up | `atrium inbox add task`, `change` or `event`: one item each |
 | handed an inbox item off to you | `atrium inbox get <id>`, then `atrium inbox complete <id>` with the changes in its comment, or `atrium inbox return` |
+| asks you to process a meeting note | one `atrium inbox add ... --source-key note:<note_id>` per action, then `atrium inbox complete <id>` with no changes |
 | wants background on a project | `atrium search` |
 | asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
 | asks you to schedule, move or cancel something | `atrium calendars` for the calendar, then `atrium meetings create`, `update` or `delete` |
@@ -160,6 +161,11 @@ need updating or are out of date:
   (`handoff.comment`). Apply exactly that with `atrium inbox complete`,
   and nothing else; if you can't, `atrium inbox return` with the reason.
   Never accept, dismiss or snooze items: those are the user's.
+- A meeting note handed to you is processed, not applied: add one item per
+  action the meeting asks of the user, with the note's `--source-key`
+  (`note:<note_id>`), checking existing tasks first so a change isn't a
+  duplicate. Then `atrium inbox complete <id>` ticks it processed. Pushing
+  the summary to Notion is the user's step.
 
 ## Rules
 

@@ -3029,10 +3029,16 @@ async fn meeting_notes_and_skipped_email_come_into_the_inbox() {
     assert_eq!(note["source_key"], "note:n1");
     assert_eq!(note["steps"]["made"], 0);
     let id = note["id"].as_str().unwrap();
+    // No calendar entry matches it, and this token reads no calendars.
     let (status, _) = s
-        .call("POST", &format!("/v1/inbox/{id}/push"), &me, None)
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/push"),
+            &me,
+            Some(json!({})),
+        )
         .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(status, StatusCode::CONFLICT);
     let (status, _) = s
         .call(
             "POST",
@@ -3042,7 +3048,8 @@ async fn meeting_notes_and_skipped_email_come_into_the_inbox() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = s
+    // Handing a note off is processing it: it stays in the Inbox.
+    let (status, body) = s
         .call(
             "POST",
             &format!("/v1/inbox/{id}/handoff"),
@@ -3050,7 +3057,21 @@ async fn meeting_notes_and_skipped_email_come_into_the_inbox() {
             Some(json!({})),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "ready");
+    assert!(body["steps"]["processing_since"].is_string(), "{body}");
+    let agent = s.token("claude", &["inbox:add", "tasks:read"]);
+    let (status, body) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/return"),
+            &agent,
+            Some(json!({ "reason": "cannot read the note" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["steps"]["processing_since"].is_null(), "{body}");
+    assert_eq!(body["returned"], "cannot read the note");
 
     let skip = json!({ "account": "personal", "message_id": "m9", "from": "Bank",
                        "subject": "Your statement is ready", "reason": "notification" });

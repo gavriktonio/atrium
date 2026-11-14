@@ -4,6 +4,7 @@ Status: Accepted (2026-11-14). Builds on [0010](0010-api-access-and-mcp.md),
 [0012](0012-connection-layer-and-code-mode.md), [0016](0016-calendars-and-google-projection.md),
 [0018](0018-dashboard-redesign.md) and [0025](0025-hand-off-to-other-machines.md).
 Amends the suggestions of [0009](0009-cross-platform-edge-app.md).
+Amended by [0031](0031-meeting-notes.md) (meeting notes).
 
 ## Context
 The Inbox shows *suggestions*: a task draft from a capture or an agent,

@@ -5,7 +5,7 @@
 //! popup's (`chat:`).
 
 use atrium_core::api::{HandoffPlace, TaskBody, TaskItem};
-use atrium_core::inbox::InboxItem;
+use atrium_core::inbox::{InboxItem, MeetingNote};
 use atrium_core::suggestion::{Action, Origin};
 use serde::{Deserialize, Serialize};
 
@@ -412,6 +412,9 @@ fn item_source(source: &Origin) -> String {
 /// comment: the item, where it came from, what to change, and to apply
 /// only that with `atrium inbox complete`.
 pub fn item_message(item: &InboxItem, comment: &str) -> String {
+    if let Some(note) = &item.note {
+        return note_message(item, note, comment);
+    }
     let id = item.id;
     let title = item.title.trim();
     let kind = item
@@ -444,6 +447,54 @@ pub fn item_message(item: &InboxItem, comment: &str) -> String {
          - When you write to me about a task, name it by its title, linked to its Notion page (the `url` from `atrium tasks get`), not by its key.\n\
          \n## When it's finished\n\
          When `atrium inbox complete` answers with the item `done`, tell me in one line what was written, with its link (`write.url`).\n"
+    ));
+    out
+}
+
+/// The first message of a thread processing a meeting note: read it, add
+/// one inbox item per action under the note, then complete it.
+fn note_message(item: &InboxItem, note: &MeetingNote, comment: &str) -> String {
+    let id = item.id;
+    let key = &item.source_key;
+    let mut about = vec![];
+    if let Some(t) = note.started_at {
+        about.push(format!("recorded {}", t.format("%Y-%m-%d %H:%M UTC")));
+    }
+    if let Some(m) = note.minutes {
+        about.push(format!("{m} min"));
+    }
+    if !note.people.is_empty() {
+        about.push(format!("with {}", note.people.join(", ")));
+    }
+    if let (Some(t), Some(u)) = (&note.meeting_title, &note.meeting_url) {
+        about.push(format!("the calendar entry is [{t}]({u})"));
+    }
+    let mut out = format!(
+        "A meeting note in my Atrium Inbox is yours to process: “{}”. Its id is `{id}`.\n\n{}\n\n## The summary\n{}\n",
+        item.title.trim(),
+        if about.is_empty() {
+            String::new()
+        } else {
+            format!("{}.", about.join(", "))
+        },
+        note.summary.trim()
+    );
+    if !comment.trim().is_empty() {
+        out.push_str(&format!(
+            "\n## What I want you to look out for\n{}\n",
+            comment.trim()
+        ));
+    }
+    out.push_str(&format!(
+        "\n## How to work\n\
+         - Find what the meeting asks of me: things to do, changes to tasks I have, meetings to plan. Check what exists first (`atrium tasks list`, `atrium meetings list`), so a change to an existing task becomes a change, not a duplicate.\n\
+         - Add one inbox item per action with `--source-key {key}`, so they show under this note: `atrium inbox add task|change|event ... --source-key {key}`. One item, one action; leave out what is only information.\n\
+         - Don't write anything to Notion or the calendar yourself: I decide on each item in the Inbox.\n\
+         - The whole transcript is in OpenWhispr on my Mac (note `{}`), if the summary isn't enough; read it, never change it.\n\
+         - If something is unclear, ask me here. If the note can't be processed, run `atrium inbox return {id} --reason \"...\"`.\n\
+         \n## When it's finished\n\
+         Run `atrium inbox complete {id}` (no changes): the note is ticked as processed. Then tell me in a few lines which items you added.\n",
+        note.note_id
     ));
     out
 }
@@ -571,6 +622,59 @@ mod tests {
             item_title(&item),
             "Inbox: Reply to Lena about the Q3 VAT return"
         );
+    }
+
+    #[test]
+    fn a_meeting_note_is_handed_off_to_be_processed_into_items() {
+        use atrium_core::inbox::{ItemKind, ItemState};
+        let item = InboxItem {
+            id: uuid::Uuid::nil(),
+            kind: ItemKind::MeetingNote,
+            title: "Harbor weekly".into(),
+            action: None,
+            note: Some(MeetingNote {
+                note_id: "b5277eb5".into(),
+                meeting_title: Some("Weekly sync".into()),
+                meeting_url: Some("https://www.notion.so/abc".into()),
+                title: "Harbor weekly".into(),
+                minutes: Some(30),
+                people: vec!["Sam".into()],
+                summary: "- Sam sends the berth prices by Friday".into(),
+                ..MeetingNote::default()
+            }),
+            source: Origin::Meeting {
+                note_id: "b5277eb5".into(),
+                event_id: None,
+            },
+            source_key: "note:b5277eb5".into(),
+            guesses: vec![],
+            state: ItemState::Ready,
+            snoozed_until: None,
+            steps: None,
+            handoff: None,
+            returned: None,
+            account: None,
+            added_by: "edge".into(),
+            created_at: "2026-11-14T10:00:00Z".parse().unwrap(),
+            decided_at: None,
+            decided_by: None,
+            result: None,
+        };
+        let m = item_message(&item, "");
+        let id = uuid::Uuid::nil();
+        assert!(
+            m.contains(
+                "30 min, with Sam, the calendar entry is [Weekly sync](https://www.notion.so/abc)."
+            ),
+            "{m}"
+        );
+        assert!(m.contains("- Sam sends the berth prices by Friday"), "{m}");
+        assert!(m.contains("--source-key note:b5277eb5"), "{m}");
+        assert!(
+            m.contains(&format!("Run `atrium inbox complete {id}` (no changes)")),
+            "{m}"
+        );
+        assert!(!m.contains("look out for"), "{m}");
     }
 
     #[test]

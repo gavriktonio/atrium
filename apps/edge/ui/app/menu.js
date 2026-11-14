@@ -3,11 +3,12 @@
 // and Cancel on the phone. One component draws every menu; `build` says
 // what is in each (a task's row menu, its status, date, priority and
 // people, size and parent task, the list's Filter and Display, the
-// project filter, a project's icon and group, and plain choices). The arrows walk a menu, Enter picks,
+// project filter, a project's icon and group, where a meeting note goes,
+// and plain choices). The arrows walk a menu, Enter picks,
 // Esc closes it and gives the focus back to what opened it.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { addDays, dow, isOpen, parseDate, PRIORITY, short, shortDate, snoozeTimes, STATUS } from "./format.js";
+import { addDays, clock, dow, isOpen, parseDate, PRIORITY, short, shortDate, snoozeTimes, STATUS } from "./format.js";
 import { DUE, focusLabel, idsOf } from "./model.js";
 import { Avatars, chainOf, flagOk, HELD, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf, TOUCH } from "./parts.js";
 import { isParent, SIZES, StatusIcon } from "./sizes.js";
@@ -325,6 +326,16 @@ export function build(req, ctx) {
       const opts = /** @type {[string, string][]} */ (req.options);
       const set = /** @type {(v: string) => void} */ (req.set);
       return { single: true, items: opts.map(([v, l]) => ({ v, l, on: req.value === v, run: () => set(v) })) };
+    }
+    case "n-to": {
+      // Where a meeting note's summary goes (inbox.js GoesTo).
+      const opts = /** @type {{ ref: string, title: string, start?: string }[]} */ (req.options);
+      const set = /** @type {(v: string) => void} */ (req.set);
+      /** @type {Item[]} */
+      const items = opts.map((x) => ({ v: x.ref, l: x.title || "Untitled", ic: ICON.meeting, n: x.start ? clock(x.start) : "", on: req.value === x.ref, run: () => set(x.ref) }));
+      if (opts.length) items.unshift({ head: "Notion entries that day" });
+      items.push({ head: opts.length ? "Or" : "No Notion entry that day" }, { v: "new", l: "Create a new calendar entry", ic: ICON.plus, on: req.value === "new", run: () => set("new") });
+      return { items, single: true, title: "Goes to" };
     }
     case "focus":
       return focusMenu(ctx);

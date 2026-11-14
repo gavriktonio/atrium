@@ -47,6 +47,9 @@ export const SNAV = /** @type {const} */ ([
 const Row = ({ label, desc, children }) =>
   html`<div class="srow"><div class="grow"><b>${label}</b>${desc && html`<span>${desc}</span>`}</div><div class="sctl">${children}</div></div>`;
 
+/** Where OpenWhispr keeps its notes on a Mac (`meeting_notes.db`'s default). */
+const OPENWHISPR_DB = "~/Library/Application Support/open-whispr/transcriptions.db";
+
 /** @param {{ on: boolean, label: string, set: (v: boolean) => void }} p */
 const Switch = ({ on, label, set }) =>
   html`<button class=${`sw${on ? " on" : ""}`} role="switch" aria-checked=${on} aria-label=${label} onClick=${() => set(!on)}><i></i></button>`;
@@ -377,6 +380,14 @@ function CapturePane({ ctx, info, error, save }) {
       </div>
     </div>
     <${HandoffTargets} ctx=${ctx} s=${s} save=${save} />
+    <h2 class="sh" style="margin-top:30px">Meeting notes</h2>
+    <p class="sp">Finished OpenWhispr notes on this computer come into the Inbox, read-only: correct the summary in OpenWhispr, then push it to Notion or have an agent process it.</p>
+    <${Row} label="Bring OpenWhispr notes into the Inbox">
+      <${Switch} on=${s.meeting_notes?.enabled !== false} label="OpenWhispr notes" set=${(/** @type {boolean} */ v) =>
+        save((d) => (d.meeting_notes = { db: d.meeting_notes?.db ?? OPENWHISPR_DB, enabled: v }), v ? "OpenWhispr notes come into the Inbox" : "OpenWhispr notes stay out of the Inbox")} /><//>
+    <${Row} label="OpenWhispr's database" desc="Where OpenWhispr keeps its notes; ~/ is your home folder.">
+      <${Commit} id="openwhispr-db" value=${s.meeting_notes?.db ?? OPENWHISPR_DB} label="OpenWhispr's database" onCommit=${(/** @type {string} */ v) =>
+        v && save((d) => (d.meeting_notes = { enabled: d.meeting_notes?.enabled ?? true, db: v }), "OpenWhispr database changed")} /><//>
     <p class="sp sfile" style="margin-top:14px">Kept in <code>${info.file}</code>.</p>`;
 }
 
