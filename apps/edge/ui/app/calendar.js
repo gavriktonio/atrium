@@ -684,9 +684,9 @@ const hm = (at) => {
 };
 
 /**
- * The New entry sheet. With `note` (a meeting note no Notion entry
- * matched), it adds the meeting to a Notion calendar with the note's
- * summary under "AI Summary", which pushes the note.
+ * The New entry sheet. With `note` (a meeting note, from its Goes to
+ * picker or Push when nothing matched), it adds the meeting to a Notion
+ * calendar with the note's summary under "AI Summary", which pushes it.
  * @param {{ calendars: CalendarInfo[], ctx: Ctx, day?: string, note?: import("../types/views").InboxItem, onClose: () => void, onAdded: (id: string, req: CreateMeetingRequest) => void }} p
  */
 export function NewMeeting({ calendars, ctx, day, note, onClose, onAdded }) {
@@ -806,7 +806,7 @@ export function NewMeeting({ calendars, ctx, day, note, onClose, onAdded }) {
               onInput=${(/** @type {any} */ e) => setLocation(e.currentTarget.value)} /></dd>`}
         </dl>
         <span class="hint">${note
-          ? `No Notion entry matched this meeting. It is added here, with the summary under “AI Summary”, in ${cal?.timezone ?? "the calendar's"} time.`
+          ? `${n?.meeting ? "A new Notion entry for this meeting, instead of the one it matched." : "No Notion entry matched this meeting."} It is added here, with the summary under “AI Summary”, in ${cal?.timezone ?? "the calendar's"} time.`
           : cal?.connector === "notion"
           ? `Written to Notion in ${cal.timezone} time, then copied to Google.`
           : "Written to your Google calendar. Nobody is invited."}</span>

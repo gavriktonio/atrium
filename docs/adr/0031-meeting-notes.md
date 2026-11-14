@@ -50,10 +50,12 @@ offer adding the meeting to Notion, choosing where.
   that already holds the summary's first block is left alone, so a retry
   never adds it twice.
 - The card and the pane have a **Goes to** picker: the Notion entries
-  that day, the matched one chosen, and *Create a new calendar entry*,
-  chosen when nothing matched. With that chosen the button reads **Add
-  to Notion** and opens the New entry sheet filled from the note, Notion
-  calendars only. The choice stays on the device until the push.
+  that day, the matched one chosen, and *Create a new calendar entry*.
+  That opens the New entry sheet filled from the note (its name,
+  calendar, time, kind and project; Notion calendars only), and adding
+  the entry pushes the note. A note that matched nothing has **Add to
+  Notion**, which opens the same sheet. A chosen entry stays on the
+  device until the push.
 
 ### Process
 - Process is the hand-off of a note: the same popup (machine, agent, an

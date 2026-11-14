@@ -782,6 +782,8 @@ function App() {
     });
   /** @param {InboxItem} s */
   const wake = (s) => api.snooze(s.id, null).then(() => say("Back in the Inbox"), (e) => say(message(e), true));
+  /** The New entry sheet for a note: a new Notion entry with its summary. @param {InboxItem} s */
+  const addNoteEntry = (s) => setNewMeeting({ day: s.note?.started_at ? isoDate(new Date(s.note.started_at)) : undefined, note: s });
   /**
    * A meeting note's steps. Process hands it to an agent; Push sends the
    * summary to the Notion entry chosen under "Goes to" (the one it matched
@@ -792,10 +794,7 @@ function App() {
     if (which === "process") return ctx.handoffItem?.(s);
     const n = s.note;
     const meeting = noteTo.get(s.id) ?? n?.meeting ?? "new";
-    if (meeting === "new") {
-      setNewMeeting({ day: n?.started_at ? isoDate(new Date(n.started_at)) : undefined, note: s });
-      return;
-    }
+    if (meeting === "new") return addNoteEntry(s);
     const to = allMeetings.find((x) => x.ref === meeting)?.title ?? n?.meeting_title;
     api.pushNote(s.id, meeting !== n?.meeting ? { meeting } : {}).then(
       () => say(`Pushed to Notion${to ? `: ${short(to, 30)}` : ""}`),
@@ -903,7 +902,7 @@ function App() {
       setEdited((x) => new Map(x).set(id, new Set([...(x.get(id) ?? []), field])));
     },
     accept, dismiss, snooze, wake, step,
-    noteTo, setNoteTo: (id, to) => setNoteTo((x) => new Map(x).set(id, to)),
+    noteTo, setNoteTo: (id, to) => setNoteTo((x) => new Map(x).set(id, to)), addNoteEntry,
     meetings: allMeetings,
     handoffItem: (s) => {
       setMenu(null);

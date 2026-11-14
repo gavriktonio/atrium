@@ -166,9 +166,11 @@ Calendar merges the month views it shows.
   ([ADR 0031](../adr/0031-meeting-notes.md)). The picker lists the
   Notion entries that day, the matched one chosen, and *Create a new
   calendar entry* (chosen when nothing matched); the choice is kept on
-  the device until the note is pushed. Push goes to the chosen entry;
-  with a new entry chosen it reads Add to Notion and opens the New entry
-  sheet filled from the note (Notion calendars only). The pane shows the
+  the device until the note is pushed. Push goes to the chosen entry.
+  *Create a new calendar entry* opens the New entry sheet filled from
+  the note, to name it and choose its calendar, time, kind and project
+  (Notion calendars only); adding it pushes the note. With nothing
+  matched the button reads Add to Notion and opens the same sheet. The pane shows the
   summary formatted (headings, lists, bold), under *Where it came from*;
   the card a one-line preview. Process opens the hand-off popup
   with *Anything to look out for*; the note stays, "Processing…", until

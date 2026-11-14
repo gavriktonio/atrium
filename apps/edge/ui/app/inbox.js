@@ -112,7 +112,7 @@ export function Quote({ s }) {
  * @typedef {Ctx & { drafts: Map<string, InboxAction>, edited: Map<string, Set<string>>, setDraft: (id: string, a: InboxAction, field: string) => void,
  *   accept: (s: InboxItem) => void, dismiss: (s: InboxItem) => void, snooze: (s: InboxItem, at: HTMLElement) => void,
  *   wake: (s: InboxItem) => void, handoffItem?: (s: InboxItem) => void, step: (s: InboxItem, step: "push"|"process") => void, meetings?: import("../types/views").MeetingItem[],
- *   noteTo: Map<string, string>, setNoteTo: (id: string, to: string) => void,
+ *   noteTo: Map<string, string>, setNoteTo: (id: string, to: string) => void, addNoteEntry: (s: InboxItem) => void,
  *   calName?: (ref: string) => string }} InboxCtx
  */
 
@@ -305,14 +305,16 @@ export function noteTarget(ctx, s) {
   return { list, to, entry: list.find((x) => x.ref === to) };
 }
 
-/** Where a note goes, as a picker; once pushed, where it went. @param {{ s: InboxItem, ctx: InboxCtx }} p */
+/** Where a note goes, as a picker; once pushed, where it went. A new
+ * calendar entry opens the New entry sheet, to name it and choose its
+ * calendar, project and kind; adding it pushes the note. @param {{ s: InboxItem, ctx: InboxCtx }} p */
 function GoesTo({ s, ctx }) {
   const n = s.note;
   if (s.steps?.pushed_at) return html`<span class="target">${ICON.meeting}${n?.meeting_title ?? "its Notion entry"}</span>`;
   const { list, to, entry } = noteTarget(ctx, s);
   const pick = (/** @type {Event} */ e) => {
     e.stopPropagation();
-    ctx.menu({ kind: "n-to", at: /** @type {HTMLElement} */ (e.currentTarget), options: list, value: to, set: (/** @type {string} */ v) => ctx.setNoteTo(s.id, v) });
+    ctx.menu({ kind: "n-to", at: /** @type {HTMLElement} */ (e.currentTarget), options: list, value: to, set: (/** @type {string} */ v) => (v === "new" ? ctx.addNoteEntry(s) : ctx.setNoteTo(s.id, v)) });
   };
   return html`<button class=${`pill${entry ? "" : " ghost"}`} title="Choose where the summary goes" onClick=${pick}>
     ${entry ? ICON.meeting : ICON.plus}<span class="ell">${entry ? entry.title || "Untitled" : "A new calendar entry"}</span>${ICON.down}</button>`;
