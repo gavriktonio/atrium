@@ -92,7 +92,8 @@ A rebuilt, unsigned app may lose the grant, like Accessibility.
 
 ## The approach
 
-The watcher in the Atrium app polls the index every minute for new rows
+The watcher in the Atrium app ([work mail](components/edge.md#work-mail-from-apple-mail))
+polls the index every minute for new rows
 in the chosen account's Inbox, reads each body from its `.emlx`, skips
 what Apple and the headers already mark as bulk, and classifies the rest
 on the Mac. Only the resulting items (and, for skipped mail, sender,

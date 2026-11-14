@@ -16,7 +16,7 @@ flowchart LR
   m5["M5 Meetings"]:::most
   m6["M6 Dashboard"]:::most
   m7["M7 Migrate from Hermes"]:::todo
-  m8["M8 Email"]:::todo
+  m8["M8 Email"]:::most
   m9["M9 More knowledge"]:::todo
   m0 --> m1 & m2 & m3
   m1 & m2 --> m3
@@ -166,9 +166,11 @@ Both mailboxes become inbox items, classified on the Mac only ([email](component
 - [x] Local-only AI jobs wait for the Mac in a persistent queue on the hub; `local_jobs.status`
 - [x] Personal Gmail connector: OAuth as the user, Pub/Sub pull, history cursor, 90-day bodies; `messages.list|get`
 - [ ] Set up Gmail on the VPS ([runbook](deploy.md#gmail))
-- [ ] Classifier: actionable email → one inbox item per action, the rest to the Skipped log; promoting a miss ([ADR 0030](adr/0030-inbox-items.md))
-- [ ] Probe Apple Mail's local store for the work account
-- [ ] Work email from Apple Mail in the app on the Mac; bodies stay on the Mac
+- [x] Classifier ([ADR 0033](adr/0033-email-classification.md)): rules, an embedding scorer that learns from decisions, a small model when unsure, the 27b for actionable mail; one inbox item per action, the rest to the Skipped log; `email.classify` on the hub and the Mac; an invented eval set
+- [x] Probe Apple Mail's local store for the work account ([findings](apple-mail-probe.md))
+- [x] Work email from Apple Mail in the app on the Mac; bodies stay on the Mac
+- [ ] Turn on work mail in the app (Settings → Capture and keys → Work mail, Full Disk Access)
+- [ ] Sort obvious Gmail on the VPS while the Mac is off (ADR 0033, later)
 - [ ] Notifications for important email
 
 ## M9: More knowledge sources

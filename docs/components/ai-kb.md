@@ -12,7 +12,7 @@ hub's SQLite file: chunked documents with FTS5 keyword search and
 | Code | [`crates/ai`](../../crates/ai/), [`crates/kb`](../../crates/kb/), hub wiring in [`apps/hub/src/knowledge.rs`](../../apps/hub/src/knowledge.rs) |
 | Track | C (M2) |
 | Decisions | [0003](../adr/0003-ai-policy.md) AI policy, amended by [0008](../adr/0008-subscription-fallback-and-portable-embeddings.md) |
-| Jobs | `guess_task_properties` |
+| Jobs | `guess_task_properties`; email classification (`email_triage`, `email_extract`, [email](email.md)) |
 | Knowledge sources | Notion project pages of every account |
 | Status | Router, job, KB and first source done; eval set needs real captures |
 
@@ -49,6 +49,11 @@ cargo run -p atrium-ai --bin ai-eval
 
 Eval cases live in `crates/ai/evals/`, anonymised. Due-date phrases are
 resolved in Rust (`dates.rs`): the model only quotes "before Friday".
+Email has its own invented set in `crates/ai/evals/email/`:
+
+```sh
+cargo run -p atrium-ai --bin email-eval            # against the Mac's Ollama
+```
 
 ## Knowledge base
 

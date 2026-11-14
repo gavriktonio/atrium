@@ -49,7 +49,7 @@ flowchart TB
     time["time tracking, 30 min<br/>time_tracking.rs"]
     wake["snoozed items waking, 1 min<br/>service/inbox.rs"]
     mail["Gmail, Pub/Sub pull<br/>gmail.rs"]
-    jobs["local-only jobs, when the Mac answers<br/>local_jobs.rs"]
+    jobs["local-only jobs, when the Mac answers<br/>local_jobs.rs → classify.rs"]
   end
   ops -. "mounts" .-> rest & sse
   ops -. "names" .-> mcp
@@ -63,7 +63,8 @@ flowchart TB
   time --> tt & outbox
   wake --> sug
   mail --> msgs & lj
-  jobs --> lj
+  jobs --> lj & sug
+  jobs -- "local only" --> ollama["the Mac's Ollama"]
   mail -- "read-only" --> gmail["Gmail"]
   time -- "read" --> toggl["Toggl Track"]
   outbox -- "notion.rs, calendar.rs" --> notion["Notion"]

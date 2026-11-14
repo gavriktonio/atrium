@@ -28,7 +28,7 @@ flowchart LR
     hermes["Hermes (client)"]
   end
   subgraph mac["Mac (antons-macbook-pro)"]
-    edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr watcher"]
+    edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr and work-mail watchers"]
     ollama["Ollama<br/>qwen3.8:27b, qwen3-embedding"]
     ow[("OpenWhispr DB<br/>read-only")]
     agents["Claude Code, Codex, T3"]

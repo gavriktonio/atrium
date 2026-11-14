@@ -58,6 +58,7 @@ gmail:
     # labels: [INBOX]       # default
     # backfill_days: 2      # read on the first run
     # retention_days: 90    # then bodies are dropped, metadata stays
+    # calendar: google:personal:you@gmail.com   # proposed meetings go here
 
 ai:
   # The Mac's tailnet IP, not its name: Ollama answers 403 to Host headers
@@ -69,6 +70,10 @@ ai:
   # openai (API key below) or none. See ADR 0008.
   cloud: codex
   codex_model: gpt-6-luna
+  # Email classification (ADR 0033), local only, on ollama_url. Defaults:
+  # email_triage_model: qwen3.5:4b-mxfp8
+  # email_extract_model: qwen3.8:27b-dflash2-nvfp4
+  # email_embedding_model: qwen3-embedding:0.6b
   openai_model: gpt-6-luna
   openai_key_env: ATRIUM_OPENAI_API_KEY
 

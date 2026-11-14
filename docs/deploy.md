@@ -472,7 +472,12 @@ the Mac can be off. Once:
    `gmail:` account `personal` with the three `_env` names, `topic:
    projects/<project>/topics/gmail` and `subscription:
    projects/<project>/subscriptions/atrium-hub`. Without `topic` and
-   `subscription` the hub polls every 3 minutes instead.
+   `subscription` the hub polls every 3 minutes instead. `calendar` (a
+   writable calendar ref from `atrium-hub calendar status`) lets proposed
+   meetings become calendar entries; without it they become tasks.
+   Classification needs the `ai:` section's `ollama_url` (the Mac), and
+   the models pulled there: `ollama pull qwen3.5:4b-mxfp8` and
+   `qwen3-embedding:0.6b` next to the 27b (`ai.email_*_model` change them).
 8. **Check and start.** `atrium-hub --check-config`, then `atrium-hub
    gmail sync` reads the last two days of the inbox (`backfill_days`) and
    sets up the watch. Restart the hub; `atrium-hub gmail status` shows
