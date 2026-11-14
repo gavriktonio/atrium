@@ -146,7 +146,8 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Task dependencies ([ADR 0028](adr/0028-task-dependencies.md)): rows say what blocks them, the pane lists both sides, blocked tasks in Today, Review and the lists' Blocked filter, finishing a task says what it frees
 - [ ] Project settings (aliases, icons, groups) stored on the hub, so every device shares them; checklist counts on list rows; each database's statuses as board columns; what "Still relevant" stores; snooze; a "Not sent · Retry" state from the outbox
 - [ ] Windows build of the app
-- [ ] Later: Android share target and widget, push notifications (needs an ADR)
+- [x] The Today widget on macOS and Android ([ADR 0027](adr/0027-today-widget.md)): the day beside the tasks that matter now, a tap steps a task, one filter shared with the window
+- [ ] Later: Android share target, push notifications (needs an ADR)
 
 ## M7: Migrate from Hermes
 - [x] Notion Tasks webhook relay: not moved. Hermes's relay only forwarded tasks delegated to Crisp, a property that is gone, and it was already off; Atrium's 30–60 s poll covers the rest, so no public ingress

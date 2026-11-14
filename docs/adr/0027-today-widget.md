@@ -75,6 +75,23 @@ Intents metadata cannot be extracted at build time.
   tasks, extra large a day column of five entries beside them. Without
   entries left, every size shows the tasks across its width.
 
+- **Android** (added 2026-11-14): a home-screen widget, 4×2 by default
+  and resizable, from the same snapshot and the same files. It is an
+  `AppWidgetProvider` in Kotlin (`gen/android/…/widget/`) that runs in the
+  app's own process, so it reads `widget/` in the app's data folder
+  directly; there is no sandbox to cross. Rust asks for a redraw by
+  writing `widget/reload`, which a `FileObserver` started with the
+  activity answers. A tap writes its file as on macOS, then calls
+  `WidgetBridge.wake()`, a JNI function the Rust library exports, in place
+  of the Darwin notification. The widget keeps the process awake for six
+  seconds after a tap, so the write can reach the hub before Android
+  freezes the cached app. The layout follows the width and height Android
+  gives it: the day column beside the tasks when entries are left and it
+  is wide enough, else the tasks across the width; as many rows as fit.
+  There is no countdown: Android does not redraw a widget every minute,
+  so entries show their times, and the widget is drawn again when an
+  entry starts or ends (an inexact alarm) and every 30 minutes.
+
 ## Consequences
 
 - The widget is as current as the app: while the app is not running, it
@@ -89,5 +106,7 @@ Intents metadata cannot be extracted at build time.
 - Choosing a single project with "Edit Widget" is not built: it needs a
   configuration intent with a query, which means more hand-written
   metadata.
-- Android follows with the same snapshot, once a machine with the Android
-  SDK can build it.
+- On Android, Rust runs only while the app's process has started its
+  activity. When Android has stopped the app, the widget still draws a
+  tap or a filter over its last snapshot, and the app takes it when it
+  next starts.

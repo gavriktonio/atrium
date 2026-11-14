@@ -69,6 +69,8 @@ export const api = {
   formOptions: () => call("dash_form_options"),
   /** @returns {Promise<AppInfo>} */
   info: () => call("dash_info"),
+  /** A screen a link asked for while this page was loading (it starts the app). @returns {Promise<string|null>} */
+  takeRoute: () => call("dash_take_route"),
   /** @param {string} link @returns {Promise<Connection>} */
   pair: (link) => call("dash_pair", { link }),
   /** @param {string} url @returns {Promise<void>} */

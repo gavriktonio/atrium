@@ -122,6 +122,19 @@ onto the desktop or into Notification Center.
   Its log is in Console under the process `AtriumWidget`, and `chronod`
   logs what WidgetKit does with it.
 
+### On Android
+The widget is part of the Android app (`gen/android/app/src/main/java/dev/atrium/edge/widget/`
+and the `widget_*` resources), so every APK has it. Long-press the home
+screen → **Widgets** → Atrium → **Today**. It shows "Open Atrium to
+connect" until the app has run once paired and written its snapshot.
+
+- To see what it reads: `adb shell run-as dev.atrium.edge cat widget/today.json`
+  (a debug build; it holds real task titles). Taps not yet taken are in
+  `widget/actions/`, a filter chosen on the widget in `widget/state.json`.
+- Its log: `adb logcat -s AtriumWidget`.
+- After changing the layouts, remove the widget and add it again if the
+  launcher keeps the old views.
+
 ## Android
 Needs a JDK 17, the Android SDK (platform, build-tools) and the NDK, with
 `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME` set, and the Rust targets
