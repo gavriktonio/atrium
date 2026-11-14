@@ -24,11 +24,13 @@ flowchart TD
   r -- "1st" --> q["Ollama on the Mac<br/>qwen3.8:27b over the tailnet"]
   q -- "unreachable, failed or job too hard" --> r2{"cloud-ok?"}
   r2 -- "yes" --> c["ai.cloud: codex (ChatGPT subscription, no tools)<br/>or openai (API key)"]
-  r2 -- "local-only" --> u["Unavailable: queued, retried later"]
+  r2 -- "local-only" --> u["Unavailable: the job waits<br/>in the hub's local_jobs queue"]
   q & c --> v["validate against the schema"]
 ```
 
 - Every job defaults to `cloud-ok` ([ADR 0003](../adr/0003-ai-policy.md)).
+  Email classification is `local-only`: the hub keeps such jobs in a
+  persistent queue until the Mac answers ([local-only jobs](email.md#local-only-jobs)).
 - The Codex fallback runs with every tool switched off and the captured text
   wrapped as untrusted input; any tool call discards the answer
   ([ADR 0008](../adr/0008-subscription-fallback-and-portable-embeddings.md)).

@@ -19,6 +19,7 @@
 - [Client and CLI](components/cli.md)
 - [Calendars and meetings](components/calendar.md)
 - [Time tracking](components/time-tracking.md)
+- [Email](components/email.md)
 
 # Guides
 

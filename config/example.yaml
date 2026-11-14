@@ -45,6 +45,20 @@ google:
       # past_days: 7
       # future_days: 120
 
+# Gmail (M8): the personal mailbox, read-only, signed in as you with OAuth
+# (`atrium-hub gmail sign-in`). Runbook: docs/deploy.md#gmail.
+gmail:
+  - id: personal
+    client_id_env: ATRIUM_GMAIL_CLIENT_ID
+    client_secret_env: ATRIUM_GMAIL_CLIENT_SECRET
+    refresh_token_env: ATRIUM_GMAIL_REFRESH_TOKEN
+    # New mail is announced through Pub/Sub; without these the hub polls.
+    topic: projects/atrium-123456/topics/gmail
+    subscription: projects/atrium-123456/subscriptions/atrium-hub
+    # labels: [INBOX]       # default
+    # backfill_days: 2      # read on the first run
+    # retention_days: 90    # then bodies are dropped, metadata stays
+
 ai:
   # The Mac's tailnet IP, not its name: Ollama answers 403 to Host headers
   # that are not local names or its own IPs. The Mac publishes its

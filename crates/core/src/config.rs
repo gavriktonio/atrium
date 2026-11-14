@@ -392,6 +392,9 @@ mod tests {
                 "ATRIUM_NOTION_PERSONAL_TOKEN",
                 "ATRIUM_NOTION_WORK_TOKEN",
                 "ATRIUM_GOOGLE_PERSONAL_KEY",
+                "ATRIUM_GMAIL_CLIENT_ID",
+                "ATRIUM_GMAIL_CLIENT_SECRET",
+                "ATRIUM_GMAIL_REFRESH_TOKEN",
                 "ATRIUM_OPENAI_API_KEY",
                 "ATRIUM_TOGGL_TOKEN"
             ]

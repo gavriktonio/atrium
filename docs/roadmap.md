@@ -110,7 +110,7 @@ its operation catalog is the contract ([ADR 0012](adr/0012-connection-layer-and-
 - [ ] CLI and skill on the PC
 - [ ] Hermes: the CLI on the VPS if it has a terminal tool, MCP otherwise
 - [x] `meetings.*` and `calendar.status` in the catalog (ADR 0016)
-- [ ] New domains as catalog resources: `time_entries.*` (M7), `messages.*` (M8)
+- [ ] New domains as catalog resources: `time_entries.*` (M7); `messages.*` (M8) done
 - [ ] Revisit an MCP cut down to `search` + `call` at about 30 operations, and a server-side code sandbox only if an agent without a shell needs to chain calls (ADR 0012)
 
 ## M5: Meetings
@@ -162,8 +162,13 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
 - [x] Turn off the Hermes versions once Atrium's are verified: Toggl jobs paused, the relay's public Caddy route removed (2026-11-11)
 
 ## M8: Email
-- [ ] Personal Gmail connector (history polling; Pub/Sub pull later)
+Both mailboxes become inbox items, classified on the Mac only ([email](components/email.md)).
+- [x] Local-only AI jobs wait for the Mac in a persistent queue on the hub; `local_jobs.status`
+- [x] Personal Gmail connector: OAuth as the user, Pub/Sub pull, history cursor, 90-day bodies; `messages.list|get`
+- [ ] Set up Gmail on the VPS ([runbook](deploy.md#gmail))
 - [ ] Classifier: actionable email → one inbox item per action, the rest to the Skipped log; promoting a miss ([ADR 0030](adr/0030-inbox-items.md))
+- [ ] Probe Apple Mail's local store for the work account
+- [ ] Work email from Apple Mail in the app on the Mac; bodies stay on the Mac
 - [ ] Notifications for important email
 
 ## M9: More knowledge sources
