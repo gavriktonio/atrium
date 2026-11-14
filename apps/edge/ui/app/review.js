@@ -36,6 +36,8 @@ export function Review({ ctx, data, scope, setScope }) {
   // The hub's recently done tasks, and those finished here since it was read.
   const kept = [...ctx.kept.values()].map((k) => k.task).filter((t) => !(data?.done ?? []).some((d) => d.ref === t.ref));
   const done = [...kept, ...(data?.done ?? [])].filter((t) => m.inFocus(t.project, t.account) && m.scopeOk(t, scope)).sort(SORT.upd);
+  // Folded until opened.
+  const doneOpen = ctx.collapsed.has("rv:done");
   const here = flagged.filter((t) => BUCKETS.some(([b]) => (m.flags.get(t.ref) ?? []).includes(b)));
   const compact = ctx.ui.rows === "compact" && ctx.tier !== "narrow";
   const lede = !data
@@ -66,12 +68,14 @@ export function Review({ ctx, data, scope, setScope }) {
         })}
         ${done.length > 0 &&
         html`<div class="bucket">
-          <div class="h2">Recently done <small>${done.length} in the last ${data?.done_days ?? 14} days</small></div>
-          <p>The last edit of each, most recent first.${data?.done_truncated ? " The hub lists at most 50 per project." : ""}</p>
-          <div class="sheet">
-            ${rootsOf(m, done).slice(0, ctx.expanded.has("rv:done") ? 1e9 : 8).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} />`)}
-            ${done.length > 8 && !ctx.expanded.has("rv:done") && html`<button class="more" onClick=${() => ctx.expand("rv:done")}>Show ${done.length - 8} more</button>`}
-          </div>
+          <button class="h2 fold" onClick=${() => ctx.toggle("rv:done")} aria-expanded=${doneOpen}>
+            <span class=${`chev${doneOpen ? " open" : ""}`}>${ICON.right}</span>Recently done <small>${done.length} in the last ${data?.done_days ?? 14} days</small></button>
+          ${doneOpen &&
+          html`<p>The last edit of each, most recent first.${data?.done_truncated ? " The hub lists at most 50 per project." : ""}</p>
+            <div class="sheet">
+              ${rootsOf(m, done).slice(0, ctx.expanded.has("rv:done") ? 1e9 : 8).map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} />`)}
+              ${done.length > 8 && !ctx.expanded.has("rv:done") && html`<button class="more" onClick=${() => ctx.expand("rv:done")}>Show ${done.length - 8} more</button>`}
+            </div>`}
         </div>`}
         ${data && !here.length && html`<${None}>Nothing is flagged here.<//>`}
         ${data && data.failed.length > 0 && html`<p class="note">${ICON.warn} The hub did not review ${data.failed.map((id) => m.project(id).name).join(", ")}.</p>`}

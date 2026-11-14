@@ -58,6 +58,7 @@
   - [0026 Time tracking from Toggl](adr/0026-time-tracking-from-toggl.md)
   - [0027 The Today widget](adr/0027-today-widget.md)
   - [0028 Task dependencies](adr/0028-task-dependencies.md)
+  - [0029 Task order and finished tasks](adr/0029-task-order-and-finished-tasks.md)
 - [Open questions](open-questions.md)
 
 # Background

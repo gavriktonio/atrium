@@ -21,7 +21,7 @@ import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js
 import { NewTask } from "./newtask.js";
 import { Palette } from "./palette.js";
 import { freedBy } from "./blockers.js";
-import { Empty, HELD, stepOf, TOUCH } from "./parts.js";
+import { Empty, HELD, ICON, stepOf, TOUCH } from "./parts.js";
 import { Pull } from "./pull.js";
 import { Project, Projects } from "./project.js";
 import { Review } from "./review.js";
@@ -1084,6 +1084,7 @@ function App() {
     html`<div class=${`toast${t.bad ? " bad" : ""}`} role="status"
         onMouseEnter=${() => t.entry && !t.paused && setToast({ ...t, paused: Date.now() })}
         onMouseLeave=${() => t.paused && setToast({ ...t, at: t.at + (Date.now() - t.paused), paused: undefined })}>
+      <button class="tx" onClick=${() => setToast(null)} title="Dismiss" aria-label="Dismiss">${ICON.x}</button>
       <span>${t.msg}</span>
       ${t.open && freshOpen(t.open) && html`<button onClick=${() => { const r = freshOpen(t.open ?? ""); if (r) select({ kind: "task", ref: r }); }}>Open</button>`}
       ${t.action && html`<button onClick=${() => { const a = t.action; setToast(null); a?.run(); }}>${t.action.label}</button>`}
@@ -1094,7 +1095,8 @@ function App() {
     const f = fresh.find((x) => x.id === writeId);
     return f?.ref ?? null;
   }
-  const noteEl = note && html`<div class=${`toast note${note.bad ? " bad" : ""}`} role="status"><span>${note.msg}</span></div>`;
+  const noteEl = note && html`<div class=${`toast note${note.bad ? " bad" : ""}`} role="status">
+      <button class="tx" onClick=${() => setNote(null)} title="Dismiss" aria-label="Dismiss">${ICON.x}</button><span>${note.msg}</span></div>`;
   const handoffTask = handoff ? m.task(handoff) : undefined;
   const overlays = html`
     ${palette && html`<${Palette} ctx=${ctx} meetings=${allMeetings} onClose=${() => setPalette(false)}

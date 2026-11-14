@@ -1,7 +1,9 @@
 # 0022: Task sizes and subtasks
 
 Status: Accepted (2026-11-11). Builds on [0017](0017-rich-tasks.md) and
-[0018](0018-dashboard-redesign.md).
+[0018](0018-dashboard-redesign.md); amended by
+[0029](0029-task-order-and-finished-tasks.md) (no "With subtasks" group;
+finished subtasks folded in the pane).
 
 ## Context
 The 2026-11-11 task review gave the personal Tasks v2 database a `Size`
