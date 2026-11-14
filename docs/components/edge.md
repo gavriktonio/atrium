@@ -101,6 +101,10 @@ Calendar merges the month views it shows.
   Shift-click steps back. A task finished here moves at once to Done
   today, to the folded Done group of a list grouped by status, or to the
   board's Done column; other lists drop it.
+- A list grouped by status, and the board, order each group by the
+  Display menu's sort (priority by default); To do puts the Next status
+  first and Someday last, whatever its database calls the rest
+  (`todoRank` in `ui/app/model.js`). Having subtasks plays no part.
 - **Sizes and subtasks** ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)):
   a task's status icon (`ui/app/sizes.js`) has its size's shape (bolt,
   block, mountain, a dashed circle without one), fills from the bottom as
@@ -111,8 +115,8 @@ Calendar merges the month views it shows.
   a tap on the row opens it like any task, a chevron at the row's end
   (with the open count) folds it, and "d/n" sits beside the progress bar. A list never
   repeats a subtask whose parent it shows; a subtask alone names its
-  parent. The project page lists its parent tasks first ("With
-  subtasks"), the board shows a parent as one card, and the pane has Size,
+  parent. A parent task sits in its status group like any other task, the
+  board shows a parent as one card, and the pane has Size,
   Part of and a Subtasks section (`ui/app/subtasks.js`): drag to reorder
   (`dash_update_task` with `subtasks`), add one inline, add an existing
   task, turn the notes' to-dos into subtasks. Finishing a parent's last

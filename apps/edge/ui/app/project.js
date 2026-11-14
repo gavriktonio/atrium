@@ -66,7 +66,7 @@ export function Project({ ctx, id, data, meetings }) {
         <button class="cell" onClick=${() => cell("")}><span class="caps">Open</span><span class="num">${open.length}</span><span class="sub">${n((t) => t.status === "todo")} to do</span></button>
         <button class="cell" onClick=${() => cell("in_progress")}><span class="caps">In progress</span><span class="num">${n((t) => t.status === "in_progress")}</span>
           <span class=${`sub${n(isBlocked) ? " bad" : ""}`}>${n(isBlocked)} blocked</span></button>
-        <button class="cell" onClick=${() => cell("")} title="They come first in the list, grouped by status"><span class="caps">Parent tasks</span><span class="num">${parents.length}</span>
+        <button class="cell" onClick=${() => cell("")} title="Open tasks with subtasks; each folds open in the list"><span class="caps">Parent tasks</span><span class="num">${parents.length}</span>
           <span class="sub">${parents.filter((t) => t.status === "in_progress").length} in progress</span></button>
         <button class="cell" onClick=${() => cell("done")}><span class="caps">Done</span><span class="num">${done14.length}</span><span class="sub">in the last 14 days</span></button>
         <button class="cell" onClick=${() => { ctx.setFocus("project", id, true); ctx.go("review"); }}><span class="caps">Needs a look</span><span class="num">${flagged}</span><span class="sub">stale, idle or unassigned</span></button>

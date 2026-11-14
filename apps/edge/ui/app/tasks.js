@@ -7,7 +7,7 @@
 
 import { html } from "../vendor/preact-htm.js";
 import { daysFrom, dueLabel, isOpen, isoDate, lw, PRIORITY, STATUS, short, taskHit } from "./format.js";
-import { DUE, dueBucket, dueCls, SORT } from "./model.js";
+import { byTodo, DUE, dueBucket, dueCls, SORT } from "./model.js";
 import { Avatars, dragTask, dropOn, GroupHead, Head, ICON, None, optionShown, pcolor, PMark, PriBars, rootsOf, ScopeSeg, TaskRow } from "./parts.js";
 import { BlockTags, isBlocked } from "./blockers.js";
 import { isParent, isReady, Minibar, progressOf, StatusIcon } from "./sizes.js";
@@ -147,21 +147,19 @@ export function TaskList({ ctx, list: key, tasks, project }) {
   const compact = ctx.ui.rows === "compact" && ctx.tier !== "narrow";
   if (!ts.length) return html`<${JustAdded} ctx=${ctx} project=${project} />${!ctx.fresh.length && html`<${None}>Nothing matches these filters.<//>`}`;
   const by = L.group;
-  // A project's open parent tasks come first, in a group of their own.
-  const withSubs = project && by === "status" ? ts.filter((t) => isParent(t) && isOpen(t.status)) : [];
-  const rest = withSubs.length ? ts.filter((t) => !withSubs.includes(t)) : ts;
-  const groups = groupsOf(ctx, rest, by);
-  if (withSubs.length) groups.unshift({ k: "subtasks", label: "With subtasks", items: withSubs });
+  const sort = SORT[L.sort] ?? SORT.pri;
+  const groups = groupsOf(ctx, ts, by);
   return html`<div class=${compact ? "compact" : ""}>
     <${JustAdded} ctx=${ctx} project=${project} />
     ${groups.map((g) => {
       const id = `${key}:${by}:${g.k}`;
       const closed = ctx.collapsed.has(id) !== (g.k === "done" || g.k === "cancelled");
       const max = ctx.expanded.has(id) ? 1e9 : 25;
-      const items = [...g.items].sort(SORT[L.sort] ?? SORT.pri);
+      // To do puts Next first and Someday last.
+      const items = [...g.items].sort(by === "status" && g.k === "todo" ? byTodo(sort) : sort);
       /** @type {import("./newtask.js").Preset|null} */
       const preset =
-        by === "status" ? (g.k === "done" || g.k === "cancelled" || g.k === "subtasks" ? null : { status: /** @type {TaskStatus} */ (g.k), project })
+        by === "status" ? (g.k === "done" || g.k === "cancelled" ? null : { status: /** @type {TaskStatus} */ (g.k), project })
         : by === "project" ? (g.k ? { project: g.k } : null)
         : by === "person" ? { who: g.k, project }
         : by === "priority" && g.k !== "none" ? { priority: /** @type {any} */ (g.k), project }
@@ -192,6 +190,7 @@ export function Board({ ctx, list: key, tasks, project }) {
   const L = ctx.lists[key];
   const { m } = ctx;
   const hideMe = L.scope === "mine" && !L.who.size;
+  const sort = SORT[L.sort] ?? SORT.pri;
   // A parent task is one card; its subtasks move inside it.
   const ts = rootsOf(m, tasks.filter((t) => !ctx.fresh.includes(t.ref) && (isOpen(t.status) || editedWithin(t, 14))));
   /** @param {TaskStatus} s */
@@ -217,7 +216,7 @@ export function Board({ ctx, list: key, tasks, project }) {
   return html`<${JustAdded} ctx=${ctx} project=${project} />
     <div class="board">
       ${COLUMNS.map(([s, label]) => {
-        const items = ts.filter((t) => t.status === s || (s === "done" && t.status === "cancelled")).sort(s === "done" ? SORT.upd : SORT[L.sort] ?? SORT.pri);
+        const items = ts.filter((t) => t.status === s || (s === "done" && t.status === "cancelled")).sort(s === "done" ? SORT.upd : s === "todo" ? byTodo(sort) : sort);
         const id = `${key}:board:${s}`;
         const max = ctx.expanded.has(id) ? 1e9 : 12;
         return html`<div class="bcol" key=${s} ...${drop(s)}>
