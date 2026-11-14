@@ -16,6 +16,7 @@
 - [AI and knowledge base](components/ai-kb.md)
 - [Atrium app (edge)](components/edge.md)
   - [Capture probe](capture-probe.md)
+  - [Apple Mail probe](apple-mail-probe.md)
 - [Client and CLI](components/cli.md)
 - [Calendars and meetings](components/calendar.md)
 - [Time tracking](components/time-tracking.md)
