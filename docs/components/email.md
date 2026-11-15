@@ -212,7 +212,9 @@ runs the pipeline on the Mac, and sends the hub only the items (title,
 sender, date, a one-line reason) and, for skipped mail, the sender,
 subject, date and why ([work mail in the app](edge.md#work-mail-from-apple-mail)).
 It needs Full Disk Access and an account chosen in Settings → Capture and
-keys → Work mail.
+keys → Work mail. The sentence that asked for each item stays in
+`workmail.sqlite` on the Mac, so the app can show the whole email with it
+highlighted under the item's *Where it came from*, read from Apple Mail.
 
 ## Related
 

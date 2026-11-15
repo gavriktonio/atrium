@@ -16,6 +16,44 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ClientError, HubClient};
 
+/// An email shown in full under an item's "Where it came from": Gmail's
+/// from the hub, work mail's from Apple Mail on the Mac.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EmailView {
+    pub from: Option<String>,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    pub received_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The plain-text body; none once the hub dropped it, or before Mail
+    /// downloaded it.
+    pub body: Option<String>,
+    /// The passages that prompted the item, to highlight.
+    pub highlights: Vec<String>,
+}
+
+impl EmailView {
+    /// A message from the hub, with the item's excerpt to highlight.
+    pub fn from_message(m: atrium_core::api::MessageItem, excerpt: Option<String>) -> Self {
+        let show = |a: &atrium_core::api::MessageAddress| match &a.name {
+            Some(n) if !n.is_empty() => format!("{n} <{}>", a.email),
+            _ => a.email.clone(),
+        };
+        Self {
+            from: m.from.as_ref().map(show),
+            to: m.to.iter().map(show).collect(),
+            cc: m.cc.iter().map(show).collect(),
+            subject: m.subject,
+            received_at: Some(m.received_at),
+            body: m.body,
+            highlights: excerpt
+                .into_iter()
+                .filter(|e| !e.trim().is_empty())
+                .collect(),
+        }
+    }
+}
+
 /// Days the Calendar view shows, today included (the Schedule on Today
 /// and the next days come from it too).
 pub const CALENDAR_DAYS: u64 = 14;

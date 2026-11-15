@@ -8,7 +8,11 @@
 //! cargo run -p atrium-edge-client --example applemail -- recent <account> [n]
 //! cargo run -p atrium-edge-client --example applemail -- watch <account>
 //! cargo run -p atrium-edge-client --example applemail -- new <account> [days]
+//! cargo run -p atrium-edge-client --example applemail -- one <account> <message-id>
 //! ```
+//!
+//! `one` finds a message by its `Message-ID` as the app's "Where it came
+//! from" does, in any folder, and prints its body's length.
 //!
 //! `new` reads as the watcher does (`atrium_edge_client::applemail`) and
 //! prints each message's date, Apple's category and its body's length.
@@ -219,6 +223,25 @@ fn main() -> Result<(), String> {
                 std::thread::sleep(Duration::from_secs(10));
                 cursor = recent(&conn, &dir, account, cursor, 100)?;
             }
+        }
+        Some("one") => {
+            let (Some(account), Some(id)) = (args.get(1), args.get(2)) else {
+                return Err("one <account> <message-id>".into());
+            };
+            match atrium_edge_client::applemail::read_one(&dir, account, id)? {
+                Some(m) => println!(
+                    "{}  {}  to {}  cc {}  body {}",
+                    m.rowid,
+                    m.received_at.to_rfc3339(),
+                    m.to.len(),
+                    m.cc.len(),
+                    m.body
+                        .as_ref()
+                        .map_or("missing".into(), |b| format!("{} chars", b.chars().count()))
+                ),
+                None => println!("not found"),
+            }
+            Ok(())
         }
         Some("new") => {
             let account = args.get(1).ok_or("new <account> [days]")?;

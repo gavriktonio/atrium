@@ -271,99 +271,137 @@ pub fn read_new(
         )
         .map_err(not_as_expected)?;
     let mut stmt = conn
-        .prepare(
-            "SELECT m.ROWID, g.message_id_header, m.date_received, a.address, a.comment,
-                 coalesce(m.subject_prefix, '') || coalesce(s.subject, ''), m.conversation_id,
-                 g.model_category, g.model_subcategory, g.model_high_impact, g.urgent,
-                 m.automated_conversation, m.unsubscribe_type
-             FROM messages m
-             JOIN mailboxes mb ON mb.ROWID = m.mailbox
-             LEFT JOIN addresses a ON a.ROWID = m.sender
-             LEFT JOIN subjects s ON s.ROWID = m.subject
-             LEFT JOIN message_global_data g ON g.ROWID = m.global_message_id
-             WHERE mb.url LIKE ?1 AND m.ROWID > ?2 AND m.date_received >= ?3
+        .prepare(&format!(
+            "{SELECT} WHERE mb.url LIKE ?1 AND m.ROWID > ?2 AND m.date_received >= ?3
                AND coalesce(m.deleted, 0) = 0
-             ORDER BY m.ROWID LIMIT ?4",
-        )
+             ORDER BY m.ROWID LIMIT ?4"
+        ))
         .map_err(not_as_expected)?;
     let rows = stmt
         .query_map(
             params![inbox, after, since.timestamp(), limit as i64],
-            |r| {
-                Ok(Mail {
-                    rowid: r.get(0)?,
-                    message_id: r
-                        .get::<_, Option<String>>(1)?
-                        .map(|m| m.trim().trim_matches(['<', '>']).to_owned())
-                        .filter(|m| !m.is_empty())
-                        .unwrap_or_else(|| {
-                            format!("rowid:{}", r.get::<_, i64>(0).unwrap_or_default())
-                        }),
-                    received_at: DateTime::from_timestamp(
-                        r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                        0,
-                    )
-                    .unwrap_or_default(),
-                    from: r.get::<_, Option<String>>(3)?.map(|email| Address {
-                        name: r
-                            .get::<_, Option<String>>(4)
-                            .ok()
-                            .flatten()
-                            .filter(|n| !n.is_empty()),
-                        email: email.to_lowercase(),
-                    }),
-                    to: Vec::new(),
-                    cc: Vec::new(),
-                    subject: r.get(5)?,
-                    conversation_id: r.get(6)?,
-                    apple: AppleCategory {
-                        category: r.get(7)?,
-                        subcategory: r.get(8)?,
-                        high_impact: r.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
-                        urgent: r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
-                        automated: r.get(11)?,
-                        unsubscribe: r.get(12)?,
-                    },
-                    body: None,
-                    headers: BTreeMap::new(),
-                })
-            },
+            mail_row,
         )
         .map_err(not_as_expected)?;
     let mut out: Vec<Mail> = rows.collect::<Result<_, _>>().map_err(not_as_expected)?;
+    for m in &mut out {
+        complete(&conn, dir, account, m, false)?;
+    }
+    Ok((out, top))
+}
+
+/// One message of the account by its `Message-ID` (as [`Mail::message_id`]
+/// gives it, `rowid:<n>` too), in any of its mailboxes, with its body.
+pub fn read_one(dir: &Path, account: &str, message_id: &str) -> Result<Option<Mail>, String> {
+    let conn = index(dir)?;
+    let folder = format!("%://{account}/%");
+    let mut stmt = conn
+        .prepare(&format!(
+            "{SELECT} WHERE mb.url LIKE ?1 AND coalesce(m.deleted, 0) = 0
+               AND (g.message_id_header IN (?2, '<' || ?2 || '>') OR 'rowid:' || m.ROWID = ?2)
+             ORDER BY m.ROWID DESC LIMIT 1"
+        ))
+        .map_err(not_as_expected)?;
+    let found = stmt
+        .query_row(params![folder, message_id], mail_row)
+        .optional()
+        .map_err(not_as_expected)?;
+    let Some(mut m) = found else {
+        return Ok(None);
+    };
+    complete(&conn, dir, account, &mut m, true)?;
+    Ok(Some(m))
+}
+
+/// The columns [`mail_row`] reads.
+const SELECT: &str = "SELECT m.ROWID, g.message_id_header, m.date_received, a.address, a.comment,
+         coalesce(m.subject_prefix, '') || coalesce(s.subject, ''), m.conversation_id,
+         g.model_category, g.model_subcategory, g.model_high_impact, g.urgent,
+         m.automated_conversation, m.unsubscribe_type
+     FROM messages m
+     JOIN mailboxes mb ON mb.ROWID = m.mailbox
+     LEFT JOIN addresses a ON a.ROWID = m.sender
+     LEFT JOIN subjects s ON s.ROWID = m.subject
+     LEFT JOIN message_global_data g ON g.ROWID = m.global_message_id";
+
+fn mail_row(r: &rusqlite::Row) -> rusqlite::Result<Mail> {
+    Ok(Mail {
+        rowid: r.get(0)?,
+        message_id: r
+            .get::<_, Option<String>>(1)?
+            .map(|m| m.trim().trim_matches(['<', '>']).to_owned())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| format!("rowid:{}", r.get::<_, i64>(0).unwrap_or_default())),
+        received_at: DateTime::from_timestamp(r.get::<_, Option<i64>>(2)?.unwrap_or(0), 0)
+            .unwrap_or_default(),
+        from: r.get::<_, Option<String>>(3)?.map(|email| Address {
+            name: r
+                .get::<_, Option<String>>(4)
+                .ok()
+                .flatten()
+                .filter(|n| !n.is_empty()),
+            email: email.to_lowercase(),
+        }),
+        to: Vec::new(),
+        cc: Vec::new(),
+        subject: r.get(5)?,
+        conversation_id: r.get(6)?,
+        apple: AppleCategory {
+            category: r.get(7)?,
+            subcategory: r.get(8)?,
+            high_impact: r.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
+            urgent: r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+            automated: r.get(11)?,
+            unsubscribe: r.get(12)?,
+        },
+        body: None,
+        headers: BTreeMap::new(),
+    })
+}
+
+/// Adds the recipients and, when its file is there, the body and headers.
+/// `any_folder`: look beyond the Inbox (a message moved since).
+fn complete(
+    conn: &Connection,
+    dir: &Path,
+    account: &str,
+    m: &mut Mail,
+    any_folder: bool,
+) -> Result<(), String> {
     let mut rcpt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT a.address, a.comment, r.type FROM recipients r
              JOIN addresses a ON a.ROWID = r.address
              WHERE r.message = ?1 ORDER BY r.type, r.position",
         )
         .map_err(not_as_expected)?;
-    for m in &mut out {
-        let list: Vec<(String, Option<String>, i64)> = rcpt
-            .query_map([m.rowid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .and_then(|r| r.collect())
-            .map_err(not_as_expected)?;
-        for (email, name, kind) in list {
-            let a = Address {
-                name: name.filter(|n| !n.is_empty()),
-                email: email.to_lowercase(),
-            };
-            match kind {
-                0 => m.to.push(a),
-                1 => m.cc.push(a),
-                _ => {}
-            }
-        }
-        if let Some(parsed) = find_emlx(&dir.join(account), m.rowid).and_then(|p| read_emlx(&p)) {
-            m.body = Some(parsed.body);
-            m.headers = parsed.headers;
+    let list: Vec<(String, Option<String>, i64)> = rcpt
+        .query_map([m.rowid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .and_then(|r| r.collect())
+        .map_err(not_as_expected)?;
+    for (email, name, kind) in list {
+        let a = Address {
+            name: name.filter(|n| !n.is_empty()),
+            email: email.to_lowercase(),
+        };
+        match kind {
+            0 => m.to.push(a),
+            1 => m.cc.push(a),
+            _ => {}
         }
     }
-    Ok((out, top))
+    if let Some(parsed) =
+        find_emlx(&dir.join(account), m.rowid, any_folder).and_then(|p| read_emlx(&p))
+    {
+        m.body = Some(parsed.body);
+        m.headers = parsed.headers;
+    }
+    Ok(())
 }
 
-/// The message file for `rowid` under the account folder.
-fn find_emlx(root: &Path, rowid: i64) -> Option<PathBuf> {
+/// The message file for `rowid` under the account folder: in the Inbox,
+/// or with `any_folder` in any mailbox.
+fn find_emlx(root: &Path, rowid: i64, any_folder: bool) -> Option<PathBuf> {
     let names = [format!("{rowid}.emlx"), format!("{rowid}.partial.emlx")];
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -378,7 +416,7 @@ fn find_emlx(root: &Path, rowid: i64) -> Option<PathBuf> {
                 return Some(p);
             }
             // Messages live under `<mailbox>.mbox/<UUID>/Data/…/Messages`.
-            if p.is_dir() && (!name.ends_with(".mbox") || name == "Inbox.mbox") {
+            if p.is_dir() && (any_folder || !name.ends_with(".mbox") || name == "Inbox.mbox") {
                 stack.push(p);
             }
         }

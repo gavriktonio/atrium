@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use atrium_edge_client::SharedClient;
 use atrium_edge_client::applemail::{self, MailAccount};
+use atrium_edge_client::views::EmailView;
 use atrium_edge_client::workmail::{SharedStatus, WorkMailStatus};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -16,6 +17,8 @@ use tauri::{AppHandle, Manager};
 pub struct State {
     status: SharedStatus,
     home: PathBuf,
+    settings: PathBuf,
+    data_dir: PathBuf,
 }
 
 /// Starts the watcher; it does nothing until Settings turns it on.
@@ -27,6 +30,8 @@ pub fn setup(app: &AppHandle, hub: Arc<SharedClient>, settings: PathBuf, data_di
     app.manage(State {
         status: status.clone(),
         home: home.clone(),
+        settings: settings.clone(),
+        data_dir: data_dir.clone(),
     });
     tauri::async_runtime::spawn(atrium_edge_client::workmail::run(
         hub, settings, data_dir, home, status,
@@ -62,6 +67,28 @@ pub fn dash_work_mail(app: AppHandle) -> Result<WorkMailInfo, String> {
         access,
         accounts,
     })
+}
+
+/// A work email in full from Apple Mail, when `mailbox` is work mail's
+/// and Mail still has the message.
+pub fn email_view(
+    app: &AppHandle,
+    mailbox: &str,
+    message_id: &str,
+    title: &str,
+) -> Result<Option<EmailView>, String> {
+    let s = app.state::<State>();
+    let settings = atrium_edge_client::Settings::load_or_create(&s.settings)
+        .map_err(|e| e.to_string())?
+        .work_mail;
+    atrium_edge_client::workmail::email_view(
+        &settings,
+        &s.home,
+        &s.data_dir,
+        mailbox,
+        message_id,
+        title,
+    )
 }
 
 /// Opens System Settings at Full Disk Access; macOS has no prompt for it.
