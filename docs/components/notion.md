@@ -60,6 +60,8 @@ flowchart LR
   the order written is assumed, not verified
   ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)). `draft-mapping`
   adds the three lines when a database has them.
+- Empty property updates without a body edit are refused rather than reported as sent.
+  Parent and size clears retain their explicit null through the audited outbox.
 - **Dependencies.** The optional `blocked_by` and `blocking` fields map
   both sides of the database's own dependency relation (`Blocked by` /
   `Blocking`, or `Depends on` / `Precursor to`); a relation to another
