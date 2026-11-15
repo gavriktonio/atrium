@@ -160,8 +160,10 @@ the Mac.
 
 Dismissing an email's item can say why
 ([ADR 0034](../adr/0034-learning-from-dismissals.md)): the app's
-"Dismissed" message offers *Not for me*, *Handled already*, *Wrong
-details*, *Automated* and *Add a note* (`inbox.feedback`).
+"Dismissed" message has *Give a reason*, a popup with *Not for me*,
+*Handled already*, *Wrong details*, *Automated* and a note, which stays
+until sent (`inbox.feedback`). A plain dismissal is a weak lesson, one
+with a reason a strong one.
 
 | Reason given (all items dismissed) | The scorer learns |
 |---|---|

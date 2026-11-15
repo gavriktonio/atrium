@@ -35,16 +35,18 @@ It is a separate operation, not a field of `inbox.dismiss`, because the
 app sends a dismissal only after its Undo runs out: the reason can come
 before or after it, in any state. Items carry it as `feedback`.
 
-In the app, "Dismissed" for an email's item offers the four reasons as
-one-click buttons and *Add a note*; ignoring them is fine, the message
-goes as before. A reason picked while a note is open is sent with it.
+In the app, Dismiss only dismisses. For an email's item, the "Dismissed"
+message has *Give a reason*, which opens a popup with the four reasons
+and a note; it stays until sent or cancelled, and Send needs a reason (the
+note is optional). Changed on 2026-11-15 from buttons inside the message,
+which vanished with it.
 
 ### What learns from it
 - **The scorer**, as labels. All of an email's items dismissed, with a
   reason: `already_done` or `wrong_details` mean it did need the user
   (its own actionable label, else `ask`); `automated` is `notification`
   and `not_for_me` is `fyi`. A reason given weighs as much as an accepted
-  item (5); without one the weak `fyi` stays.
+  item (5); a plain dismissal stays a weak `fyi` (2).
 - **The models**, as lessons. Each email with feedback becomes a lesson:
   its sender, subject, the items proposed, the reason and the comment.
   When an email is classified, up to four lessons go into the triage and

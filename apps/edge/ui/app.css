@@ -1200,12 +1200,3 @@ button.pv:hover, label.pv:hover, .pv.inl:hover { background: var(--hover); }
 .toast.bad button.tx:hover { color: #fff; }
 .narrow .toast button.tx { min-width: 36px; padding: 0; margin: 0 -6px 0 -2px; }
 
-/* Why a dismissed email's item was wrong (ADR 0034), under "Dismissed". */
-.toast.has-why { flex-wrap: wrap; white-space: normal; width: min(560px, calc(100% - 24px)); row-gap: 6px; }
-.toast .why { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-bottom: 4px; }
-.toast .why > span { opacity: .75; margin-right: 2px; }
-.toast .why button { font-weight: 500; }
-.toast .why button.on { background: color-mix(in srgb, var(--bg) 28%, transparent); }
-.toast .why button:disabled { opacity: .5; }
-.toast .why input { flex: 1 1 180px; min-width: 120px; background: color-mix(in srgb, var(--bg) 12%, transparent); border: 1px solid color-mix(in srgb, var(--bg) 40%, transparent); color: var(--bg); border-radius: 4px; padding: 3px 8px; font: inherit; }
-.toast .why input::placeholder { color: color-mix(in srgb, var(--bg) 60%, transparent); }
