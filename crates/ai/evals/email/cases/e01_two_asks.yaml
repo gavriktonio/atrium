@@ -1,0 +1,24 @@
+id: e01_two_asks
+description: "A client asks for an invoice and a call: two items from one email."
+email:
+  from: {name: Priya Nair, email: priya@harbor-marina.example}
+  to: [{name: Sam Rivera, email: sam@rivera.example}]
+  subject: October invoice and the next release
+  received_at: 2026-11-09T08:12:00Z
+  labels: [INBOX, IMPORTANT]
+  body: |
+    Hi Sam,
+
+    two things. Could you send us the updated invoice for October by Friday?
+    Our accountant is chasing it.
+
+    And could we get on a call next Tuesday at 10:00 to go through the 2.4
+    release notes? Half an hour should do.
+
+    Best,
+    Priya
+expected:
+  actionable: true
+  leaf: [ask, meeting]
+  items: 2
+  kinds: [task, meeting]

@@ -15,9 +15,9 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes, [0033](../adr/0033-email-classification.md) email classification |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
-| Status | macOS capture, form, offline queue, links, the redesigned dashboard, Start chat (T3) and the OpenWhispr watcher done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
+| Status | macOS capture, form, offline queue, links, the redesigned dashboard, Start chat (T3), the OpenWhispr watcher and work mail done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
 ## Crates
 
@@ -240,7 +240,7 @@ Calendar merges the month views it shows.
 
 ### The app's settings
 `edge.yaml` (the hotkeys, how much text a capture reads, Start chat, the
-hand-off folders, the meeting-note watcher, the hub address) is read and saved with `dash_settings` and
+hand-off folders, the meeting-note watcher, work mail, the hub address) is read and saved with `dash_settings` and
 `dash_save_settings`, from Settings → Capture and keys and Connection. A
 save is validated, written, and applied at once: the hotkeys are
 registered again (the old ones come back if a new one is taken) and the
@@ -505,6 +505,44 @@ On the desktop the app watches OpenWhispr's database
 - `cargo run -p atrium-edge-client --example openwhispr` reads the
   database the same way and prints the Notion entry each note matches,
   from the hub's `meetings.list`, without adding anything.
+
+## Work mail from Apple Mail
+
+The work Microsoft 365 account can't be read from the hub, so the app on
+the Mac reads it from Apple Mail's store and classifies it here
+(`client/src/workmail.rs`, the `mail` feature; [email](email.md),
+[ADR 0033](../adr/0033-email-classification.md)):
+
+- Every minute it reads new rows of the chosen account's Inbox
+  (`client/src/applemail.rs`, read-only; the store's layout is in the
+  [Apple Mail probe](../apple-mail-probe.md)). A cursor in
+  `workmail.sqlite` in the app's data folder moves past each message once
+  the hub has its items or its skip, so each is handled once and mail that
+  came while the Mac was off is read at the next start. The first run
+  reads `backfill_days` (3).
+- Each email goes through the shared pipeline on the Mac's Ollama: rules
+  (Apple Mail's own categories and the bulk-mail headers), the scorer,
+  the small model when unsure, the 27b for actionable mail.
+- **Bodies never leave the Mac.** The hub gets one item per ask (title,
+  sender, date, a one-line reason) through `inbox.add`, or for skipped
+  mail the sender, subject, date and why through `inbox.skip`. The
+  scorer's embeddings and labels stay in `workmail.sqlite`; it refits from
+  what the user did with the items and the Skipped log on the hub.
+- While Ollama doesn't answer, mail waits in the store; while the hub
+  can't be reached, the cursor stays. A message that fails three times is
+  logged as skipped.
+- The same classifier answers other tools at
+  `POST http://127.0.0.1:7412/v1/email/classify` (an email as JSON in, the
+  decision out; nothing stored; no token, like Ollama). `work_mail.endpoint`
+  moves or turns it off.
+- Settings → Capture and keys → Work mail turns it on, picks the account
+  (`dash_work_mail` lists Mail's accounts with their names from macOS),
+  shows the watcher's state, and asks for **Full Disk Access**
+  (`dash_full_disk_access` opens System Settings there; macOS has no prompt
+  for it). The models and the endpoint are read when the app starts.
+- `cargo run -p atrium-edge-client --features mail --example workmail -- <account> [days]`
+  classifies recent mail the same way and prints the labels only, without
+  sending anything.
 
 ## What capture can read
 

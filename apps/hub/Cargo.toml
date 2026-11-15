@@ -18,7 +18,7 @@ chrono-tz = "0.10.4"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 futures-util = "0.3.34"
 getrandom = "0.3.4"
-atrium-ai.workspace = true
+atrium-ai = { workspace = true, features = ["schema"] }
 atrium-core = { workspace = true, features = ["schema"] }
 atrium-kb.workspace = true
 atrium-notion.workspace = true
@@ -37,6 +37,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.29.1", features = ["v4"] }
 qrcode = { version = "0.14.1", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
 aws-lc-rs = "1.19.0"

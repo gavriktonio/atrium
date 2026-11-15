@@ -1,0 +1,12 @@
+id: e12_calendar_echo
+description: "An accepted invitation, skipped by a rule."
+email:
+  from: {name: Priya Nair, email: priya@harbor-marina.example}
+  to: [{email: sam@rivera.example}]
+  subject: "Accepted: Harbor release review @ Tue 25 Nov 10:00"
+  received_at: 2026-11-17T14:00:00Z
+  labels: [INBOX]
+  body: Priya Nair has accepted this invitation.
+expected:
+  actionable: false
+  leaf: [calendar_echo]

@@ -21,7 +21,26 @@ pub const GUESS_TASK_PROPERTIES_V2: Template = Template {
     user: include_str!("../prompts/guess_task_properties/v2/user.md"),
 };
 
-pub const ALL: &[Template] = &[GUESS_TASK_PROPERTIES_V1, GUESS_TASK_PROPERTIES_V2];
+/// Email (ADR 0033): one label for mail the scorer isn't sure of.
+pub const EMAIL_TRIAGE_V1: Template = Template {
+    id: "email_triage/v1",
+    system: include_str!("../prompts/email_triage/v1/system.md"),
+    user: include_str!("../prompts/email_triage/v1/user.md"),
+};
+
+/// Email (ADR 0033): one item per thing an actionable email asks.
+pub const EMAIL_EXTRACT_V1: Template = Template {
+    id: "email_extract/v1",
+    system: include_str!("../prompts/email_extract/v1/system.md"),
+    user: include_str!("../prompts/email_extract/v1/user.md"),
+};
+
+pub const ALL: &[Template] = &[
+    GUESS_TASK_PROPERTIES_V1,
+    GUESS_TASK_PROPERTIES_V2,
+    EMAIL_TRIAGE_V1,
+    EMAIL_EXTRACT_V1,
+];
 
 pub fn get(id: &str) -> Option<&'static Template> {
     ALL.iter().find(|t| t.id == id)

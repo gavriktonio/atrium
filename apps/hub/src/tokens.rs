@@ -89,6 +89,9 @@ pub enum Scope {
     /// `meetings:write` or `meetings:write:<account>`: calendar writes
     /// through the outbox.
     MeetingsWrite(Option<String>),
+    /// `messages:read` or `messages:read:<account>`: email the hub read
+    /// from a mailbox (M8), bodies included.
+    MessagesRead(Option<String>),
 }
 
 fn valid_account(a: &str) -> bool {
@@ -123,6 +126,7 @@ impl FromStr for Scope {
             "events" => Self::Events,
             "meetings:read" => Self::MeetingsRead(None),
             "meetings:write" => Self::MeetingsWrite(None),
+            "messages:read" => Self::MessagesRead(None),
             _ => {
                 if let Some(a) = s.strip_prefix("tasks:read:") {
                     Self::TasksRead(account(a)?)
@@ -132,13 +136,15 @@ impl FromStr for Scope {
                     Self::MeetingsRead(account(a)?)
                 } else if let Some(a) = s.strip_prefix("meetings:write:") {
                     Self::MeetingsWrite(account(a)?)
+                } else if let Some(a) = s.strip_prefix("messages:read:") {
+                    Self::MessagesRead(account(a)?)
                 } else {
                     return Err(format!(
                         "unknown scope {s:?} (known: *, tasks:read[:<account>], \
                          tasks:write[:<account>], suggestions:write, suggestions:review, \
                          inbox:read, inbox:add, inbox:review, \
                          capture, search, events, meetings:read[:<account>], \
-                         meetings:write[:<account>])"
+                         meetings:write[:<account>], messages:read[:<account>])"
                     ));
                 }
             }
@@ -166,6 +172,8 @@ impl fmt::Display for Scope {
             Self::MeetingsRead(Some(a)) => write!(f, "meetings:read:{a}"),
             Self::MeetingsWrite(None) => f.write_str("meetings:write"),
             Self::MeetingsWrite(Some(a)) => write!(f, "meetings:write:{a}"),
+            Self::MessagesRead(None) => f.write_str("messages:read"),
+            Self::MessagesRead(Some(a)) => write!(f, "messages:read:{a}"),
         }
     }
 }
@@ -184,7 +192,8 @@ impl Scope {
             (Self::TasksRead(None), Self::TasksRead(_))
             | (Self::TasksWrite(None), Self::TasksWrite(_))
             | (Self::MeetingsRead(None), Self::MeetingsRead(_))
-            | (Self::MeetingsWrite(None), Self::MeetingsWrite(_)) => true,
+            | (Self::MeetingsWrite(None), Self::MeetingsWrite(_))
+            | (Self::MessagesRead(None), Self::MessagesRead(_)) => true,
             _ => self == wanted,
         }
     }
@@ -644,6 +653,9 @@ fn check_scopes(config: &Config, scopes: &[Scope]) -> anyhow::Result<()> {
                     eprintln!("warning: account {a:?} is read-only; {s} allows nothing yet");
                 }
             }
+            Scope::MessagesRead(Some(a)) if !config.gmail.iter().any(|g| &g.id == a) => {
+                bail!("scope {s}: no gmail account {a:?} in the config");
+            }
             _ => {}
         }
     }
@@ -812,6 +824,8 @@ mod tests {
             "capture",
             "search",
             "events",
+            "messages:read",
+            "messages:read:personal",
         ] {
             assert_eq!(s.parse::<Scope>().unwrap().to_string(), s);
         }

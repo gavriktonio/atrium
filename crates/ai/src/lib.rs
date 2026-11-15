@@ -6,6 +6,7 @@
 //! - [`router::Router`]: tries providers in order and honours [`Privacy`].
 //! - [`embed`]: [`Embedder`] implementations for the knowledge base.
 //! - [`jobs`]: concrete jobs such as `guess_task_properties`.
+//! - [`email`]: email classification (ADR 0033), for the hub and the app.
 //! - [`prompts`]: versioned prompt templates from `crates/ai/prompts/`.
 
 use async_trait::async_trait;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod dates;
+pub mod email;
 pub mod embed;
 pub mod eval;
 pub mod jobs;

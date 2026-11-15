@@ -7,6 +7,7 @@ use std::path::Path;
 use atrium_core::api::FormOptions;
 use serde::{Deserialize, Serialize};
 
+use crate::applemail::WorkMailSettings;
 use crate::chat::ChatSettings;
 use crate::handoff::HandoffSettings;
 use crate::openwhispr::MeetingNoteSettings;
@@ -28,6 +29,8 @@ pub struct Settings {
     pub handoff: HandoffSettings,
     /// The OpenWhispr watcher: meeting notes into the Inbox (M5).
     pub meeting_notes: MeetingNoteSettings,
+    /// Work mail from Apple Mail, classified on the Mac (M8).
+    pub work_mail: WorkMailSettings,
 }
 
 impl Default for Settings {
@@ -40,6 +43,7 @@ impl Default for Settings {
             chat: ChatSettings::default(),
             handoff: HandoffSettings::default(),
             meeting_notes: MeetingNoteSettings::default(),
+            work_mail: WorkMailSettings::default(),
         }
     }
 }
@@ -61,6 +65,8 @@ selection_chars: 10000
 # project to its repository (Settings → Capture and keys → Hand off to T3).
 # meeting_notes: finished OpenWhispr notes go to the Inbox (read-only).
 #   Defaults: { enabled: true, db: ~/Library/Application Support/open-whispr/transcriptions.db }
+# work_mail: work email from Apple Mail, classified on this Mac; bodies stay
+#   here (Settings → Capture and keys → Work mail). Off until an account is chosen.
 chat:
   hotkey: Ctrl+Alt+C
 ";

@@ -1,0 +1,20 @@
+id: e04_review_request
+description: "An automated review request is still an ask."
+email:
+  from: {name: Mara Lind, email: notifications@git.example}
+  to: [{email: sam@rivera.example}]
+  subject: "[pixengine] Fix cascade split distances (#311): review requested"
+  received_at: 2026-11-11T13:05:00Z
+  labels: [INBOX]
+  body: |
+    @mara requested your review on pixengine#311: Fix cascade split distances.
+
+    This fixes the shadow flicker on Steam Deck by clamping the split
+    distances. Could you take a look before Thursday's build?
+
+    View it on the web.
+expected:
+  actionable: true
+  leaf: [ask]
+  items: 1
+  kinds: [task]

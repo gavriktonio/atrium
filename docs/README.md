@@ -42,14 +42,14 @@ flowchart LR
   end
   subgraph sor["Systems of record"]
     notion["Notion<br/>personal + work"]
-    google["Google Calendar, Gmail<br/>(planned)"]
+    google["Google Calendar, Gmail"]
   end
   edge -- "/v1" --> hub
   agents -- "/v1 (CLI), /mcp" --> hub
   hermes -- "/mcp" --> hub
   ollama -- "AI jobs, embeddings" --> hub
   hub <--> notion
-  hub -.-> google
+  hub <--> google
 ```
 
 | Area | Page | Code | Track |
@@ -62,6 +62,7 @@ flowchart LR
 | API client, `atrium` CLI | [Client and CLI](components/cli.md) | `crates/client`, `apps/cli` | M4 |
 | Calendars, the Google projection | [Calendars and meetings](components/calendar.md) | `connectors/google`, `apps/hub/src/calendar.rs` | M5 |
 | Toggl → Notion time tracking | [Time tracking](components/time-tracking.md) | `connectors/toggl`, `apps/hub/src/time_tracking.rs` | M7 |
+| Gmail and work mail into the Inbox | [Email](components/email.md) | `connectors/google`, `apps/hub/src/gmail.rs` | M8 |
 | Shared contracts | [Glossary](glossary.md), [Architecture](architecture.md#core-concepts) | `crates/core` | all |
 | Running it | [Deploy runbook](deploy.md), [Connecting clients](clients.md) | `deploy/`, `integrations/` | M0, M4 |
 | Why it is this way | [Decision records](adr/README.md) | | |

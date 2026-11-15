@@ -37,6 +37,8 @@ flowchart TB
     kb[("knowledge base<br/>knowledge.rs → atrium-kb")]
     outbox[("outbox + audit log<br/>atrium-store")]
     tt[("time entries mirror<br/>time_tracking.rs")]
+    msgs[("messages<br/>messages.rs")]
+    lj[("local-only jobs<br/>local_jobs.rs")]
   end
   subgraph bg["Background loops (serve)"]
     sync["task sync, 60 s<br/>sync.rs"]
@@ -46,6 +48,8 @@ flowchart TB
     cal["calendars, 60 s<br/>calendar.rs"]
     time["time tracking, 30 min<br/>time_tracking.rs"]
     wake["snoozed items waking, 1 min<br/>service/inbox.rs"]
+    mail["Gmail, Pub/Sub pull<br/>gmail.rs"]
+    jobs["local-only jobs, when the Mac answers<br/>local_jobs.rs → classify.rs"]
   end
   ops -. "mounts" .-> rest & sse
   ops -. "names" .-> mcp
@@ -58,6 +62,10 @@ flowchart TB
   cal --> meet & outbox
   time --> tt & outbox
   wake --> sug
+  mail --> msgs & lj
+  jobs --> lj & sug
+  jobs -- "local only" --> ollama["the Mac's Ollama"]
+  mail -- "read-only" --> gmail["Gmail"]
   time -- "read" --> toggl["Toggl Track"]
   outbox -- "notion.rs, calendar.rs" --> notion["Notion"]
   outbox -- "calendar.rs" --> google["Google Calendar"]

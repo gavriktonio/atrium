@@ -8,6 +8,10 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# JSON Schemas for the email types (the hub's `email.classify` operation).
+schema = ["dep:schemars", "atrium-core/schema"]
+
 [dependencies]
 anyhow = "1.0.104"
 async-trait = "0.1.92"
@@ -16,6 +20,8 @@ chrono-tz = "0.10.4"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 jsonschema = { version = "0.60.2", default-features = false }
 atrium-core.workspace = true
+rusqlite = "0.41.1"
+schemars = { version = "1.2.3", features = ["chrono04"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

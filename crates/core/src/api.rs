@@ -28,6 +28,9 @@
 //! | `POST /v1/suggestions` | [`CreateSuggestionRequest`] | [`Suggestion`] |
 //! | `GET /v1/search?q=&project=&limit=` | | [`SearchResponse`] |
 //! | `GET /v1/sync-status` | | sync state per task database (diagnostics) |
+//! | `GET /v1/local-jobs` | | [`LocalJobsStatus`] |
+//! | `GET /v1/messages?account=&text=&before=&limit=` | | [`MessageList`] |
+//! | `GET /v1/messages/{ref}` | | [`MessageItem`] with `body` |
 //! | `GET /v1/meetings?from=&to=&account=&project=&kind=&calendar=&text=&limit=` | | [`MeetingList`] |
 //! | `GET /v1/meetings/{ref}` | | [`MeetingItem`] |
 //! | `POST /v1/meetings` | [`CreateMeetingRequest`] | [`MeetingWriteResult`] |
@@ -1356,6 +1359,100 @@ pub struct CalendarStatus {
     pub timezone: String,
 }
 
+/// A name and an address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MessageAddress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub email: String,
+}
+
+/// An email the hub read (M8). Read-only: nothing in a mailbox is changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MessageItem {
+    /// `gmail:<account>:<message id>`. Pass it to `GET /v1/messages/{ref}`.
+    #[serde(rename = "ref")]
+    pub message_ref: String,
+    pub account: AccountId,
+    /// The connector: `gmail`.
+    pub source: String,
+    pub thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<MessageAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<MessageAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<MessageAddress>,
+    pub subject: String,
+    pub received_at: DateTime<Utc>,
+    /// The mailbox's short excerpt.
+    pub snippet: String,
+    /// The mailbox's labels, e.g. `INBOX`, `UNREAD`, `CATEGORY_UPDATES`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// Names of attached files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+    /// The plain-text body: only from `messages.get`, and only within the
+    /// account's retention (about 90 days); afterwards just the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Whether the body was dropped after the retention window.
+    #[serde(default)]
+    pub body_dropped: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct MessageListQuery {
+    pub account: Option<AccountId>,
+    /// Case-insensitive part of the subject, the sender or the excerpt.
+    pub text: Option<String>,
+    /// Only messages received before this time (for paging back).
+    pub before: Option<DateTime<Utc>>,
+    /// Default 50, at most 500.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MessageList {
+    /// Newest first, without bodies.
+    pub messages: Vec<MessageItem>,
+    /// More messages matched than `limit`.
+    pub truncated: bool,
+}
+
+/// Local-only AI jobs waiting on the hub for the Mac's model (`GET
+/// /v1/local-jobs`): counts only, never what the jobs are about.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LocalJobsStatus {
+    /// Jobs not run yet, every kind.
+    pub pending: usize,
+    /// Jobs that gave up after their attempts.
+    pub failed: usize,
+    /// Pending jobs per kind (`email.classify`), oldest first.
+    pub kinds: Vec<LocalJobKind>,
+    /// Since when the local model has been unreachable with jobs waiting;
+    /// None while it answers or nothing waits.
+    pub waiting_since: Option<DateTime<Utc>>,
+    /// The runner's last look at the queue.
+    pub checked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LocalJobKind {
+    pub kind: String,
+    pub pending: usize,
+    /// When the oldest pending job of this kind was queued.
+    pub oldest: DateTime<Utc>,
+}
+
 /// One message on `GET /v1/events` (the SSE `event:` is [`HubEvent::name`],
 /// `data:` this as JSON). Events carry ids, not content: fetch what you need.
 /// A token sees an event with an `account` only if it may read that account.
@@ -1426,6 +1523,14 @@ pub enum HubEvent {
         /// The account it is about, when the hub can tell.
         account: Option<AccountId>,
     },
+    /// A new email reached the hub (M8). Sent to tokens that may read the
+    /// account's messages.
+    #[serde(rename = "message.received")]
+    MessageReceived {
+        /// See [`MessageItem::message_ref`].
+        message: String,
+        account: AccountId,
+    },
     /// Events were missed (a slow reader): reload what you show.
     #[serde(rename = "resync")]
     Resync,
@@ -1442,6 +1547,7 @@ impl HubEvent {
             Self::ProjectChanged { .. } => "project.changed",
             Self::HandoffChanged { .. } => "handoff.changed",
             Self::InboxChanged { .. } => "inbox.changed",
+            Self::MessageReceived { .. } => "message.received",
             Self::Resync => "resync",
         }
     }
@@ -1455,7 +1561,8 @@ impl HubEvent {
             Self::TaskChanged { account, .. }
             | Self::WriteFinished { account, .. }
             | Self::MeetingsChanged { account, .. }
-            | Self::HandoffChanged { account, .. } => Some(account),
+            | Self::HandoffChanged { account, .. }
+            | Self::MessageReceived { account, .. } => Some(account),
             Self::Resync => None,
         }
     }

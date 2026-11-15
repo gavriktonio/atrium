@@ -1,0 +1,14 @@
+id: e05_receipt
+description: "An order confirmation needs nothing."
+email:
+  from: {name: Parts Shop, email: orders@partsshop.example}
+  to: [{email: sam@rivera.example}]
+  subject: Your order 4471-22 has shipped
+  received_at: 2026-11-12T10:00:00Z
+  labels: [INBOX]
+  body: |
+    Thanks for your order! Your USB-C hub (1x) has shipped and arrives on
+    Friday. Total paid: 39.90 EUR. Track your parcel online.
+expected:
+  actionable: false
+  leaf: [receipt, notification]

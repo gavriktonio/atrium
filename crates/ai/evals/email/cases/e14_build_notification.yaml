@@ -1,0 +1,14 @@
+id: e14_build_notification
+description: "A build notice from a no-reply address with an unsubscribe link."
+email:
+  from: {name: CI, email: no-reply@ci.example}
+  to: [{email: sam@rivera.example}]
+  subject: "pixengine: build #2210 passed"
+  received_at: 2026-11-18T09:12:00Z
+  labels: [INBOX]
+  headers:
+    list-unsubscribe: "<https://ci.example/settings/notifications>"
+  body: Build 2210 on main passed in 14m 02s.
+expected:
+  actionable: false
+  leaf: [notification]

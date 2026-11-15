@@ -12,7 +12,7 @@ flowchart LR
     np["Notion personal"]
     nw["Notion work"]
     gc["Google Calendar"]
-    gm["Gmail"]:::planned
+    gm["Gmail"]
   end
   subgraph vps["VPS hermes-live (tailnet only)"]
     subgraph hub["Atrium hub"]
@@ -28,7 +28,7 @@ flowchart LR
     hermes["Hermes (client)"]
   end
   subgraph mac["Mac (antons-macbook-pro)"]
-    edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr watcher"]
+    edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr and work-mail watchers"]
     ollama["Ollama<br/>qwen3.8:27b, qwen3-embedding"]
     ow[("OpenWhispr DB<br/>read-only")]
     agents["Claude Code, Codex, T3"]
@@ -39,7 +39,7 @@ flowchart LR
 
   np & nw <--> conn
   gc <--> conn
-  gm -.-> conn
+  gm -- "read-only, Pub/Sub pull" --> conn
   outbox --> np & nw & gc
   svc --> store & outbox & kb
   rest & mcp --> svc
@@ -141,8 +141,9 @@ schema and let the AI draft the mapping for you to review.
 - Google Calendar: shown calendars are read whole in a window around
   today every 5 minutes; Notion entries are projected one way into an
   Atrium-owned calendar ([calendars](components/calendar.md)).
-- Gmail: `history.list` with a stored `historyId`. A Pub/Sub *pull*
-  subscription can add near-real-time without a public endpoint.
+- Gmail ([email](components/email.md)): `history.list` from a stored
+  `historyId`, woken by a Pub/Sub *pull* subscription: near-real-time
+  without a public endpoint.
 - No two-way calendar sync: entries are written where they live, and the
   projection overwrites edits made to its own calendar (ADR 0016).
 

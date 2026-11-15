@@ -176,58 +176,19 @@ impl CalendarClient {
         query: &[(&str, String)],
         body: Option<&Value>,
     ) -> Result<Option<Value>, GoogleError> {
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let token = self.tokens.token().await?;
-            let mut req = self
-                .http
-                .request(method.clone(), url.clone())
-                .bearer_auth(token)
-                .timeout(TIMEOUT)
-                .query(query);
-            if let Some(b) = body {
-                req = req.json(b);
-            }
-            let err = match req.send().await {
-                Ok(res) => {
-                    let status = res.status().as_u16();
-                    let text = res.text().await.unwrap_or_default();
-                    if (200..300).contains(&status) {
-                        return Ok(if text.trim().is_empty() {
-                            None
-                        } else {
-                            Some(serde_json::from_str(&text).map_err(|e| {
-                                GoogleError::Network(format!("bad response body: {e}"))
-                            })?)
-                        });
-                    }
-                    if status == 401 && attempt == 1 {
-                        self.tokens.invalidate();
-                        continue;
-                    }
-                    let (message, reason) = match serde_json::from_str::<ErrorBody>(&text) {
-                        Ok(b) => (
-                            b.error.message,
-                            b.error.errors.into_iter().find_map(|e| e.reason),
-                        ),
-                        Err(_) => (text.chars().take(300).collect(), None),
-                    };
-                    GoogleError::Api {
-                        status,
-                        reason,
-                        message,
-                    }
-                }
-                Err(e) => GoogleError::Network(e.to_string()),
-            };
-            if !err.is_transient() || attempt >= ATTEMPTS {
-                return Err(err);
-            }
-            let wait = self.retry_base * 2u32.pow(attempt - 1);
-            tracing::debug!(error = %err, ?wait, "google call failed, retrying");
-            tokio::time::sleep(wait).await;
-        }
+        send(
+            &self.http,
+            Auth::Service(&self.tokens),
+            Request {
+                method,
+                url,
+                query,
+                body,
+                timeout: TIMEOUT,
+                retry_base: self.retry_base,
+            },
+        )
+        .await
     }
 
     pub async fn calendar(&self, calendar: &str) -> Result<CalendarMeta, GoogleError> {
@@ -382,6 +343,102 @@ impl CalendarClient {
             Err(e) if matches!(e.status(), Some(404 | 410)) => Ok(()),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// Where a call's access token comes from.
+#[derive(Clone, Copy)]
+pub(crate) enum Auth<'a> {
+    Service(&'a TokenSource),
+    User(&'a crate::oauth::UserTokens),
+}
+
+impl Auth<'_> {
+    async fn token(&self) -> Result<String, GoogleError> {
+        match self {
+            Self::Service(t) => t.token().await,
+            Self::User(t) => t.token().await,
+        }
+    }
+
+    fn invalidate(&self) {
+        match self {
+            Self::Service(t) => t.invalidate(),
+            Self::User(t) => t.invalidate(),
+        }
+    }
+}
+
+/// One Google API request.
+pub(crate) struct Request<'a> {
+    pub method: Method,
+    pub url: Url,
+    pub query: &'a [(&'a str, String)],
+    pub body: Option<&'a Value>,
+    pub timeout: Duration,
+    /// The first wait before a retry; it doubles each time.
+    pub retry_base: Duration,
+}
+
+/// Sends a request with a fresh token, retrying rate limits and server
+/// errors a few times, and a 401 once with a new token. Answers the JSON
+/// body, None when it is empty.
+pub(crate) async fn send(
+    http: &reqwest::Client,
+    auth: Auth<'_>,
+    r: Request<'_>,
+) -> Result<Option<Value>, GoogleError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let token = auth.token().await?;
+        let mut req = http
+            .request(r.method.clone(), r.url.clone())
+            .bearer_auth(token)
+            .timeout(r.timeout)
+            .query(r.query);
+        if let Some(b) = r.body {
+            req = req.json(b);
+        }
+        let err =
+            match req.send().await {
+                Ok(res) => {
+                    let status = res.status().as_u16();
+                    let text = res.text().await.unwrap_or_default();
+                    if (200..300).contains(&status) {
+                        return Ok(if text.trim().is_empty() {
+                            None
+                        } else {
+                            Some(serde_json::from_str(&text).map_err(|e| {
+                                GoogleError::Network(format!("bad response body: {e}"))
+                            })?)
+                        });
+                    }
+                    if status == 401 && attempt == 1 {
+                        auth.invalidate();
+                        continue;
+                    }
+                    let (message, reason) = match serde_json::from_str::<ErrorBody>(&text) {
+                        Ok(b) => (
+                            b.error.message,
+                            b.error.errors.into_iter().find_map(|e| e.reason),
+                        ),
+                        Err(_) => (text.chars().take(300).collect(), None),
+                    };
+                    GoogleError::Api {
+                        status,
+                        reason,
+                        message,
+                    }
+                }
+                Err(e) => GoogleError::Network(e.to_string()),
+            };
+        if !err.is_transient() || attempt >= ATTEMPTS {
+            return Err(err);
+        }
+        let wait = r.retry_base * 2u32.pow(attempt - 1);
+        tracing::debug!(error = %err, ?wait, "google call failed, retrying");
+        tokio::time::sleep(wait).await;
     }
 }
 

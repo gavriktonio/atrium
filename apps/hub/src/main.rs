@@ -4,13 +4,17 @@ mod api;
 mod backup;
 mod calendar;
 mod checks;
+mod classify;
 mod db;
 mod events;
+mod gmail;
 mod handoffs;
 mod inbox;
 mod knowledge;
+mod local_jobs;
 mod mcp;
 mod meetings;
+mod messages;
 mod notion;
 mod ops;
 mod projects;
@@ -97,6 +101,9 @@ enum Command {
     /// Time tracking: Toggl entries mirrored into Notion (ADR 0026).
     #[command(subcommand)]
     Time(time_tracking::TimeCommand),
+    /// Gmail (M8): sign in as the user, mailbox status, read new mail once.
+    #[command(subcommand)]
+    Gmail(gmail::GmailCommand),
 }
 
 /// How often the project registry is read again from Notion.
@@ -139,6 +146,9 @@ fn migrate(db: &Db) -> anyhow::Result<()> {
     db.migrate(projects::MIGRATIONS)?;
     db.migrate(handoffs::MIGRATIONS)?;
     db.migrate(time_tracking::MIGRATIONS)?;
+    db.migrate(local_jobs::MIGRATIONS)?;
+    db.migrate(messages::MIGRATIONS)?;
+    db.migrate(classify::MIGRATIONS)?;
     Ok(())
 }
 
@@ -251,6 +261,7 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         }
     };
 
+    let local_jobs = local_jobs::Queue::new(db.clone());
     let calendars = Arc::new(
         open_calendars(config, hub.clone(), db, registry.clone(), timezone)?
             .with_events(events.clone()),
@@ -259,6 +270,9 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         calendars: calendars.clone(),
         hub: hub.clone(),
         inbox: inbox::Store::new(db.clone()),
+        local_jobs: local_jobs.clone(),
+        messages: messages::Store::new(db.clone()),
+        classifier: classify::MailClassifier::open(config, db.clone()).map(Arc::new),
         archive: projects::Archive::new(db.clone()),
         handoffs: handoffs::Handoffs::new(db.clone()),
         registry: registry.clone(),
@@ -274,12 +288,23 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         events: events.clone(),
         mcp_allowed_origins: config.hub.mcp_allowed_origins.clone(),
     });
-    let syncer = tokio::spawn(sync::run(hub.clone(), tasks, registry.clone(), events));
+    let syncer = tokio::spawn(sync::run(
+        hub.clone(),
+        tasks,
+        registry.clone(),
+        events.clone(),
+    ));
 
     let mut jobs = vec![
         tokio::spawn(calendars.run()),
         tokio::spawn(service::inbox::wake(api.clone())),
+        tokio::spawn(local_jobs.clone().run()),
     ];
+    local_jobs.add_handler(gmail::CLASSIFY, Arc::new(classify::GmailJobs::new(&api)));
+    let mail = messages::Store::new(db.clone());
+    for mailbox in gmail::open_all(config, &mail, &local_jobs, &events) {
+        jobs.push(tokio::spawn(mailbox.run()));
+    }
     match time_tracking::TimeTracking::open(config, hub.clone(), db.clone(), timezone) {
         Ok(Some(t)) => jobs.push(tokio::spawn(Arc::new(t).run())),
         Ok(None) => {}
@@ -459,6 +484,12 @@ async fn main() -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    // Signing in happens on a machine with a browser, without the hub's config.
+    if let Some(Command::Gmail(cmd @ gmail::GmailCommand::SignIn { .. })) = args.command {
+        gmail::run(cmd, None, None).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
     if let Some(Command::Openapi) = &args.command {
         println!("{}", serde_json::to_string_pretty(ops::document())?);
         return Ok(ExitCode::SUCCESS);
@@ -539,6 +570,13 @@ async fn main() -> anyhow::Result<ExitCode> {
             let tt = time_tracking::TimeTracking::open(&config, hub, db, timezone)?
                 .context("the config has no time_tracking section")?;
             time_tracking::run(cmd, Arc::new(tt)).await?;
+        }
+        Some(Command::Gmail(cmd)) => {
+            std::fs::create_dir_all(&config.hub.data_dir)
+                .with_context(|| format!("creating {}", config.hub.data_dir.display()))?;
+            let db = Db::open(&db_path(&config))?;
+            migrate(&db)?;
+            gmail::run(cmd, Some(&config), Some(db)).await?;
         }
         Some(Command::Kb(cmd)) => {
             std::fs::create_dir_all(&config.hub.data_dir)

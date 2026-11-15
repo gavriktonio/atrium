@@ -25,6 +25,8 @@ mod probe;
 mod token;
 #[cfg(any(target_os = "macos", target_os = "android"))]
 mod widget;
+#[cfg(desktop)]
+mod workmail;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -210,6 +212,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             home,
         ));
     }
+    // Work mail from Apple Mail, classified on this Mac.
+    #[cfg(desktop)]
+    workmail::setup(
+        app.handle(),
+        hub.clone(),
+        settings_path.clone(),
+        data_dir.clone(),
+    );
 
     #[cfg(desktop)]
     {
@@ -310,6 +320,8 @@ pub fn run() {
         handoff::dash_handoff_machines,
         handoff::dash_handoff_job,
         handoff::dash_set_project_repo,
+        workmail::dash_work_mail,
+        workmail::dash_full_disk_access,
     ]);
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![

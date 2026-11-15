@@ -1,0 +1,16 @@
+id: e15_bill_due
+description: "A bill that must be paid by a date is an ask."
+email:
+  from: {name: Allround Insurance, email: billing@allround.example}
+  to: [{email: sam@rivera.example}]
+  subject: Your car insurance renewal
+  received_at: 2026-11-18T10:00:00Z
+  labels: [INBOX]
+  body: |
+    Dear customer, your car insurance renews on 1 December. Please pay the
+    yearly premium of 412 EUR by November 30 to stay covered. You can pay
+    in your account or by bank transfer.
+expected:
+  actionable: true
+  leaf: [ask, task_change]
+  items: 1

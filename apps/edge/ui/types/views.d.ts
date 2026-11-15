@@ -223,6 +223,40 @@ export type EdgeSettings = {
   handoff: { targets: HandoffTarget[]; no_project: string; roots: string[] };
   /** The OpenWhispr watcher (M5). */
   meeting_notes?: { enabled: boolean; db: string };
+  /** Work mail from Apple Mail, classified on this Mac (M8). */
+  work_mail?: WorkMailSettings;
+};
+
+/** `work_mail` in edge.yaml (apps/edge/client/src/applemail.rs). */
+export type WorkMailSettings = {
+  enabled: boolean;
+  /** The Mail account's UUID. */
+  account?: string | null;
+  mailbox: string;
+  ollama_url: string;
+  triage_model?: string | null;
+  extract_model?: string | null;
+  embed_model?: string | null;
+  backfill_days: number;
+  calendar?: string | null;
+  endpoint: string;
+};
+
+/** One Apple Mail account (apps/edge/client/src/applemail.rs). */
+export type MailAccount = { id: string; kind: string; name?: string | null; address?: string | null; inbox: number };
+
+/** dash_work_mail (apps/edge/app/src/workmail.rs). */
+export type WorkMailInfo = {
+  status: {
+    state: "" | "off" | "choose_account" | "needs_access" | "no_hub" | "waiting_for_mac" | "hub_unreachable" | "ok" | "error";
+    message?: string | null;
+    checked_at?: string | null;
+    items: number;
+    skipped: number;
+    endpoint?: string | null;
+  };
+  access: boolean;
+  accounts: MailAccount[];
 };
 
 /** Where one project's tasks run when handed off (`handoff.targets`). */

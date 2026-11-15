@@ -1,0 +1,16 @@
+id: e07_reply_owed
+description: "A friend asks a question; only an answer is owed."
+email:
+  from: {name: Kai Brandt, email: kai@nightshift.example}
+  to: [{email: sam@rivera.example}]
+  subject: Saturday?
+  received_at: 2026-11-13T19:20:00Z
+  labels: [INBOX]
+  body: |
+    Yo, are you coming to the Lindenpark gig on Saturday or should I find
+    someone else for the merch table? Let me know.
+expected:
+  actionable: true
+  leaf: [reply, ask]
+  items: 1
+  kinds: [[reply], [task]]

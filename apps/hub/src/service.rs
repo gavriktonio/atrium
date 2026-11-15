@@ -19,11 +19,11 @@ use std::fmt;
 
 use atrium_core::api::{
     CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HubEvent,
-    PersonLoad, PersonOption, ProjectInfo, ProjectRepo, ProjectsQuery, ProjectsResponse,
-    ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem, TaskList,
-    TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse, UpdateProjectRequest,
-    UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
-    task_ref,
+    LocalJobsStatus, PersonLoad, PersonOption, ProjectInfo, ProjectRepo, ProjectsQuery,
+    ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem,
+    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse,
+    UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus, database_ref,
+    parse_database_ref, parse_task_ref, task_ref,
 };
 use atrium_core::connector::{BodyEdit, TaskSink};
 use atrium_core::model::{
@@ -52,6 +52,7 @@ pub mod family;
 pub mod handoff;
 pub mod inbox;
 pub mod meetings;
+pub mod messages;
 
 pub use handoff::handoff_task;
 
@@ -295,6 +296,9 @@ pub fn visible(api: &Api, p: &Principal, event: &HubEvent) -> bool {
         | HubEvent::InboxChanged { account, .. } => may_see_suggestion(api, p, account.as_deref()),
         HubEvent::MeetingsChanged { account, .. } => {
             p.allows(&Scope::MeetingsRead(Some(account.clone())))
+        }
+        HubEvent::MessageReceived { account, .. } => {
+            p.allows(&Scope::MessagesRead(Some(account.clone())))
         }
         // An inbox item's hand-off follows the item.
         HubEvent::HandoffChanged { task, account, .. }
@@ -1892,6 +1896,34 @@ pub fn sync_status(api: &Api, p: &Principal) -> Result<Vec<SyncStatus>> {
         .into_iter()
         .filter(|s| accounts.contains(&s.container.account))
         .collect())
+}
+
+/// Classifies one email on the Mac's models, storing nothing (ADR 0033).
+pub async fn classify_email(
+    api: &Api,
+    p: &Principal,
+    email: atrium_ai::email::Email,
+) -> Result<atrium_ai::email::Decision> {
+    p.require(&Scope::InboxAdd)?;
+    if email.subject.trim().is_empty() && email.body.trim().is_empty() {
+        return Err(Error::BadInput(
+            "give the email's `subject` or `body`".into(),
+        ));
+    }
+    let classifier = api.classifier.clone().ok_or_else(|| {
+        Error::Unavailable("the hub has no ai section: nothing to classify with".into())
+    })?;
+    classifier.classify(api, &email).await.map_err(|e| match e {
+        atrium_core::Error::Unavailable(m) => Error::Unavailable(format!("the Mac's models: {m}")),
+        other => Error::Internal(anyhow::anyhow!(other.to_string())),
+    })
+}
+
+/// How many local-only jobs wait for the Mac. Counts only, so anyone who
+/// may read the Inbox may see them.
+pub fn local_jobs_status(api: &Api, p: &Principal) -> Result<LocalJobsStatus> {
+    p.require(&Scope::InboxRead)?;
+    Ok(api.local_jobs.status()?)
 }
 
 #[cfg(test)]

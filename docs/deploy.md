@@ -434,6 +434,62 @@ a calendar for the projection, and mappings for the Notion calendars. Once:
    (and `agents-mac`, `hermes`). Update the app first: builds from before
    calendars ignore the new scopes, newer ones show the Calendar.
 
+## Gmail
+
+The personal mailbox is read on the hub through the Gmail API, as you,
+read-only ([email](components/email.md)). New mail is announced through a
+Pub/Sub **pull** subscription, so the hub needs no public endpoint and
+the Mac can be off. Once:
+
+1. **Google Cloud project.** In the [Google Cloud console](https://console.cloud.google.com/)
+   (the `atrium` project from the calendars works), enable the **Gmail
+   API** and the **Cloud Pub/Sub API**.
+2. **Consent screen.** *Google Auth Platform → Branding*: an app name
+   ("Atrium") and your address. *Audience*: External, then **Publish
+   app** so it is *In production*. While it is in Testing, Google expires
+   refresh tokens after seven days. Google doesn't verify a personal app;
+   at sign-in you click past "Google hasn't verified this app".
+   *Data access*: add `gmail.readonly` and `pubsub`.
+3. **OAuth client.** *Clients → Create client → Desktop app*. Keep the
+   client id and secret.
+4. **Topic and subscription.** *Pub/Sub → Topics → Create topic*
+   `gmail`, without a default subscription. In the topic's *Permissions*,
+   add the principal `gmail-api-push@system.gserviceaccount.com` with the
+   role **Pub/Sub Publisher**: that is how Gmail posts to it. Then
+   *Subscriptions → Create*: `atrium-hub` on that topic, delivery
+   **Pull**, retention 1 day.
+5. **Sign in** on the Mac (it opens a browser), as the Gmail account to
+   read:
+   ```sh
+   export ATRIUM_GMAIL_CLIENT_ID=<client id> ATRIUM_GMAIL_CLIENT_SECRET=<secret>
+   cargo run -p atrium-hub -- gmail sign-in
+   ```
+   It prints the refresh token on stdout.
+6. **Secrets.** Add `ATRIUM_GMAIL_CLIENT_ID`, `ATRIUM_GMAIL_CLIENT_SECRET`
+   and `ATRIUM_GMAIL_REFRESH_TOKEN` to the sops file and push them with
+   `deploy/push-secrets.sh`.
+7. **Config** in `/etc/atrium/hub.yaml` (see `config/example.yaml`): a
+   `gmail:` account `personal` with the three `_env` names, `topic:
+   projects/<project>/topics/gmail` and `subscription:
+   projects/<project>/subscriptions/atrium-hub`. Without `topic` and
+   `subscription` the hub polls every 3 minutes instead. `calendar` (a
+   writable calendar ref from `atrium-hub calendar status`) lets proposed
+   meetings become calendar entries; without it they become tasks.
+   Classification needs the `ai:` section's `ollama_url` (the Mac), and
+   the models pulled there: `ollama pull qwen3.5:4b-mxfp8` and
+   `qwen3-embedding:0.6b` next to the 27b (`ai.email_*_model` change them).
+8. **Check and start.** `atrium-hub --check-config`, then `atrium-hub
+   gmail sync` reads the last two days of the inbox (`backfill_days`) and
+   sets up the watch. Restart the hub; `atrium-hub gmail status` shows
+   the address, the cursor, the watch's expiry and the last error.
+9. **Tokens.** The app and agents read mail with `messages:read`:
+   `atrium-hub token grant pixel --scope messages:read:personal` (and the
+   Mac's app token).
+
+To sign in again (a revoked token, `invalid_grant` in `gmail status`),
+repeat steps 5 and 6. To stop reading mail, remove the `gmail:` account
+and revoke Atrium at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+
 ## Time tracking
 
 Toggl entries are mirrored into three Notion databases

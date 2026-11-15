@@ -257,6 +257,10 @@ The Rust types live in `crates/core/src/api.rs`. The common routes:
 | `PATCH /v1/meetings/{ref}` | `meetings:write:<account>` | `UpdateMeetingRequest` | `MeetingWriteResult` |
 | `DELETE /v1/meetings/{ref}` | `meetings:write:<account>` | `?idempotency_key=` | `MeetingWriteResult` |
 | `GET /v1/calendar-status` | `meetings:read` | | `CalendarStatus` |
+| `GET /v1/messages` | `messages:read` | `?account=&text=&before=&limit=` | `MessageList` |
+| `GET /v1/messages/{ref}` | `messages:read:<account>` | | `MessageItem` (with `body`) |
+| `GET /v1/local-jobs` | `inbox:read` | | `LocalJobsStatus` |
+| `POST /v1/email/classify` | `inbox:add` | `Email` | `Decision` (503 while the Mac is away) |
 | `GET /v1/inbox` | `inbox:read` | `?state=&kind=&source_key=&hide_snoozed=&limit=` | `InboxItem[]` |
 | `GET /v1/inbox/{id}` | `inbox:read` | | `InboxItem` |
 | `POST /v1/inbox` | `inbox:add` | `AddInboxItemRequest` (one `action`, or a `note`) | `InboxItem` |

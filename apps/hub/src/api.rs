@@ -30,10 +30,11 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, LlmInput, LlmInputRequest,
-    MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
-    MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
-    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
-    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus,
+    LocalJobsStatus, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
+    MeetingWriteResult, MessageItem, MessageList, MessageListQuery, ProjectInfo, ProjectsQuery,
+    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
+    WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
@@ -80,6 +81,12 @@ pub struct Api {
     pub hub: Arc<notion::Hub>,
     /// Inbox items and the Skipped log (ADR 0030).
     pub inbox: inbox::Store,
+    /// Local-only AI jobs waiting for the Mac (email classification).
+    pub local_jobs: crate::local_jobs::Queue,
+    /// Email the hub read from Gmail (M8).
+    pub messages: crate::messages::Store,
+    /// Classifies email on the Mac's Ollama (ADR 0033); None without `ai`.
+    pub classifier: Option<Arc<crate::classify::MailClassifier>>,
     /// Projects the user archived (hidden unless asked for).
     pub archive: crate::projects::Archive,
     /// Agent threads tasks were handed off to (ADR 0023).
@@ -176,6 +183,10 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "debug.llm_input" => on(m, llm_input),
         "knowledge.search" => on(m, search),
         "sync.status" => on(m, sync_status),
+        "local_jobs.status" => on(m, local_jobs_status),
+        "messages.list" => on(m, list_messages),
+        "email.classify" => on(m, classify_email),
+        "messages.get" => on(m, get_message),
         "meetings.list" => on(m, list_meetings),
         "meetings.get" => on(m, get_meeting),
         "meetings.create" => on(m, create_meeting),
@@ -1084,6 +1095,15 @@ async fn sync_status(State(api): State<Arc<Api>>, caller: Principal) -> ApiResul
     ))
 }
 
+async fn local_jobs_status(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+) -> ApiResult<LocalJobsStatus> {
+    Ok(Json(
+        db::blocking(move || service::local_jobs_status(&api, &caller)).await?,
+    ))
+}
+
 /// `GET /v1/openapi.json`: the operation catalog as OpenAPI 3.1. Any valid
 /// token may read it.
 async fn list_meetings(
@@ -1102,6 +1122,34 @@ async fn get_meeting(
     Path(r): Path<String>,
 ) -> ApiResult<MeetingItem> {
     let item = db::blocking(move || service::meetings::get_meeting(&api, &caller, &r)).await?;
+    Ok(Json(item))
+}
+
+async fn list_messages(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    q: Result<Query<MessageListQuery>, QueryRejection>,
+) -> ApiResult<MessageList> {
+    let Query(q) = q?;
+    let list = db::blocking(move || service::messages::list_messages(&api, &caller, q)).await?;
+    Ok(Json(list))
+}
+
+async fn classify_email(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    body: Result<Json<atrium_ai::email::Email>, JsonRejection>,
+) -> ApiResult<atrium_ai::email::Decision> {
+    let Json(email) = body?;
+    Ok(Json(service::classify_email(&api, &caller, email).await?))
+}
+
+async fn get_message(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(r): Path<String>,
+) -> ApiResult<MessageItem> {
+    let item = db::blocking(move || service::messages::get_message(&api, &caller, &r)).await?;
     Ok(Json(item))
 }
 
@@ -1438,6 +1486,9 @@ mod tests {
             calendars,
             hub,
             inbox: inbox::Store::new(db.clone()),
+            local_jobs: crate::local_jobs::Queue::new(db.clone()),
+            messages: crate::messages::Store::new(db.clone()),
+            classifier: None,
             archive: crate::projects::Archive::new(db.clone()),
             handoffs: crate::handoffs::Handoffs::new(db.clone()),
             registry,
@@ -1748,6 +1799,9 @@ mod tests {
             calendars: s.api.calendars.clone(),
             hub: s.api.hub.clone(),
             inbox: s.api.inbox.clone(),
+            local_jobs: s.api.local_jobs.clone(),
+            messages: s.api.messages.clone(),
+            classifier: s.api.classifier.clone(),
             archive: s.api.archive.clone(),
             handoffs: s.api.handoffs.clone(),
             registry: s.api.registry.clone(),

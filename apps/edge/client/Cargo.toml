@@ -9,7 +9,15 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Work mail from Apple Mail, classified on the Mac (the desktop app turns it on).
+mail = ["dep:atrium-ai", "dep:axum", "dep:anyhow", "dep:chrono-tz"]
+
 [dependencies]
+anyhow = { version = "1.0.104", optional = true }
+atrium-ai = { workspace = true, optional = true }
+axum = { version = "0.8.9", optional = true }
+chrono-tz = { version = "0.10.4", optional = true }
 chrono = "0.4.45"
 atrium-client.workspace = true
 atrium-core.workspace = true
@@ -17,9 +25,11 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml_ng = "0.10.0"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-# Reads OpenWhispr's database, read-only (the meeting-note watcher).
+# Work mail: the bodies in Apple Mail's .emlx files.
+mail-parser = "1"
+# Reads OpenWhispr's database and Apple Mail's index, read-only (the watchers).
 rusqlite = { version = "0.41.1", features = ["bundled"] }
-tokio = { version = "1.54.1", features = ["macros", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "sync", "time", "net"] }
 tracing = "0.1.44"
 uuid = { version = "1.29.1", features = ["v4", "serde"] }
 
@@ -31,3 +41,7 @@ tempfile = "3"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 wiremock = "0.6.5"
+
+[[example]]
+name = "workmail"
+required-features = ["mail"]
