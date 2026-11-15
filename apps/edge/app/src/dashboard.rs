@@ -20,6 +20,7 @@ use atrium_core::api::{
 };
 use atrium_core::inbox::{FeedbackRequest, InboxItem, PushNoteRequest, SkippedEmail, SkippedQuery};
 use atrium_core::suggestion::Action;
+use atrium_edge_client::views::EmailView;
 use atrium_edge_client::{
     Connection, Dashboard, HubClient, Prefs, PrefsStore, Settings, Settled, SharedClient, Sink,
     TaskDetails, View, ViewKey,
@@ -547,11 +548,38 @@ pub async fn pair(app: &AppHandle, hub: String, token: String) -> Result<Connect
     Ok(s.dash.connection())
 }
 
-/// Opens a link (a task's Notion page) in the browser or the Notion app.
+/// An inbox item's email in full, for "Where it came from": work mail's
+/// from Apple Mail on this Mac, Gmail's from the hub (`messages.get`).
+/// `title` picks the item's own passage to highlight; `excerpt` is the
+/// one the item carries.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_email(
+    app: AppHandle,
+    account: String,
+    message_id: String,
+    title: String,
+    excerpt: Option<String>,
+) -> Result<EmailView, String> {
+    #[cfg(desktop)]
+    if let Some(v) = crate::workmail::email_view(&app, &account, &message_id, &title)? {
+        return Ok(v);
+    }
+    let _ = &title;
+    let client = state(&app).hub.get().ok_or("Not paired with a hub.")?;
+    let m = client
+        .message(&format!("gmail:{account}:{message_id}"))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(EmailView::from_message(m, excerpt))
+}
+
+/// Opens a link: a Notion page in the browser or the Notion app, or on
+/// the Mac an Apple Mail message (`message:`).
 #[tauri::command(rename_all = "snake_case")]
 pub fn dash_open_url(app: AppHandle, url: String) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err(format!("not opening {url:?}: only https links"));
+    let mail = cfg!(target_os = "macos") && url.starts_with("message:");
+    if !url.starts_with("https://") && !mail {
+        return Err(format!("not opening {url:?}: only https and Mail links"));
     }
     app.opener()
         .open_url(url, None::<&str>)

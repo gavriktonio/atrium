@@ -434,6 +434,12 @@ impl HubClient {
             .await
     }
 
+    /// `messages.get`: one email with its body while it is kept.
+    pub async fn message(&self, message_ref: &str) -> Result<atrium_core::api::MessageItem> {
+        self.get(&format!("/v1/messages/{}", segment(message_ref)))
+            .await
+    }
+
     /// `inbox.feedback`
     pub async fn feedback_item(&self, id: Uuid, req: &FeedbackRequest) -> Result<InboxItem> {
         self.post(&format!("/v1/inbox/{id}/feedback"), req).await

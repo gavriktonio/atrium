@@ -26,6 +26,7 @@
  * @typedef {import("../types/views").PushNoteRequest} PushNoteRequest
  * @typedef {import("../types/views").SkippedEmail} SkippedEmail
  * @typedef {import("../types/views").FeedbackRequest} FeedbackRequest
+ * @typedef {import("../types/views").EmailView} EmailView
  * @typedef {import("../types/views").HandoffStarted} HandoffStarted
  * @typedef {import("../types/views").HandoffMachines} HandoffMachines
  * @typedef {import("../types/views").HandoffJob} HandoffJob
@@ -70,6 +71,8 @@ export const api = {
   dismiss: (item, hold_ms) => call("dash_dismiss", { item, hold_ms }),
   /** Says why an item is wrong (ADR 0034); sent at once. @param {string} item @param {FeedbackRequest} feedback @returns {Promise<string>} */
   feedback: (item, feedback) => call("dash_feedback", { item, feedback }),
+  /** An inbox item's email in full, with the passage to highlight. @param {string} account @param {string} message_id @param {string} title @param {string|null} excerpt @returns {Promise<EmailView>} */
+  email: (account, message_id, title, excerpt) => call("dash_email", { account, message_id, title, excerpt }),
   /** Hides an item until `until` (RFC 3339), or brings it back (null). @param {string} item @param {string|null} until @param {number} [hold_ms] @returns {Promise<string>} */
   snooze: (item, until, hold_ms) => call("dash_snooze", { item, until, hold_ms }),
   /** The Skipped log for the last `days` days. @param {number} days @returns {Promise<SkippedEmail[]>} */

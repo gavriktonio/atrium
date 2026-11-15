@@ -74,6 +74,16 @@ export type ItemHandoff = S["ItemHandoff"];
 export type SkippedEmail = S["SkippedEmail"];
 export type FeedbackReason = S["FeedbackReason"];
 export type FeedbackRequest = S["FeedbackRequest"];
+/** An item's email in full: work mail's from Apple Mail on the Mac, Gmail's from the hub. */
+export type EmailView = {
+  from: string | null;
+  to: string[];
+  cc: string[];
+  subject: string;
+  received_at: string | null;
+  body: string | null;
+  highlights: string[];
+};
 export type NoteSteps = S["NoteSteps"];
 /** inbox.push_note: the entry it matched (neither), another one, or a new one. */
 export type PushNoteRequest = { meeting?: string | null; create?: CreateMeetingRequest | null };

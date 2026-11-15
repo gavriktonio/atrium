@@ -31,6 +31,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::applemail::{self, Mail, WorkMailSettings};
+use crate::views::EmailView;
 use crate::{Settings, SharedClient};
 
 /// How often the store is read.
@@ -77,6 +78,13 @@ pub fn open_db(path: &Path) -> rusqlite::Result<Connection> {
         "CREATE TABLE IF NOT EXISTS workmail_cursor (
              account TEXT PRIMARY KEY,
              rowid INTEGER NOT NULL
+         );
+         -- The sentence that asked for each item: it stays on the Mac.
+         CREATE TABLE IF NOT EXISTS workmail_quotes (
+             source_key TEXT NOT NULL,
+             title TEXT NOT NULL,
+             quote TEXT NOT NULL,
+             PRIMARY KEY (source_key, title)
          );",
     )?;
     Ok(conn)
@@ -89,6 +97,68 @@ fn cursor(conn: &Connection, account: &str) -> rusqlite::Result<Option<i64>> {
         |r| r.get(0),
     )
     .optional()
+}
+
+fn save_quote(conn: &Connection, key: &str, title: &str, quote: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO workmail_quotes (source_key, title, quote) VALUES (?1, ?2, ?3)",
+        params![key, title, quote],
+    )?;
+    Ok(())
+}
+
+/// A work email in full from Apple Mail, with the sentence that asked for
+/// the item titled `title` (else every item's), for "Where it came from".
+/// None when it isn't the work mailbox's or Mail no longer has it.
+pub fn email_view(
+    s: &WorkMailSettings,
+    home: &Path,
+    data_dir: &Path,
+    mailbox: &str,
+    message_id: &str,
+    title: &str,
+) -> std::result::Result<Option<EmailView>, String> {
+    let Some(account) = s.account.as_deref().filter(|a| !a.is_empty()) else {
+        return Ok(None);
+    };
+    if mailbox != s.mailbox {
+        return Ok(None);
+    }
+    let dir = applemail::store_dir(home)?;
+    let Some(m) = applemail::read_one(&dir, account, message_id)? else {
+        return Ok(None);
+    };
+    let key = format!("email:{mailbox}:{message_id}");
+    let quotes: Vec<(String, String)> = open_db(&data_dir.join(DB_FILE))
+        .and_then(|c| {
+            let mut stmt =
+                c.prepare("SELECT title, quote FROM workmail_quotes WHERE source_key = ?1")?;
+            stmt.query_map([&key], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    let mine: Vec<String> = quotes
+        .iter()
+        .filter(|(t, _)| t == title)
+        .map(|(_, q)| q.clone())
+        .collect();
+    let show = |a: &applemail::Address| match &a.name {
+        Some(n) => format!("{n} <{}>", a.email),
+        None => a.email.clone(),
+    };
+    Ok(Some(EmailView {
+        from: m.from.as_ref().map(show),
+        to: m.to.iter().map(show).collect(),
+        cc: m.cc.iter().map(show).collect(),
+        subject: m.subject,
+        received_at: Some(m.received_at),
+        body: m.body,
+        highlights: if mine.is_empty() {
+            quotes.into_iter().map(|(_, q)| q).collect()
+        } else {
+            mine
+        },
+    }))
 }
 
 fn save_cursor(conn: &Connection, account: &str, rowid: i64) -> rusqlite::Result<()> {
@@ -356,7 +426,15 @@ impl WorkMail {
             };
             let sent = if decision.actionable {
                 let mut ok = true;
-                for req in requests(&email, &decision, &target) {
+                let reqs = requests(&email, &decision, &target);
+                for (req, item) in reqs.iter().zip(&decision.items) {
+                    if let Some(q) = &item.quote {
+                        let title = req.action.as_ref().and_then(|a| a.title());
+                        let title = title.unwrap_or(&item.title);
+                        let _ = self.with_db(|c| save_quote(c, &email.key(), title, q));
+                    }
+                }
+                for req in reqs {
                     match hub.add_inbox_item(&req).await {
                         Ok(_) => self.status.lock().expect("status").items += 1,
                         Err(e) if e.is_rejected() => {

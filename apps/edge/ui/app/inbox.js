@@ -26,6 +26,7 @@ import { Avatars, Head, ICON, None, PendingTag, pcolor, PMark, PriBars } from ".
  * @typedef {import("../types/views").SkippedEmail} SkippedEmail
  * @typedef {import("../types/views").FeedbackReason} FeedbackReason
  * @typedef {import("../types/views").FeedbackRequest} FeedbackRequest
+ * @typedef {import("../types/views").EmailView} EmailView
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {import("./menu.js").Draft} Draft
  */
@@ -97,6 +98,58 @@ function projectOf(ctx, s) {
 export function shown(ctx, s) {
   const p = projectOf(ctx, s);
   return !p || ctx.m.inFocus(p, s.account ?? "");
+}
+
+/**
+ * `body` split around the passages in `marks` (matched ignoring spacing
+ * and case), for highlighting: odd entries are the matches.
+ * @param {string} body @param {string[]} marks @returns {string[]}
+ */
+export function splitMarks(body, marks) {
+  const words = marks
+    .map((m) => m.trim().split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    .filter((w) => w.length);
+  if (!words.length) return [body];
+  return body.split(new RegExp(`(${words.map((w) => w.join("\\s+")).join("|")})`, "i"));
+}
+
+/**
+ * An item's email in full under "Where it came from", the passage that
+ * asked for it highlighted and scrolled to. Until it loads, or when it
+ * can't (an old Gmail body dropped, a phone without `messages:read`),
+ * the item's own excerpt.
+ * @param {{ s: InboxItem, ctx: Ctx }} p
+ */
+function EmailSource({ s, ctx }) {
+  const o = /** @type {Extract<InboxItem["source"], { kind: "email" }>} */ (s.source);
+  const [mail, setMail] = useState(/** @type {EmailView|null} */ (null));
+  const [err, setErr] = useState(/** @type {string|null} */ (null));
+  useEffect(() => {
+    setMail(null);
+    setErr(null);
+    api.email(o.account ?? "", o.message_id, s.title, o.excerpt ?? null).then(setMail, (e) => setErr(message(e)));
+  }, [s.id]);
+  const parts = mail?.body ? splitMarks(mail.body, mail.highlights) : null;
+  const found = !!parts && parts.length > 1;
+  return html`<div class="src">
+    <div class="origin">${ICON.mail}<b>${mail?.from ?? o.from ?? "An email"}</b>${(mail?.subject || o.subject) ? ` · ${mail?.subject || o.subject}` : ""}</div>
+    ${mail && (mail.to.length > 0 || mail.cc.length > 0) && html`<div class="faint small">To ${mail.to.join(", ")}${mail.cc.length ? ` · Cc ${mail.cc.join(", ")}` : ""}${mail.received_at ? ` · ${when(mail.received_at)}` : ""}</div>`}
+    ${(!found || !parts) && html`<${Quote} s=${s} />`}
+    ${parts
+      ? html`<div class="mailbody" ref=${(/** @type {HTMLElement|null} */ el) => {
+          const m = el?.querySelector("mark");
+          if (m && el && !el.dataset.sc) {
+            el.dataset.sc = "1";
+            el.scrollTop = Math.max(0, /** @type {HTMLElement} */ (m).offsetTop - el.offsetTop - 40);
+          }
+        }}>${parts.map((p, i) => (i % 2 ? html`<mark>${p}</mark>` : p))}</div>`
+      : mail
+        ? html`<div class="faint small">${mail.body === null ? "The email's text isn't kept any more." : ""}</div>`
+        : err
+          ? html`<div class="faint small">The whole email can't be shown: ${err}</div>`
+          : html`<div class="faint small">Loading the email…</div>`}
+    ${o.link && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.link))}>Open the email</button>`}
+  </div>`;
 }
 
 /** The captured or emailed text, with what asks for the action marked. @param {{ s: InboxItem }} p */
@@ -534,7 +587,7 @@ export function ItemPane({ s, items, ctx, onClose }) {
   }
   const o = s.source;
   const src = o.kind === "email"
-    ? html`<div class="src"><div class="origin">${ICON.mail}<b>${o.from ?? "An email"}</b>${o.subject ? ` · ${o.subject}` : ""}</div><${Quote} s=${s} />${o.link && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.link))}>Open the email</button>`}</div>`
+    ? html`<${EmailSource} key=${s.id} s=${s} ctx=${ctx} />`
     : s.kind === "meeting_note" || o.kind === "meeting"
       ? html`<div class="src"><div class="origin">${ICON.meeting}<b>${s.note?.title ?? "A meeting note"}</b></div>${s.note?.summary && html`<${Markdown} md=${s.note.summary} ctx=${ctx} />`}</div>`
       : o.kind === "capture"

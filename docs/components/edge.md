@@ -173,7 +173,13 @@ Calendar merges the month views it shows.
   event, Meeting note). Accept writes what the item shows, with the
   pane's edits (`dash_accept` with the edited action); Hand off opens the
   hand-off popup with *What should change* (`dash_handoff_item`); Dismiss
-  and Snooze (`dash_dismiss`, `dash_snooze`) have Undo. For an email's
+  and Snooze (`dash_dismiss`, `dash_snooze`) have Undo. An email's item
+  shows the whole email under *Where it came from* (`dash_email`), the
+  sentence that asked for it highlighted: work mail read from Apple Mail
+  on the Mac, with the sentence kept there; Gmail from the hub
+  (`messages.get`, scope `messages:read`) while its body is kept. *Open
+  the email* opens Gmail in the browser, or the message in Apple Mail
+  (`message:` links, Mac only). For an email's
   item, "Dismissed" has *Give a reason*: a popup with four reasons and a
   note that stays until sent or cancelled, sent with `dash_feedback` and
   learnt from by the email classifier
