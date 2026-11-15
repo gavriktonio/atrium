@@ -601,6 +601,7 @@ mod tests {
             decided_at: None,
             decided_by: None,
             result: None,
+            feedback: None,
         };
         let m = item_message(&item, "Make it due Monday.");
         assert!(m.contains("It would create a task"), "{m}");
@@ -659,6 +660,7 @@ mod tests {
             decided_at: None,
             decided_by: None,
             result: None,
+            feedback: None,
         };
         let m = item_message(&item, "");
         let id = uuid::Uuid::nil();

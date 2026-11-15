@@ -16,7 +16,7 @@ use atrium_core::api::{
     UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
-use atrium_core::inbox::{AcceptItemRequest, SnoozeRequest};
+use atrium_core::inbox::{AcceptItemRequest, FeedbackRequest, SnoozeRequest};
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::Action;
 use chrono::{DateTime, FixedOffset, Utc};
@@ -48,6 +48,11 @@ pub enum Write {
     /// `inbox.dismiss` (any inbox item; named for the suggestions it began
     /// with).
     Dismiss { suggestion: Uuid },
+    /// `inbox.feedback`: why the user turned an item down (ADR 0034).
+    Feedback {
+        item: Uuid,
+        feedback: FeedbackRequest,
+    },
     /// `inbox.snooze`: hidden until `until`; none brings it back.
     Snooze {
         item: Uuid,
@@ -120,7 +125,9 @@ impl Write {
             Self::Accept { suggestion, .. } | Self::Dismiss { suggestion } => {
                 suggestion.to_string()
             }
-            Self::AcceptItem { item, .. } | Self::Snooze { item, .. } => item.to_string(),
+            Self::AcceptItem { item, .. }
+            | Self::Snooze { item, .. }
+            | Self::Feedback { item, .. } => item.to_string(),
             Self::Capture { client_id, .. } => client_id.to_string(),
             Self::CreateMeeting { request } => {
                 new_meeting_ref(request.idempotency_key.as_deref().unwrap_or_default())
@@ -247,6 +254,13 @@ pub async fn send(client: &HubClient, write: &Write) -> Outcome {
             }
         }
         Write::Dismiss { suggestion } => match client.dismiss_item(*suggestion).await {
+            Ok(_) => Outcome::Done {
+                task: None,
+                created: None,
+            },
+            Err(e) => Outcome::from_error(e),
+        },
+        Write::Feedback { item, feedback } => match client.feedback_item(*item, feedback).await {
             Ok(_) => Outcome::Done {
                 task: None,
                 created: None,
