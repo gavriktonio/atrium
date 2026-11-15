@@ -489,8 +489,9 @@ impl Store {
     }
 
     /// Hands a ready item off; false if it is not ready. A suggestion
-    /// leaves the Inbox; a meeting note stays, being processed, unless it
-    /// is processed or being processed already.
+    /// leaves the Inbox; a meeting note stays, being processed, unless an
+    /// agent is processing it already. A note processed before is
+    /// processed again, and a done one comes back to the Inbox for it.
     pub fn hand_off(&self, id: Uuid, h: &ItemHandoff) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
             "UPDATE inbox_items SET state = 'processing', handoff = ?2, returned = NULL,
@@ -503,13 +504,13 @@ impl Store {
         }
         let started = self.edit_note(id, |item| {
             let steps = item.steps.get_or_insert_with(NoteSteps::default);
-            if item.state != ItemState::Ready
-                || steps.processed_at.is_some()
+            if !matches!(item.state, ItemState::Ready | ItemState::Done)
                 || steps.processing_since.is_some()
             {
                 return false;
             }
             steps.processing_since = Some(h.at);
+            item.state = ItemState::Ready;
             item.handoff = Some(h.clone());
             item.returned = None;
             item.snoozed_until = None;
@@ -519,7 +520,8 @@ impl Store {
     }
 
     /// Gives a handed-off item back to the Inbox; false if it is not being
-    /// processed. A note being processed stops being processed.
+    /// processed. A note being processed stops being processed, and is
+    /// done again if it was pushed and processed before.
     pub fn give_back(&self, id: Uuid, reason: &str) -> anyhow::Result<bool> {
         let n = self.db.conn()?.execute(
             "UPDATE inbox_items SET state = 'ready', returned = ?2
@@ -537,6 +539,9 @@ impl Store {
                 return false;
             }
             steps.processing_since = None;
+            if steps.pushed_at.is_some() && steps.processed_at.is_some() {
+                item.state = ItemState::Done;
+            }
             item.returned = Some(reason.to_owned());
             true
         })?;
@@ -544,7 +549,7 @@ impl Store {
     }
 
     /// Changes a meeting note and its steps in one transaction: `edit`
-    /// gets the item (title, note, steps, handoff, returned), and returns
+    /// gets the item (title, note, state, steps, handoff, returned), and returns
     /// false to leave it as it was. None if it is not a meeting note.
     pub fn edit_note(
         &self,
@@ -579,7 +584,7 @@ impl Store {
         };
         tx.execute(
             "UPDATE inbox_items SET body = ?2, steps = ?3, handoff = ?4, returned = ?5,
-                 snoozed_until = ?6
+                 snoozed_until = ?6, state = ?7
              WHERE id = ?1",
             params![
                 id.to_string(),
@@ -588,6 +593,7 @@ impl Store {
                 json(&item.handoff)?,
                 item.returned,
                 item.snoozed_until.map(|t| t.to_rfc3339()),
+                item.state.as_str(),
             ],
         )?;
         tx.commit()?;

@@ -993,6 +993,9 @@ class Hub(BaseHTTPRequestHandler):
         if p == "/v1/form-options":
             return self.send_json(form_options())
         if p == "/v1/inbox":
+            if q.get("state", ["ready"])[0] == "done":
+                extra_items()
+                return self.send_json([x for x in EXTRA.values() if x["state"] == "done"])
             out = [item_of(s) for s in SUGGESTIONS.values() if s["status"] == "pending"] + extra_items()
             if q.get("hide_snoozed", ["false"])[0] == "true":
                 out = [x for x in out if not x.get("snoozed_until") or x["snoozed_until"] < now()]
@@ -1317,11 +1320,22 @@ class Hub(BaseHTTPRequestHandler):
                     note["meeting_url"] = MEETINGS[note["meeting"]]["url"]
                     steps["pushed_at"] = now()
                 else:
-                    if steps["processing_since"] or steps["processed_at"]:
+                    # A processed note, done or not, can be processed again.
+                    if steps["processing_since"]:
                         return self.error(409, "an agent is processing the note already")
                     steps["processing_since"] = now()
-                if steps["pushed_at"] and steps["processed_at"]:
-                    x["state"] = "done"
+                    x["state"] = "ready"
+                    x["handoff"] = {"comment": req.get("comment", ""), "model": req.get("model"), "by": "anton", "at": now()}
+
+                    def processed(x=x, iid=iid):
+                        x["steps"].update(processing_since=None, processed_at=now(), made=2)
+                        if x["steps"]["pushed_at"]:
+                            x.update(state="done", decided_at=now())
+                        inbox_changed(iid, x["state"])
+
+                    threading.Timer(4, processed).start()
+                if steps["pushed_at"] and steps["processed_at"] and not steps["processing_since"]:
+                    x.update(state="done", decided_at=now())
                 inbox_changed(iid, x["state"])
                 return self.send_json(x)
             if verb == "snooze":

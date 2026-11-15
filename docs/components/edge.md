@@ -15,7 +15,7 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes, [0033](../adr/0033-email-classification.md) email classification |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0033](../adr/0033-email-classification.md) email classification |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
 | Status | macOS capture, form, offline queue, links, the redesigned dashboard, Start chat (T3), the OpenWhispr watcher and work mail done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
@@ -197,10 +197,13 @@ Calendar merges the month views it shows.
   summary formatted (headings, lists, bold), under *Where it came from*;
   the card a one-line preview. Process opens the hand-off popup
   with *Anything to look out for*; the note stays, "Processing…", until
-  the agent completes it. Snoozed items sit in a folded section at the bottom and don't
-  count. The Skipped log (`dash_skipped`, `dash_promote`) is reached from
+  the agent completes it. A processed note has Process again, to have an
+  agent (another model, say) read it afresh
+  ([ADR 0036](../adr/0036-process-a-note-again.md)). Snoozed items sit in a folded section at the bottom and don't
+  count, and so do the meeting notes done in the last 14 days (Done),
+  to process again. The Skipped log (`dash_skipped`, `dash_promote`) is reached from
   the bottom of the list. Keys: ↵ accept, H hand off, E dismiss, S
-  snooze, P push, R process.
+  snooze, P push, R process (again).
 - The task pane (`ui/app/task.js`) has the project and parent task in
   its crumb, each with a ▾ to change it (Move to project…, Make a subtask
   of…), and Done, Hand off and ⋯ (the row menu) beside it. Under the

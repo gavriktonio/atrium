@@ -988,6 +988,72 @@ async fn meeting_notes_find_their_notion_entry_and_push_under_ai_summary() {
     assert_eq!(done["item"]["steps"]["made"], 1);
     assert_eq!(done["item"]["state"], "done", "pushed and processed");
 
+    // Processed again, with another model: the done note comes back while
+    // it runs, and given back it is done again.
+    let again =
+        |model: &str| json!({ "comment": "", "thread_id": format!("t-{model}"), "model": model });
+    let (status, p) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/process"),
+            &me,
+            Some(again("opus")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(p["state"], "ready", "{p}");
+    assert!(p["steps"]["processing_since"].is_string(), "{p}");
+    assert_eq!(p["handoff"]["model"], "opus");
+    let (status, back) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/return"),
+            &agent,
+            Some(json!({ "reason": "No new actions" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(back["state"], "done", "{back}");
+    assert_eq!(back["returned"], "No new actions");
+    assert!(back["steps"]["processing_since"].is_null(), "{back}");
+    // Only what the new run adds is counted.
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/process"),
+            &me,
+            Some(again("sonnet")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for title in ["Plan the retro", "Book a room"] {
+        let (status, added) = s
+            .call(
+                "POST",
+                "/v1/inbox",
+                &agent,
+                Some(
+                    json!({ "source": { "kind": "meeting", "note_id": "n1" }, "source_key": "note:n1",
+                             "action": { "action": "create_event", "title": title,
+                                         "calendar": database_ref(&s.cal), "date": day(6) } }),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{added}");
+    }
+    let (status, done) = s
+        .call(
+            "POST",
+            &format!("/v1/inbox/{id}/complete"),
+            &agent,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["item"]["steps"]["made"], 2);
+    assert_eq!(done["item"]["state"], "done");
+    assert!(done["item"]["returned"].is_null(), "{done}");
+
     // A meeting Notion doesn't have: Push asks where, then adds an entry.
     let (_, lone) = s
         .call(

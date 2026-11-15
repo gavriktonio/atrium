@@ -1168,7 +1168,10 @@ mod tests {
         store.put(&ViewKey::Today, today(vec![task("a", None, None)]));
         store.put(
             &ViewKey::Inbox,
-            ViewData::Inbox(InboxView { items: vec![] }),
+            ViewData::Inbox(InboxView {
+                items: vec![],
+                done: vec![],
+            }),
         );
         let mut written = task("a", None, None);
         written.title = "new".into();

@@ -3,8 +3,9 @@
 // came from, each group folding. A suggestion is one action (a new task, a
 // change to a task, a new calendar event) with Accept, Hand off and
 // Dismiss; a meeting note has Push to Notion and Process, two steps ticked
-// once done. Snoozed items sit in a folded section at the bottom and don't
-// count. With one selected: ↵ accepts, H hands off, E dismisses, S snoozes.
+// once done, and Process again once processed. Snoozed items sit in a
+// folded section at the bottom and don't count, and so do the meeting notes
+// done in the last two weeks, to process again. With one selected: ↵ accepts, H hands off, E dismisses, S snoozes.
 // The pane edits what Accept writes.
 
 import { html, useEffect, useState } from "../vendor/preact-htm.js";
@@ -273,18 +274,22 @@ function Actions({ s, ctx, keys }) {
   if (s.kind === "meeting_note") {
     /** @type {import("../types/views").NoteSteps} */
     const st = s.steps ?? { made: 0, pushed_at: null, processing_since: null, processed_at: null };
+    const open = s.state !== "done";
+    const process = (/** @type {Event} */ e) => { e.stopPropagation(); ctx.step(s, "process"); };
+    // Processing again shows as processing, though it was processed before.
     const step = (/** @type {"push"|"process"} */ which, /** @type {string} */ label, /** @type {string} */ doneLabel, /** @type {boolean} */ done, /** @type {boolean} */ running, /** @type {string} */ key) =>
-      done
-        ? html`<span class="step done"><span class="box">${ICON.check}</span>${doneLabel}</span>`
-        : running
-          ? html`<span class="step run"><span class="saving"><i></i></span>Processing…</span>`
+      running
+        ? html`<span class="step run"><span class="saving"><i></i></span>Processing…</span>`
+        : done
+          ? html`<span class="step done"><span class="box">${ICON.check}</span>${doneLabel}</span>`
           : html`<button class="step" onClick=${(/** @type {Event} */ e) => { e.stopPropagation(); ctx.step(s, which); }}><span class="box"></span>${label}${k(key)}</button>`;
     const left = [!st.pushed_at && "push", !st.processed_at && "process"].filter(Boolean);
     return html`<div class="actions">
       ${step("push", noteTarget(ctx, s).to === "new" ? "Add to Notion" : "Push to Notion", "Pushed to Notion", !!st.pushed_at, false, "P")}
       ${step("process", "Process", `Processed${st.made ? ` · ${st.made} ${pl(st.made, "item")}` : ""}`, !!st.processed_at, !!st.processing_since, "R")}
-      <button class="btn quiet" onClick=${act(ctx.dismiss)}>Dismiss${k("E")}</button>${snooze}
-      ${left.length === 1 && html`<span class="hint">Leaves the Inbox once it is ${left[0] === "push" ? "pushed" : "processed"}</span>`}
+      ${st.processed_at && !st.processing_since && html`<button class="btn quiet" title="Have an agent read the note again, with another model if you like" onClick=${process}>${ICON.refresh}Process again${k("R")}</button>`}
+      ${open && html`<button class="btn quiet" onClick=${act(ctx.dismiss)}>Dismiss${k("E")}</button>${snooze}`}
+      ${open && left.length === 1 && html`<span class="hint">Leaves the Inbox once it is ${left[0] === "push" ? "pushed" : "processed"}</span>`}
     </div>`;
   }
   return html`<div class="actions">
@@ -385,6 +390,7 @@ function Card({ s, ctx }) {
       onClick=${() => ctx.select({ kind: "suggestion", id: s.id })}>
       <div class="origin"><span class=${`kind k-${s.action?.action ?? "note"}`}>${kindOf(s)}</span>
         ${isSnoozed(s) && html`<span>${ICON.clock}Until ${timeWords(s.snoozed_until)}</span>`}
+        ${s.state === "done" && s.decided_at && html`<span>Done ${when(s.decided_at)}</span>`}
         ${s.returned && html`<span class="warnt">Given back: ${short(s.returned, 60)}</span>`}
         <${PendingTag} mark=${ctx.mark(s.id)} /></div>
       <h3>${title || "Untitled"}</h3>
@@ -405,6 +411,7 @@ export function groupsOf(items) {
 /** A group's fold id. @param {string} key */
 const foldId = (key) => `ib:${key}`;
 const SNOOZED = "ib:snoozed:open";
+const DONE = "ib:done:open";
 
 /** @param {{ data: InboxView|null, waiting: Mark[], ctx: InboxCtx }} p */
 export function Inbox({ data, waiting, ctx }) {
@@ -420,6 +427,7 @@ export function Inbox({ data, waiting, ctx }) {
   const wanted = (/** @type {InboxItem} */ s) => filter === "all" || (filter === "note") === (s.kind === "meeting_note");
   const ready = all.filter((s) => !isSnoozed(s));
   const snoozed = all.filter((s) => isSnoozed(s) && wanted(s));
+  const done = (data?.done ?? []).filter((s) => shown(ctx, s) && wanted(s));
   const groups = groupsOf(ready.filter(wanted));
   const narrow = ctx.tier === "narrow";
   const lede = !data
@@ -432,6 +440,7 @@ export function Inbox({ data, waiting, ctx }) {
     html`<button class=${`fchip${filter === k ? " on" : ""}`} aria-pressed=${filter === k} onClick=${() => setFilter(k)}>${l} <span class="faint">${counts[k]}</span></button>`;
   const allClosed = groups.length > 0 && groups.every((g) => ctx.collapsed.has(foldId(g.key)));
   const snzOpen = ctx.collapsed.has(SNOOZED);
+  const doneOpen = ctx.collapsed.has(DONE);
   return html`<${Head} title="Inbox" lede=${lede} />
     <div class="vbody" data-sc="inbox"><div class="scards">
       <div class="ibar">${chip("all", "All")}${chip("sugg", "Suggestions")}${chip("note", "Meeting notes")}
@@ -463,6 +472,12 @@ export function Inbox({ data, waiting, ctx }) {
           <span class="chev">${ICON.right}</span>${ICON.clock}<b>Snoozed</b><span class="cnt">${snoozed.length}</span>
           ${!snzOpen && html`<span class="kinds ell">back ${snoozed.map((s) => timeWords(s.snoozed_until)).join(", ")}</span>`}</button>
         ${snzOpen && snoozed.map((s) => html`<${Card} key=${s.id} s=${s} ctx=${ctx} />`)}
+      </div>`}
+      ${done.length > 0 && html`<div class="igroup snz">
+        <button class=${`ihead${doneOpen ? " open" : ""}`} aria-expanded=${doneOpen} onClick=${() => ctx.toggle(DONE)}>
+          <span class="chev">${ICON.right}</span>${ICON.check}<b>Done</b><span class="cnt">${done.length}</span>
+          ${!doneOpen && html`<span class="kinds ell">meeting notes of the last two weeks, to process again</span>`}</button>
+        ${doneOpen && done.map((s) => html`<${Card} key=${s.id} s=${s} ctx=${ctx} />`)}
       </div>`}
       ${skipped && skipped.length > 0 && html`<p class="foot">${word(skipped.length)} ${pl(skipped.length, "email")} skipped today: nothing to do in ${skipped.length === 1 ? "it" : "them"}. <button class="lnk" onClick=${() => setShowSkipped(true)}>See the Skipped log</button></p>`}
     </div></div>`;
@@ -582,7 +597,7 @@ export function ItemPane({ s, items, ctx, onClose }) {
       </dl>
       <div class="caps faint">Two things to do with it</div><div class="hist">
       <div><b>Push to Notion</b> adds the summary under “AI Summary” on the Notion entry chosen above, or adds a new entry with it. Correct the summary in OpenWhispr first: it follows here until it is pushed.</div>
-      <div><b>Process</b> has an agent read the note and add one item per action it finds, under this note.</div>
+      <div><b>Process</b> has an agent read the note and add one item per action it finds, under this note. <b>Process again</b> has another read it afresh, with another model if you like; its items join the earlier ones.</div>
       <div>The note leaves the Inbox when both are ticked, or when you dismiss it.</div></div>`;
   }
   const o = s.source;
@@ -613,7 +628,7 @@ export function ItemPane({ s, items, ctx, onClose }) {
           <span class=${`kind k-${x.action?.action ?? "note"}`}>${kindOf(x)}</span><span class="ell">${x.title}</span>${isSnoozed(x) ? html`<span class="faint small">snoozed</span>` : null}</button>`)}</div>`}
       <div class="caps faint">History</div>
       <div class="hist"><div>Added by ${s.added_by} · ${when(s.created_at)}</div>
-        ${s.handoff && html`<div>Handed off by ${s.handoff.by} · ${when(s.handoff.at)}${s.handoff.comment ? `: “${short(s.handoff.comment, 80)}”` : ""}</div>`}
+        ${s.handoff && html`<div>Handed off by ${s.handoff.by} · ${when(s.handoff.at)}${s.handoff.model ? ` · ${s.handoff.model}` : ""}${s.handoff.comment ? `: “${short(s.handoff.comment, 80)}”` : ""}</div>`}
         ${s.steps?.pushed_at && html`<div>Pushed to Notion · ${when(s.steps.pushed_at)}</div>`}
         ${s.steps?.processed_at && html`<div>Processed · ${when(s.steps.processed_at)}</div>`}</div>
     </div>`;
