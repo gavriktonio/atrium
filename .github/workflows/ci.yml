@@ -16,13 +16,14 @@ env:
 
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '["self-hosted","atrium-linux"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           # Only main saves caches: PR caches would evict main's from the 10 GB
           # budget, and PRs restore main's anyway.
@@ -36,7 +37,7 @@ jobs:
   # The app's UI (apps/edge/ui): type-check the dashboard and make sure its
   # API types match docs/api/openapi.json.
   ui:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '["self-hosted","atrium-linux"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,7 +52,7 @@ jobs:
       - run: python3 -m py_compile apps/edge/dev/fake_hub.py
 
   deploy-scripts:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '["self-hosted","atrium-linux"]') }}
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck -S warning deploy/*.sh deploy/tests/*.sh

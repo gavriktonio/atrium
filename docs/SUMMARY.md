@@ -28,6 +28,7 @@
 - [Connecting clients](clients.md)
 - [Chat from a capture](chat.md)
 - [Hand off to T3](handoff.md)
+- [CI and the runners](ci.md)
 
 # Decisions
 
@@ -66,6 +67,7 @@
   - [0032 Blocked tasks in the app](adr/0032-blocked-tasks-in-the-app.md)
   - [0033 Email classification](adr/0033-email-classification.md)
   - [0034 Learning from dismissals](adr/0034-learning-from-dismissals.md)
+  - [0035 CI on runners on the Mac](adr/0035-self-hosted-runners.md)
 - [Open questions](open-questions.md)
 
 # Background

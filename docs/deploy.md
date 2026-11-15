@@ -114,8 +114,9 @@ deploy's `--check-config` gate fails and nothing changes.
 The VPS is too small to compile on. Release builds come from CI:
 
 - Push a tag `vX.Y.Z` (matching the workspace `version` in `Cargo.toml`).
-  `.github/workflows/release.yml` builds `x86_64-unknown-linux-musl` on
-  ubuntu-24.04, checks the binary is static, and publishes a GitHub release
+  `.github/workflows/release.yml` builds `x86_64-unknown-linux-musl` with
+  cargo-zigbuild on the Mac's Linux runner ([CI and the runners](ci.md)),
+  checks the binary is static, and publishes a GitHub release
   with `atrium-hub-x86_64-linux-musl` and its `.sha256`.
 - For a test build without a release, run the workflow manually
   (`gh workflow run release.yml --ref <branch>`) and download the artifact.
