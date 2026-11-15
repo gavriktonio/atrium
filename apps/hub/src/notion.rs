@@ -228,11 +228,19 @@ pub enum Write {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
         /// Sets (`Some(Some)`) or clears (`Some(None)`) the size.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
         size: Option<Option<TaskSize>>,
         /// Makes it a subtask of this page in the same database, or takes
         /// it out of its parent (`Some(None)`).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
         parent: Option<Option<String>>,
         /// Replaces the subtasks with these pages, in this order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,6 +254,12 @@ pub enum Write {
     Delete {
         task: SourceRef,
     },
+}
+
+fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// The outbox payload: the write, and who asked for it.
@@ -964,6 +978,28 @@ fn parse<T: serde::de::DeserializeOwned>(s: &str) -> anyhow::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_parent_clear_survives_round_trip() {
+        for value in [serde_json::Value::Null, serde_json::json!("parent-page")] {
+            let source = SourceRef {
+                container: atrium_core::model::ContainerRef {
+                    connector: "notion".into(),
+                    account: "personal".into(),
+                    container_id: "db".into(),
+                },
+                external_id: "child".into(),
+            };
+            let mut payload = serde_json::json!({"op": "update", "task": source, "title": null, "status": null, "priority": null, "due": null});
+            payload["parent"] = value.clone();
+            let write: Write = serde_json::from_value(payload).unwrap();
+            let encoded = serde_json::to_value(&write).unwrap();
+            assert_eq!(encoded["parent"], value);
+            if let Write::Update { parent, .. } = write {
+                assert!(parent.is_some());
+            }
+        }
+    }
 
     fn store() -> SqliteIdempotencyStore {
         let db = Db::open_in_memory().unwrap();

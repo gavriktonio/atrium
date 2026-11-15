@@ -1249,6 +1249,9 @@ impl TaskSink for NotionConnector {
         let mapper = self.mapper(&task.container).await?;
         let client = self.client(&task.container.account)?;
         let props = mapper.patch_properties(patch, &self.directory())?;
+        if props.is_empty() && patch.body.is_none() {
+            return Err(Error::Mapping("nothing to change".into()));
+        }
         // The body first: it is the part that can conflict.
         if let Some(edit) = &patch.body {
             edit_body(client, &task.external_id, edit).await?;
@@ -1908,6 +1911,20 @@ mod tests {
             c.task_containers().await.unwrap(),
             [c.container("work", DS)]
         );
+    }
+
+    #[tokio::test]
+    async fn empty_update_is_refused() {
+        let (_server, c) = setup(true).await;
+        let task = SourceRef {
+            container: c.container("work", DS),
+            external_id: "c0000000-0000-4000-8000-000000000001".into(),
+        };
+        let err = c
+            .update_task(&task, &TaskPatch::default())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("nothing to change"), "{err}");
     }
 
     #[tokio::test]
