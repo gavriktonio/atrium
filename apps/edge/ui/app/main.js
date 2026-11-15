@@ -15,7 +15,7 @@ import { api, events, message } from "./bridge.js";
 import { Calendar, MeetingPane, NewMeeting, weekOf } from "./calendar.js";
 import { addDays, isOpen, isoDate, short, today as localToday } from "./format.js";
 import { Handoff } from "./handoff.js";
-import { Inbox, isSnoozed, ItemPane, shown, timeWords, Why } from "./inbox.js";
+import { Inbox, isSnoozed, ItemPane, Reason, shown, timeWords } from "./inbox.js";
 import { Menu } from "./menu.js";
 import { focusLabel, idsOf, makeModel, mergeTasks, projectsOf } from "./model.js";
 import { NewTask } from "./newtask.js";
@@ -63,7 +63,7 @@ import { Today } from "./today.js";
  * @typedef {import("./calendar.js").CalState} CalState
  * @typedef {{ msg: string, undo: () => void, write?: string, created?: string }} UndoEntry
  * @typedef {{ label: string, run: () => void }} ToastAction
- * @typedef {{ msg: string, entry?: UndoEntry, open?: string, action?: ToastAction, why?: string, typing?: boolean, bad?: boolean, at: number, ms: number, paused?: number }} Toast
+ * @typedef {{ msg: string, entry?: UndoEntry, open?: string, action?: ToastAction, bad?: boolean, at: number, ms: number, paused?: number }} Toast
  */
 
 /** How long a message with Undo stays, and how long a held write waits. */
@@ -150,6 +150,8 @@ function App() {
   const [newMeeting, setNewMeeting] = useState(/** @type {{ day?: string, note?: InboxItem }|null} */ (null));
   // The task the Hand off popup is open for, or `item:<id>` for an inbox item.
   const [handoff, setHandoff] = useState(/** @type {string|null} */ (null));
+  // The dismissed email item the Give a reason popup is open for (ADR 0034).
+  const [reason, setReason] = useState(/** @type {InboxItem|null} */ (null));
   // Hand-offs asked of another machine, by job: their task's title.
   const handoffJobs = useRef(/** @type {Map<number, string>} */ (new Map()));
   const [toast, setToast] = useState(/** @type {Toast|null} */ (null));
@@ -172,8 +174,8 @@ function App() {
   const quiet = useRef(0);
   // Review flags cleared with "Still relevant", for this session.
   const relevant = useRef(/** @type {Set<string>} */ (new Set())).current;
-  const live = useRef({ toast, prefs, sel, route, menu, palette, newTask, newMeeting, handoff });
-  live.current = { toast, prefs, sel, route, menu, palette, newTask, newMeeting, handoff };
+  const live = useRef({ toast, prefs, sel, route, menu, palette, newTask, newMeeting, handoff, reason });
+  live.current = { toast, prefs, sel, route, menu, palette, newTask, newMeeting, handoff, reason };
 
   const put = (/** @type {View} */ v) => setViews((prev) => ({ ...prev, [v.key]: v }));
   /** @param {string} name */
@@ -193,8 +195,7 @@ function App() {
   };
   /**
    * An action's message, with Undo when `undo` is given (and ⌘Z behind it).
-   * `why`: an email's item just dismissed, to ask why (ADR 0034).
-   * @param {string} msg @param {(() => void)|null} undo @param {{ open?: string, write?: string, action?: ToastAction, why?: string }} [o]
+   * @param {string} msg @param {(() => void)|null} undo @param {{ open?: string, write?: string, action?: ToastAction }} [o]
    * @returns {UndoEntry|null}
    */
   const act = (msg, undo, o = {}) => {
@@ -208,7 +209,7 @@ function App() {
     history.current.push(entry);
     if (history.current.length > 30) history.current.shift();
     if (o.write) byWrite.current.set(o.write, entry);
-    setToast({ msg, entry, open: o.open, action: o.action, why: o.why, at: Date.now(), ms: UNDO_MS });
+    setToast({ msg, entry, open: o.open, action: o.action, at: Date.now(), ms: UNDO_MS });
     return entry;
   };
   /** @param {UndoEntry|undefined} u */
@@ -435,6 +436,7 @@ function App() {
         [L.newTask, () => setNewTask(null)],
         [L.newMeeting, () => setNewMeeting(null)],
         [L.handoff, () => setHandoff(null)],
+        [L.reason, () => setReason(null)],
         [L.palette, () => setPalette(false)],
         [L.menu, () => setMenu(null)],
       ]).filter(([v]) => v);
@@ -785,13 +787,15 @@ function App() {
   const dismiss = (s) => {
     leave(s);
     api.dismiss(s.id, UNDO_MS).then((id) => {
-      act("Dismissed", () => api.cancel(id).then((ok) => !ok && say("Too late: it was dismissed on the hub.", true)), { write: id, why: s.source.kind === "email" ? s.id : undefined });
+      // An email's item can say why it was wrong (ADR 0034).
+      const action = s.source.kind === "email" ? { label: "Give a reason", run: () => setReason(s) } : undefined;
+      act("Dismissed", () => api.cancel(id).then((ok) => !ok && say("Too late: it was dismissed on the hub.", true)), { write: id, action });
     }, (e) => say(message(e), true));
   };
-  /** Why a dismissed email's item was wrong; the message keeps its Undo. @param {string} item @param {FeedbackRequest} f */
+  /** Sends why a dismissed email's item was wrong. @param {string} item @param {FeedbackRequest} f */
   const feedback = (item, f) => {
-    setToast((t) => (t?.why === item ? { ...t, msg: "Dismissed. Thanks: the classifier learns from that.", why: undefined, typing: false, paused: undefined, at: Date.now() } : t));
-    api.feedback(item, f).catch((e) => say(message(e), true));
+    setReason(null);
+    api.feedback(item, f).then(() => say("Thanks: the classifier learns from that."), (e) => say(message(e), true));
   };
   /** @param {InboxItem} s @param {HTMLElement} at */
   const snooze = (s, at) =>
@@ -1189,16 +1193,14 @@ function App() {
   const t = toast;
   const toastEl =
     t &&
-    html`<div class=${`toast${t.bad ? " bad" : ""}${t.why ? " has-why" : ""}`} role="status"
+    html`<div class=${`toast${t.bad ? " bad" : ""}`} role="status"
         onMouseEnter=${() => t.entry && !t.paused && setToast({ ...t, paused: Date.now() })}
-        onMouseLeave=${() => t.paused && !t.typing && setToast({ ...t, at: t.at + (Date.now() - t.paused), paused: undefined })}>
+        onMouseLeave=${() => t.paused && setToast({ ...t, at: t.at + (Date.now() - t.paused), paused: undefined })}>
       <button class="tx" onClick=${() => setToast(null)} title="Dismiss" aria-label="Dismiss">${ICON.x}</button>
       <span>${t.msg}</span>
       ${t.open && freshOpen(t.open) && html`<button onClick=${() => { const r = freshOpen(t.open ?? ""); if (r) select({ kind: "task", ref: r }); }}>Open</button>`}
       ${t.action && html`<button onClick=${() => { const a = t.action; setToast(null); a?.run(); }}>${t.action.label}</button>`}
       ${t.entry && html`<button onClick=${() => undoEntry(t.entry)}>Undo</button><i class="bar" style=${`--ms:${t.ms}ms;animation-delay:-${(t.paused ?? Date.now()) - t.at}ms;animation-play-state:${t.paused ? "paused" : "running"}`}></i>`}
-      ${t.why && html`<${Why} key=${t.why} send=${(/** @type {FeedbackRequest} */ f) => feedback(t.why ?? "", f)}
-        typing=${(/** @type {boolean} */ on) => setToast((x) => x && (on ? { ...x, typing: true, paused: x.paused ?? Date.now() } : { ...x, typing: false }))} />`}
     </div>`;
   /** The task a "Just added" message opens, once it has a ref. @param {string} writeId */
   function freshOpen(writeId) {
@@ -1213,6 +1215,8 @@ function App() {
     ${palette && html`<${Palette} ctx=${ctx} meetings=${allMeetings} onClose=${() => setPalette(false)}
       theme=${() => setUi("theme", document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark")}
       rowFor=${(/** @type {string} */ kind) => selTask && setTimeout(() => rowMenu(kind, selTask))} />`}
+    ${reason && html`<${Reason} key=${reason.id} item=${reason} onClose=${() => setReason(null)}
+      onSend=${(/** @type {FeedbackRequest} */ f) => feedback(reason.id, f)} />`}
     ${newTask && html`<${NewTask} ctx=${ctx} preset=${newTask} page=${route.screen === "project" ? route.project : null} onClose=${() => setNewTask(null)} onCreate=${createTask} />`}
     ${handoffTask && html`<${Handoff} key=${handoffTask.ref} task=${handoffTask} ctx=${ctx} onClose=${() => setHandoff(null)}
       onStarted=${(/** @type {import("../types/views").HandoffStarted} */ s) => {

@@ -566,32 +566,46 @@ export function ItemPane({ s, items, ctx, onClose }) {
     </div>`;
 }
 
-/** @type {[FeedbackReason, string][]} */
-const WHY = [["not_for_me", "Not for me"], ["already_done", "Handled already"], ["wrong_details", "Wrong details"], ["automated", "Automated"]];
+/** @type {[FeedbackReason, string, string][]} */
+const WHY = [
+  ["not_for_me", "Not for me", "The email needed nothing from me."],
+  ["already_done", "Handled already", "It did need me, but it's done."],
+  ["wrong_details", "Wrong details", "Right to ask, but the wrong project, date, task or kind of item."],
+  ["automated", "Automated", "Automated or bulk mail."],
+];
 
 /**
- * Why an email's item was wrong, offered under "Dismissed" (ADR 0034). A
- * reason sends at once; with a note open, it is picked and sent with it.
- * @param {{ send: (f: FeedbackRequest) => void, typing: (on: boolean) => void }} p
+ * Why an email's dismissed item was wrong (ADR 0034), opened from
+ * "Dismissed". It stays until sent or cancelled. A reason teaches the
+ * classifier strongly; a plain dismissal only weakly.
+ * @param {{ item: InboxItem, onSend: (f: FeedbackRequest) => void, onClose: () => void }} p
  */
-export function Why({ send, typing }) {
+export function Reason({ item, onSend, onClose }) {
   const [reason, setReason] = useState(/** @type {FeedbackReason|null} */ (null));
-  const [note, setNote] = useState(/** @type {string|null} */ (null));
-  /** @param {FeedbackReason|null} r */
-  const go = (r) => send({ reason: r, comment: note?.trim() || null });
-  return html`<div class="why">
-    <span>Why?</span>
-    ${WHY.map(([r, label]) => html`<button class=${reason === r ? "on" : ""} aria-pressed=${reason === r}
-        onClick=${() => (note === null ? go(r) : setReason(reason === r ? null : r))}>${label}</button>`)}
-    ${note === null
-      ? html`<button onClick=${() => { setNote(""); typing(true); }}>Add a note</button>`
-      : html`<input autofocus maxLength="300" placeholder="What was wrong with it?" aria-label="What was wrong with it?" value=${note}
-          onInput=${(/** @type {InputEvent} */ e) => setNote(/** @type {HTMLInputElement} */ (e.currentTarget).value)}
-          onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
-            e.stopPropagation();
-            if (e.key === "Enter" && (note.trim() || reason)) go(reason);
-            else if (e.key === "Escape") { setNote(null); typing(false); }
-          }} />
-        <button disabled=${!note.trim() && !reason} onClick=${() => go(reason)}>Send</button>`}
+  const [note, setNote] = useState("");
+  const src = item.source.kind === "email" ? item.source : null;
+  const send = () => reason && onSend({ reason, comment: note.trim() || null });
+  return html`<div class="veil">
+    <div class="sheetbox reason" role="dialog" aria-label="Why was this wrong?"
+      onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+        e.stopPropagation();
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          send();
+        }
+      }}>
+      <div class="hh"><span class="caps faint">Why was this wrong?</span>
+        <b class="ell">${item.title || "Untitled"}</b>
+        ${src && html`<span class="faint small ell">${[src.from, src.subject].filter(Boolean).join(" · ")}</span>`}</div>
+      <div class="seg">${WHY.map(([r, label]) => html`<button key=${r} class=${r === reason ? "on" : ""} aria-pressed=${r === reason} onClick=${() => setReason(r)}>${label}</button>`)}</div>
+      <span class="faint small">${reason ? WHY.find(([r]) => r === reason)?.[2] : "Pick what was wrong; the email classifier learns from it."}</span>
+      <textarea class="mdedit" rows="3" maxLength="300" placeholder="In your words, e.g. Mara handles these (optional)" value=${note}
+        onInput=${(/** @type {any} */ e) => setNote(e.currentTarget.value)}></textarea>
+      <div class="actions">
+        <span class="hint khint" style="margin:0 auto 0 0">⌘↵ sends</span>
+        <button class="btn quiet" onClick=${onClose}>Cancel</button>
+        <button class="btn primary" disabled=${!reason} onClick=${send}>Send</button>
+      </div>
+    </div>
   </div>`;
 }
