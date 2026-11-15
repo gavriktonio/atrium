@@ -73,6 +73,9 @@ jobs:
       # the files are left alone: same content, older than any script run.
       # proguard-tauri.pro holds the R8 keep rules the Rust side needs over
       # JNI; proguard-rules.pro repeats them in case the cache is cold.
+      # tauri.settings.gradle holds absolute paths (the cargo registry), so
+      # the key names the kind of runner: GitHub's cache would point at
+      # /home/runner on the Mac.
       - uses: actions/cache@v4
         with:
           path: |
@@ -80,8 +83,8 @@ jobs:
             apps/edge/app/gen/android/tauri.settings.gradle
             apps/edge/app/gen/android/app/tauri.build.gradle.kts
             apps/edge/app/gen/android/app/proguard-tauri.pro
-          key: android-generated-${{ hashFiles('Cargo.lock') }}
-          restore-keys: android-generated-
+          key: android-generated-${{ runner.os }}-${{ runner.environment }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: android-generated-${{ runner.os }}-${{ runner.environment }}-
       - name: Date back the generated files
         working-directory: apps/edge/app/gen/android
         run: |
