@@ -52,6 +52,8 @@ lists the runners and whether they are online.
 - The macOS runner keeps its own Rust, Gradle and Android SDK in its folder
   (`.env` there); it does not use your `~/.cargo`, `~/.rustup` or
   `~/.gradle`.
+- Debug builds carry line tables only (`[profile.dev]` in `Cargo.toml`),
+  which keeps file:line in backtraces at a fraction of full debug info's size.
 - The cargo target dir outlives jobs, so builds are incremental and
   `Swatinem/rust-cache` only runs on GitHub's runners. Before every job,
   `job-started.sh` empties it once it passes 40 GB.
@@ -96,5 +98,7 @@ for what a push changes:
 | `apps/edge/ui/`, `docs/api/openapi.json` | `tsc` and the `api.d.ts` check from `ci.yml` |
 | `deploy/` | `shellcheck` (the deploy tests need Linux and root, so they stay in CI) |
 
-It checks the working tree, so commit or stash first. `git push --no-verify`
+Before the Rust checks it runs `cargo clean` once `target/` passes 25 GB
+(`ATRIUM_TARGET_MAX_GB`), since stale builds pile up there; the next build is
+then a full one. It checks the working tree, so commit or stash first. `git push --no-verify`
 skips it; `.githooks/pre-push </dev/null` runs every check by hand.

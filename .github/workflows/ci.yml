@@ -9,11 +9,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # Line tables keep file:line in panics and backtraces; full debug info
-  # makes the target dir (and the cache) much larger and links slower.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-
 jobs:
   rust:
     runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '["self-hosted","atrium-linux"]') }}

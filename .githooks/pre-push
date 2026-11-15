@@ -49,7 +49,22 @@ if [[ $all == 0 && -z ${changed//$'\n'/} ]]; then
     exit 0
 fi
 
+# The target dir only grows (every dependency or toolchain change leaves the
+# old build behind), so empty it once it passes ATRIUM_TARGET_MAX_GB.
+trim_target() {
+    local dir max_gb used_kb
+    dir=${CARGO_TARGET_DIR:-target}
+    max_gb=${ATRIUM_TARGET_MAX_GB:-25}
+    [[ -d $dir ]] || return 0
+    used_kb=$(du -sk "$dir" | cut -f1)
+    if ((used_kb > max_gb * 1024 * 1024)); then
+        echo "pre-push: $dir is $((used_kb / 1024 / 1024)) GB (over $max_gb GB): cargo clean"
+        cargo clean
+    fi
+}
+
 if needs_rust; then
+    trim_target
     exclude=()
     [[ $(uname -s) == Linux ]] && exclude=(--exclude atrium-edge)
     step cargo fmt --all --check
