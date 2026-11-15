@@ -852,10 +852,15 @@ button.cell:disabled:hover { background: none; }
 .sheetbox .sh { margin: 0; }
 .sheetbox .props { grid-template-columns: 78px minmax(0, 1fr); }
 .sheetbox .hint code { font: 11.5px var(--mono); }
-.handoff .hh { display: grid; gap: 3px; min-width: 0; }
-.handoff .hh b { font: 600 19px var(--serif); }
+.handoff .hh, .reason .hh { display: grid; gap: 3px; min-width: 0; }
+.handoff .hh b, .reason .hh b { font: 600 19px var(--serif); }
 .handoff .hh .small { display: flex; align-items: center; gap: 6px; }
-.handoff .mdedit { min-height: 64px; font-family: var(--sans); }
+.handoff .mdedit, .reason .mdedit { min-height: 64px; font-family: var(--sans); }
+/* Give a reason (ADR 0034): the reasons fill the row. */
+.sheetbox.reason { grid-template-columns: minmax(0, 1fr); }
+.reason .seg { display: flex; }
+.reason .seg button { flex: 1; justify-content: center; white-space: nowrap; }
+.narrow .reason .seg { flex-wrap: wrap; }
 .handoff dd.small { display: block; color: var(--muted); }
 .pop .mhead .l { color: var(--muted); }
 .pop svg { width: 14px; height: 14px; }
