@@ -3,8 +3,9 @@ name: Android app
 # (arm64), signed with the release key and kept as a workflow artifact to
 # sideload. Runs on main when the app or what it depends on changes, not on
 # PRs: only main's APK gets installed. To test a branch, run it by hand
-# (gh workflow run android.yml --ref <branch>). GitHub's Ubuntu
-# runners have the Android SDK; the NDK and the Rust targets are added here.
+# (gh workflow run android.yml --ref <branch>). Runs on the Mac's own runner
+# (docs/ci.md): the SDK's build tools have no Linux arm64 build. The SDK,
+# NDK and Rust target are installed here and stay on the runner.
 #
 # The key comes from two secrets: ANDROID_KEYSTORE_BASE64 (the .jks, base64)
 # and ANDROID_KEYSTORE_PASSWORD (store and key, alias "atrium"). Every build
@@ -28,7 +29,7 @@ concurrency:
 
 jobs:
   apk:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.RUNNER_ANDROID || '["self-hosted","atrium-mac"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -38,8 +39,9 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           # The default ("tools platform-tools") fails: Google no longer
-          # publishes "tools". The runner's SDK already has the rest.
-          packages: ""
+          # publishes "tools". Gradle fetches the platform and build tools
+          # it wants.
+          packages: "platform-tools"
       - name: NDK
         run: |
           sdkmanager --install "ndk;27.2.12479018"
@@ -48,6 +50,7 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           key: android
           # Only main saves caches: PR caches would evict main's from the 10 GB

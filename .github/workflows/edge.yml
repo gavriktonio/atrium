@@ -1,6 +1,7 @@
 name: Edge app
 # The menu bar app (Tauri) and the macOS capture backend only build on macOS.
-# Runs only when they or what they depend on change: macOS minutes cost more.
+# Runs on the Mac's own runner (docs/ci.md), and only when they or what they
+# depend on change.
 on:
   push:
     branches: [main]
@@ -28,13 +29,14 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_MACOS || '["self-hosted","atrium-mac"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           key: macos
           # Only main saves caches: PR caches would evict main's from the 10 GB

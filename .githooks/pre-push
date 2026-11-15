@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Runs CI's checks before a push, for what the push changes (docs/ci.md).
+# Turn it on once per clone: git config core.hooksPath .githooks
+# Skip it once: git push --no-verify. Run it by hand for all checks:
+# .githooks/pre-push </dev/null
+#
+# It checks the working tree, not the pushed commits, so commit or stash
+# first. Kept to bash 3.2 (macOS).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+zero=0000000000000000000000000000000000000000
+changed=
+refs=0
+all=0
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    refs=1
+    [[ $local_sha == "$zero" ]] && continue # deleting a branch or tag
+    base=
+    if [[ $remote_sha != "$zero" ]] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        base=$remote_sha
+    else
+        base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+    fi
+    if [[ -z $base ]]; then
+        all=1
+    else
+        changed+=$(git diff --name-only "$base" "$local_sha")$'\n'
+    fi
+done
+[[ $refs == 1 ]] || all=1
+
+# touches <extended regex>: the push changes a matching path.
+touches() { [[ $all == 1 ]] || grep -Eq "$1" <<<"$changed"; }
+# Rust, unless the push only touches docs (but the API spec), Markdown,
+# workflows or hooks.
+needs_rust() {
+    [[ $all == 1 ]] || touches '^docs/api/' ||
+        grep -Ev '^$|^(docs|\.github|\.githooks)/|\.md$' <<<"$changed" | grep -q .
+}
+
+if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
+    echo "pre-push: uncommitted changes; the checks see them, the push does not" >&2
+fi
+
+step() { echo; echo "pre-push: $*"; "$@"; }
+
+if [[ $all == 0 && -z ${changed//$'\n'/} ]]; then
+    exit 0
+fi
+
+if needs_rust; then
+    exclude=()
+    [[ $(uname -s) == Linux ]] && exclude=(--exclude atrium-edge)
+    step cargo fmt --all --check
+    step cargo clippy --workspace --all-targets "${exclude[@]+"${exclude[@]}"}" -- -D warnings
+    step cargo test --workspace "${exclude[@]+"${exclude[@]}"}"
+fi
+
+if touches '^(docs/|README\.md$|AGENTS\.md$)'; then
+    step mdbook build docs
+    step lychee --offline --include-fragments --no-progress docs README.md AGENTS.md
+fi
+
+if touches '^(apps/edge/ui/|docs/api/openapi\.json$)'; then
+    step npx --yes -p typescript@5.9.3 tsc -p apps/edge/ui
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    step npx --yes openapi-typescript@7.10.1 docs/api/openapi.json -o "$tmp/api.d.ts"
+    step diff -u apps/edge/ui/types/api.d.ts "$tmp/api.d.ts"
+fi
+
+if touches '^deploy/' && command -v shellcheck >/dev/null; then
+    step shellcheck -S warning deploy/*.sh deploy/tests/*.sh
+fi
+
+echo
+echo "pre-push: all checks passed"

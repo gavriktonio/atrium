@@ -26,12 +26,14 @@ apps/edge          the Atrium app (M3, M6; ADR 0009, 0013): dashboard on desktop
                    app/gen/android/…/widget/)
 config/            example config and mappings; real config is git-ignored
 deploy/            VPS provisioning and systemd units (track M0)
+.github/           workflows, and runners/: the self-hosted CI runners on the Mac (ADR 0035)
+.githooks/         pre-push: CI's checks before a push (git config core.hooksPath .githooks)
 integrations/      agent skills, client snippets for the MCP server (M4), the Pi extension for chats
 docs/              the wiki (mdBook): architecture, components, guides, ADRs
 ```
 
 ## Rules
-- Before you push: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass. CI runs the same (Linux excludes `atrium-edge`, which `edge.yml` builds on macOS).
+- Before you push: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass. CI runs the same (Linux excludes `atrium-edge`, which `edge.yml` builds on macOS), on runners on the Mac ([docs/ci.md](docs/ci.md)); the pre-push hook in `.githooks/` runs them for you.
 - Stay in your track's directories. `crates/core` is shared: only make additive changes there, keep them small, and mention them in your PR description.
 - Migrations are append-only and named `<module>/NNNN_name`.
 - Never commit secrets, tokens or personal data, and never commit real Notion/email content as fixtures. Anonymise it first. Secrets come from env vars named by `*_env` config fields.

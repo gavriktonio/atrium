@@ -2,7 +2,9 @@ name: Release
 # Builds static linux x86_64 (musl) binaries: the hub, and the `atrium` CLI
 # for agents on the VPS (Hermes). The VPS is too small to compile on, so this
 # is the only supported way to produce a deployable build (besides
-# cargo-zigbuild on the Mac, see docs/deploy.md).
+# cargo-zigbuild on the Mac, see docs/deploy.md). It cross-compiles with
+# cargo-zigbuild too, so it builds the same on an arm64 runner (docs/ci.md),
+# where the binaries' checks run under qemu.
 # - tags v*: build and publish a GitHub release with the binaries + sha256
 # - manual run or a PR touching this file: build and upload a workflow artifact
 on:
@@ -19,35 +21,43 @@ env:
   TARGET: x86_64-unknown-linux-musl
   ASSET: atrium-hub-x86_64-linux-musl
   CLI_ASSET: atrium-x86_64-linux-musl
-  CC_x86_64_unknown_linux_musl: musl-gcc
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '["self-hosted","atrium-linux"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           key: musl
-      - run: cargo build --release --locked --target "$TARGET" -p atrium-hub -p atrium-cli
+      - run: cargo zigbuild --release --locked --target "$TARGET" -p atrium-hub -p atrium-cli
       - name: Package and check
         run: |
+          # The binaries are x86_64; an arm64 runner runs them under qemu.
+          x86() { if [[ $(uname -m) == x86_64 ]]; then "$@"; else qemu-x86_64-static "$@"; fi; }
+          out="${CARGO_TARGET_DIR:-target}/$TARGET/release"
           mkdir dist
-          cp "target/$TARGET/release/atrium-hub" "dist/$ASSET"
+          cp "$out/atrium-hub" "dist/$ASSET"
           file "dist/$ASSET"
           file "dist/$ASSET" | grep -Eq 'statically linked|static-pie linked'
-          version=$("dist/$ASSET" --version)
+          version=$(x86 "dist/$ASSET" --version)
           echo "$version"
           if [[ $GITHUB_REF == refs/tags/v* && "v${version#atrium-hub }" != "$GITHUB_REF_NAME" ]]; then
             echo "::warning::tag $GITHUB_REF_NAME does not match binary version '$version'"
           fi
-          cp "target/$TARGET/release/atrium" "dist/$CLI_ASSET"
+          cp "$out/atrium" "dist/$CLI_ASSET"
           file "dist/$CLI_ASSET" | grep -Eq 'statically linked|static-pie linked'
-          "dist/$CLI_ASSET" --version
+          x86 "dist/$CLI_ASSET" --version
           (cd dist && sha256sum "$ASSET" > "$ASSET.sha256" && sha256sum "$CLI_ASSET" > "$CLI_ASSET.sha256")
           cat dist/*.sha256
       - uses: actions/upload-artifact@v4
@@ -59,7 +69,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.RUNNER_LINUX || '["self-hosted","atrium-linux"]') }}
     permissions:
       contents: write
     steps:
