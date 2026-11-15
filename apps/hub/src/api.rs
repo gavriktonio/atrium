@@ -38,7 +38,7 @@ use atrium_core::api::{
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
-    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, FeedbackRequest, InboxDecision,
     InboxHandoffRequest, InboxItem, InboxListQuery, ItemKind, ItemState, PushNoteRequest,
     ReturnItemRequest, SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
@@ -170,6 +170,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "inbox.complete" => on(m, complete_inbox_item),
         "inbox.dismiss" => on(m, dismiss_inbox_item),
         "inbox.snooze" => on(m, snooze_inbox_item),
+        "inbox.feedback" => on(m, feedback_inbox_item),
         "inbox.handoff" => on(m, handoff_inbox_item),
         "inbox.handoff.request" => on(m, request_item_handoff),
         "inbox.return" => on(m, return_inbox_item),
@@ -530,6 +531,7 @@ async fn capture(
         decided_at: None,
         decided_by: None,
         result: None,
+        feedback: None,
     };
     let (a, key) = (api.clone(), req.client_id.to_string());
     let row =
@@ -771,6 +773,18 @@ async fn snooze_inbox_item(
     let req = req?.0;
     Ok(Json(
         db::blocking(move || service::inbox::snooze(&api, &caller, id, req)).await?,
+    ))
+}
+
+async fn feedback_inbox_item(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(id): Path<Uuid>,
+    req: Result<Json<FeedbackRequest>, JsonRejection>,
+) -> ApiResult<InboxItem> {
+    let req = req?.0;
+    Ok(Json(
+        db::blocking(move || service::inbox::feedback(&api, &caller, id, req)).await?,
     ))
 }
 

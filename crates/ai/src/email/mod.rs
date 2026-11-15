@@ -4,10 +4,13 @@
 //! 1. [`rules`]: header and mailbox signals that mark bulk mail; no model.
 //! 2. [`head`]: a logistic-regression head over the email's embedding
 //!    (`qwen3-embedding:0.6b`), refit from decisions ([`labels`]).
-//! 3. Triage (`email_triage/v1`) with a small model, only when the head
+//! 3. Triage (`email_triage/v2`) with a small model, only when the head
 //!    isn't sure.
-//! 4. Extraction (`email_extract/v1`) with the 27b, only for actionable
+//! 4. Extraction (`email_extract/v2`) with the 27b, only for actionable
 //!    mail: one [`Item`] per thing asked.
+//!
+//! The user's feedback on dismissed items reaches the scorer as labels
+//! and the models as [`lessons`] (ADR 0034).
 //!
 //! [`pipeline::Classifier`] runs them; [`inbox`] turns a [`Decision`] into
 //! inbox items or a Skipped-log entry. Every model call is local only.
@@ -15,6 +18,7 @@
 pub mod head;
 pub mod inbox;
 pub mod labels;
+pub mod lessons;
 pub mod pipeline;
 pub mod rules;
 
@@ -25,6 +29,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
+pub use lessons::Lesson;
 pub use pipeline::{Classifier, Models};
 
 /// What an email is: four labels that need the recipient, seven that don't.
@@ -347,6 +352,8 @@ pub struct Context {
     pub timezone: Option<Tz>,
     /// "Now", for resolving "by Friday"; default the email's time.
     pub now: Option<DateTime<Utc>>,
+    /// What the user said about earlier emails' items (ADR 0034).
+    pub lessons: Vec<Lesson>,
 }
 
 impl Context {

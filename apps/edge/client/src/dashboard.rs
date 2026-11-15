@@ -16,7 +16,7 @@ use atrium_core::api::{
     database_ref, parse_task_ref,
 };
 use atrium_core::capture::{CaptureMethod, CapturePayload};
-use atrium_core::inbox::ItemState;
+use atrium_core::inbox::{FeedbackRequest, ItemState};
 use atrium_core::suggestion::Action;
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::Serialize;
@@ -358,6 +358,11 @@ impl Dashboard {
 
     pub fn dismiss(&self, item: Uuid) -> Uuid {
         self.begin(Write::Dismiss { suggestion: item })
+    }
+
+    /// Says why the user turned an item down (ADR 0034).
+    pub fn feedback(&self, item: Uuid, feedback: FeedbackRequest) -> Uuid {
+        self.begin(Write::Feedback { item, feedback })
     }
 
     /// Snoozes an inbox item until `until`, or brings it back (none).

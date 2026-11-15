@@ -18,7 +18,7 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateTaskRequest, FormOptions, HandoffJobState, UpdateMeetingRequest,
     UpdateTaskRequest,
 };
-use atrium_core::inbox::{InboxItem, PushNoteRequest, SkippedEmail, SkippedQuery};
+use atrium_core::inbox::{FeedbackRequest, InboxItem, PushNoteRequest, SkippedEmail, SkippedQuery};
 use atrium_core::suggestion::Action;
 use atrium_edge_client::{
     Connection, Dashboard, HubClient, Prefs, PrefsStore, Settings, Settled, SharedClient, Sink,
@@ -278,6 +278,13 @@ pub fn dash_accept(
 pub fn dash_dismiss(app: AppHandle, item: Uuid, hold_ms: Option<u64>) -> Uuid {
     let id = state(&app).dash.dismiss(item);
     send_later(&app, id, hold_ms)
+}
+
+/// Says why the user turned an item down (ADR 0034); sent at once.
+#[tauri::command(rename_all = "snake_case")]
+pub fn dash_feedback(app: AppHandle, item: Uuid, feedback: FeedbackRequest) -> Uuid {
+    let id = state(&app).dash.feedback(item, feedback);
+    send_later(&app, id, None)
 }
 
 /// Snoozes an inbox item until `until`, or brings it back (none).

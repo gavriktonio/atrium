@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use atrium_ai::email::head::Head;
 use atrium_ai::email::inbox::{Target, requests, skip_request};
 use atrium_ai::email::{
-    Address, AppleCategory, Classifier, Context, Decision, Email, Models, PersonHint, ProjectHint,
-    TaskHint, labels,
+    Address, AppleCategory, Classifier, Context, Decision, Email, Lesson, Models, PersonHint,
+    ProjectHint, TaskHint, labels,
 };
 use atrium_core::api::TaskListQuery;
 use atrium_core::inbox::{InboxListQuery, SkippedQuery};
@@ -195,6 +195,7 @@ async fn read_context(hub: &crate::HubClient, address: Option<String>) -> Result
             .collect(),
         timezone: local_timezone(),
         now: Some(Utc::now()),
+        lessons: Vec::new(),
     })
 }
 
@@ -204,7 +205,8 @@ pub struct WorkMail {
     classifier: Classifier,
     hub: Arc<SharedClient>,
     db: PathBuf,
-    context: tokio::sync::Mutex<Option<(Instant, Context)>>,
+    /// The hub's context and the mailbox's lessons, for that mailbox.
+    context: tokio::sync::Mutex<Option<(Instant, String, Context)>>,
     pub status: SharedStatus,
 }
 
@@ -224,10 +226,11 @@ impl WorkMail {
         }
     }
 
-    async fn context(&self, address: Option<String>) -> Result<Context> {
+    async fn context(&self, address: Option<String>, mailbox: &str) -> Result<Context> {
         let mut cached = self.context.lock().await;
-        if let Some((at, c)) = cached.as_ref()
+        if let Some((at, m, c)) = cached.as_ref()
             && at.elapsed() < CONTEXT_FOR
+            && m == mailbox
         {
             return Ok(c.clone());
         }
@@ -235,9 +238,30 @@ impl WorkMail {
             .hub
             .get()
             .ok_or_else(|| Error::Unavailable("this app isn't paired with a hub".into()))?;
-        let c = read_context(&hub, address).await?;
-        *cached = Some((Instant::now(), c.clone()));
+        let mut c = read_context(&hub, address).await?;
+        c.lessons = self.lessons(&hub, mailbox).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "work mail: lessons unavailable");
+            Vec::new()
+        });
+        *cached = Some((Instant::now(), mailbox.to_owned(), c.clone()));
         Ok(c)
+    }
+
+    /// What the user said when dismissing the mailbox's items (ADR 0034),
+    /// with the embeddings kept here: work mail's never leave the Mac.
+    async fn lessons(&self, hub: &crate::HubClient, mailbox: &str) -> anyhow::Result<Vec<Lesson>> {
+        let items = hub
+            .inbox(&InboxListQuery {
+                state: Some("dismissed".into()),
+                limit: Some(500),
+                ..InboxListQuery::default()
+            })
+            .await?;
+        let mut lessons = Lesson::from_items(&items, mailbox);
+        for l in &mut lessons {
+            l.embedding = self.with_db(|c| labels::embedding_of(c, &l.key))?;
+        }
+        Ok(lessons)
     }
 
     /// Runs `f` on the work-mail database, opened for just this step, so
@@ -256,7 +280,7 @@ impl WorkMail {
 
     /// Classifies one email for any caller, storing nothing.
     pub async fn classify(&self, email: &Email) -> Result<Decision> {
-        let ctx = self.context(None).await.unwrap_or_default();
+        let ctx = self.context(None, &email.mailbox).await.unwrap_or_default();
         let head = self.head(&email.mailbox);
         self.classifier.classify(email, &ctx, head.as_ref()).await
     }
@@ -290,7 +314,7 @@ impl WorkMail {
                 Ok(r) => r,
                 Err(e) => return set(&self.status, "error", Some(e)),
             };
-        let ctx = match self.context(address).await {
+        let ctx = match self.context(address, &s.mailbox).await {
             Ok(c) => c,
             Err(e) => return set(&self.status, "hub_unreachable", Some(e.to_string())),
         };
@@ -419,7 +443,10 @@ impl WorkMail {
             o.total += 1;
             match i.state {
                 atrium_core::inbox::ItemState::Done => o.done += 1,
-                atrium_core::inbox::ItemState::Dismissed => o.dismissed += 1,
+                atrium_core::inbox::ItemState::Dismissed => {
+                    o.dismissed += 1;
+                    o.reasons.extend(i.feedback.as_ref().and_then(|f| f.reason));
+                }
                 _ => {}
             }
         }

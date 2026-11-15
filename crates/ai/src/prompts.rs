@@ -35,11 +35,27 @@ pub const EMAIL_EXTRACT_V1: Template = Template {
     user: include_str!("../prompts/email_extract/v1/user.md"),
 };
 
+/// v2: with the user's feedback on similar emails (ADR 0034).
+pub const EMAIL_TRIAGE_V2: Template = Template {
+    id: "email_triage/v2",
+    system: include_str!("../prompts/email_triage/v2/system.md"),
+    user: include_str!("../prompts/email_triage/v2/user.md"),
+};
+
+/// v2: with the user's feedback on similar emails (ADR 0034).
+pub const EMAIL_EXTRACT_V2: Template = Template {
+    id: "email_extract/v2",
+    system: include_str!("../prompts/email_extract/v2/system.md"),
+    user: include_str!("../prompts/email_extract/v2/user.md"),
+};
+
 pub const ALL: &[Template] = &[
     GUESS_TASK_PROPERTIES_V1,
     GUESS_TASK_PROPERTIES_V2,
     EMAIL_TRIAGE_V1,
     EMAIL_EXTRACT_V1,
+    EMAIL_TRIAGE_V2,
+    EMAIL_EXTRACT_V2,
 ];
 
 pub fn get(id: &str) -> Option<&'static Template> {

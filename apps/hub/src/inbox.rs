@@ -5,8 +5,8 @@
 
 use atrium_core::api::AcceptResponse;
 use atrium_core::inbox::{
-    InboxItem, ItemHandoff, ItemKind, ItemState, MeetingNote, NoteSteps, SkipEmailRequest,
-    SkippedEmail,
+    InboxItem, ItemFeedback, ItemHandoff, ItemKind, ItemState, MeetingNote, NoteSteps,
+    SkipEmailRequest, SkippedEmail,
 };
 use atrium_core::suggestion::{Action, FieldGuess, Origin};
 use atrium_store::{Db, Migration};
@@ -80,6 +80,11 @@ pub const MIGRATIONS: &[Migration] = &[
                   decided_by, created_at, decided_at
               FROM suggestions;",
     },
+    // Why the user dismissed an item (ADR 0034).
+    Migration {
+        name: "inbox/0003_feedback",
+        sql: "ALTER TABLE inbox_items ADD COLUMN feedback TEXT;",
+    },
 ];
 
 /// How a suggestion's guesses were made.
@@ -128,7 +133,7 @@ pub struct Store {
 }
 
 const COLUMNS: &str = "id, kind, state, source_key, body, guess, snoozed_until, steps, handoff,
-    returned, outbox_id, result, added_by, decided_by, created_at, decided_at";
+    returned, outbox_id, result, added_by, decided_by, created_at, decided_at, feedback";
 
 fn kind_str(k: ItemKind) -> &'static str {
     match k {
@@ -181,6 +186,7 @@ struct RawItem {
     decided_by: Option<String>,
     created_at: String,
     decided_at: Option<String>,
+    feedback: Option<String>,
 }
 
 fn read_row(r: &SqlRow) -> rusqlite::Result<RawItem> {
@@ -201,6 +207,7 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<RawItem> {
         decided_by: r.get(13)?,
         created_at: r.get(14)?,
         decided_at: r.get(15)?,
+        feedback: r.get(16)?,
     })
 }
 
@@ -227,6 +234,7 @@ fn decode(r: RawItem) -> anyhow::Result<Row> {
         decided_at: time(r.decided_at)?,
         decided_by: r.decided_by,
         result: parse(r.result)?,
+        feedback: parse(r.feedback)?,
     };
     Ok(Row {
         item,
@@ -458,6 +466,16 @@ impl Store {
             params![id.to_string(), serde_json::to_string(result)?],
         )?;
         Ok(())
+    }
+
+    /// Records why the user turned an item down, replacing what was said
+    /// before (None clears it); false if there is no such item.
+    pub fn set_feedback(&self, id: Uuid, feedback: Option<&ItemFeedback>) -> anyhow::Result<bool> {
+        let n = self.db.conn()?.execute(
+            "UPDATE inbox_items SET feedback = ?2 WHERE id = ?1",
+            params![id.to_string(), json(&feedback)?],
+        )?;
+        Ok(n == 1)
     }
 
     /// Snoozes a ready item until `until` (None: back now); false if it is
@@ -802,6 +820,7 @@ mod tests {
             decided_at: None,
             decided_by: None,
             result: None,
+            feedback: None,
         }
     }
 

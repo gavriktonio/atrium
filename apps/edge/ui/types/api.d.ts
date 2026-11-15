@@ -412,6 +412,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/inbox/{id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say why an item is wrong, usually right after dismissing it: a reason (`not_for_me`, `already_done`, `wrong_details`, `automated`), a comment, or neither to clear it. Email classification learns from it (ADR 0034)
+         * @description Scope: `inbox:review`. Effect: local.
+         */
+        post: operations["inbox.feedback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/inbox/{id}/handoff": {
         parameters: {
             query?: never;
@@ -1475,6 +1495,20 @@ export interface components {
          *     `Type` select, a Google event type) to these.
          */
         EventKind: ("meeting" | "deadline" | "other") | "time_off";
+        /**
+         * @description Why a proposed item was wrong, as the user picked it when dismissing
+         *     (ADR 0034). Email classification learns from it.
+         */
+        FeedbackReason: "not_for_me" | "already_done" | "wrong_details" | "automated";
+        /**
+         * @description `POST /v1/inbox/{id}/feedback`: why the item is wrong. Both optional;
+         *     sending it again replaces it.
+         */
+        FeedbackRequest: {
+            /** @description In the user's words, at most 300 characters. */
+            comment?: string | null;
+            reason?: components["schemas"]["FeedbackReason"] | null;
+        };
         /** @description One guessed field, shown to the user as a pre-filled dropdown. */
         FieldGuess: {
             /**
@@ -1755,6 +1789,8 @@ export interface components {
             /** Format: date-time */
             decided_at?: string | null;
             decided_by?: string | null;
+            /** @description Why the user turned it down, when they said (ADR 0034). */
+            feedback?: components["schemas"]["ItemFeedback"] | null;
             /**
              * @description The hub's guesses for a suggestion's fields, with how sure it was.
              * @default []
@@ -1814,6 +1850,13 @@ export interface components {
             /** @description For a task change: the task's key. */
             task?: string | null;
             title: string;
+        };
+        /** @description An item's feedback, as kept. */
+        ItemFeedback: {
+            /** Format: date-time */
+            at: string;
+            comment?: string | null;
+            reason?: components["schemas"]["FeedbackReason"] | null;
         };
         /** @description The agent thread an item was handed off to. */
         ItemHandoff: {
@@ -3616,6 +3659,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "inbox.feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A suggestion's or an inbox item's id. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedbackRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

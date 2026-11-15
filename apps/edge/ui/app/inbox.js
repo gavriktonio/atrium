@@ -24,6 +24,8 @@ import { Avatars, Head, ICON, None, PendingTag, pcolor, PMark, PriBars } from ".
  * @typedef {import("../types/views").Mark} Mark
  * @typedef {import("../types/views").FieldGuess} FieldGuess
  * @typedef {import("../types/views").SkippedEmail} SkippedEmail
+ * @typedef {import("../types/views").FeedbackReason} FeedbackReason
+ * @typedef {import("../types/views").FeedbackRequest} FeedbackRequest
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {import("./menu.js").Draft} Draft
  */
@@ -562,4 +564,34 @@ export function ItemPane({ s, items, ctx, onClose }) {
         ${s.steps?.pushed_at && html`<div>Pushed to Notion · ${when(s.steps.pushed_at)}</div>`}
         ${s.steps?.processed_at && html`<div>Processed · ${when(s.steps.processed_at)}</div>`}</div>
     </div>`;
+}
+
+/** @type {[FeedbackReason, string][]} */
+const WHY = [["not_for_me", "Not for me"], ["already_done", "Handled already"], ["wrong_details", "Wrong details"], ["automated", "Automated"]];
+
+/**
+ * Why an email's item was wrong, offered under "Dismissed" (ADR 0034). A
+ * reason sends at once; with a note open, it is picked and sent with it.
+ * @param {{ send: (f: FeedbackRequest) => void, typing: (on: boolean) => void }} p
+ */
+export function Why({ send, typing }) {
+  const [reason, setReason] = useState(/** @type {FeedbackReason|null} */ (null));
+  const [note, setNote] = useState(/** @type {string|null} */ (null));
+  /** @param {FeedbackReason|null} r */
+  const go = (r) => send({ reason: r, comment: note?.trim() || null });
+  return html`<div class="why">
+    <span>Why?</span>
+    ${WHY.map(([r, label]) => html`<button class=${reason === r ? "on" : ""} aria-pressed=${reason === r}
+        onClick=${() => (note === null ? go(r) : setReason(reason === r ? null : r))}>${label}</button>`)}
+    ${note === null
+      ? html`<button onClick=${() => { setNote(""); typing(true); }}>Add a note</button>`
+      : html`<input autofocus maxLength="300" placeholder="What was wrong with it?" aria-label="What was wrong with it?" value=${note}
+          onInput=${(/** @type {InputEvent} */ e) => setNote(/** @type {HTMLInputElement} */ (e.currentTarget).value)}
+          onKeyDown=${(/** @type {KeyboardEvent} */ e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && (note.trim() || reason)) go(reason);
+            else if (e.key === "Escape") { setNote(null); typing(false); }
+          }} />
+        <button disabled=${!note.trim() && !reason} onClick=${() => go(reason)}>Send</button>`}
+  </div>`;
 }

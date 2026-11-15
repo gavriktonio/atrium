@@ -18,9 +18,9 @@ that arrives while the Mac is off waits until it is back.
 |---|---|
 | Code | Gmail: [`connectors/google/src/gmail.rs`](../../connectors/google/src/gmail.rs), [`oauth.rs`](../../connectors/google/src/oauth.rs); hub: [`gmail.rs`](../../apps/hub/src/gmail.rs), [`messages.rs`](../../apps/hub/src/messages.rs), [`local_jobs.rs`](../../apps/hub/src/local_jobs.rs), [`classify.rs`](../../apps/hub/src/classify.rs); classifier: [`crates/ai/src/email/`](../../crates/ai/src/email/mod.rs); work mail: [`applemail.rs`](../../apps/edge/client/src/applemail.rs), [`workmail.rs`](../../apps/edge/client/src/workmail.rs) |
 | Track | M8 |
-| Decisions | [0003](../adr/0003-ai-policy.md) AI policy, [0030](../adr/0030-inbox-items.md) inbox items, [0033](../adr/0033-email-classification.md) email classification |
-| Operations | `messages.list`, `messages.get` (scope `messages:read`), `local_jobs.status` (`inbox:read`), `email.classify` (`inbox:add`) |
-| Status | Built. Gmail to be set up on the VPS ([runbook](../deploy.md#gmail)); work mail to be turned on in the app |
+| Decisions | [0003](../adr/0003-ai-policy.md) AI policy, [0030](../adr/0030-inbox-items.md) inbox items, [0033](../adr/0033-email-classification.md) email classification, [0034](../adr/0034-learning-from-dismissals.md) learning from dismissals |
+| Operations | `messages.list`, `messages.get` (scope `messages:read`), `local_jobs.status` (`inbox:read`), `email.classify` (`inbox:add`), `inbox.feedback` (`inbox:review`) |
+| Status | Running: Gmail on the VPS since 2026-11-15, work mail in the app on the Mac |
 
 ```mermaid
 flowchart LR
@@ -127,9 +127,9 @@ flowchart LR
    sender, subject and start of the body embedded with
    `qwen3-embedding:0.6b`, and a logistic-regression head over the eleven
    labels. It is used only once its held-out accuracy reaches 0.8.
-3. **Triage** (`email_triage/v1`): one label and a reason, from
+3. **Triage** (`email_triage/v2`): one label and a reason, from
    `qwen3.5:4b`, or from the 27b when it is loaded already.
-4. **Extraction** (`email_extract/v1`): the 27b with the projects, people
+4. **Extraction** (`email_extract/v2`): the 27b with the projects, people
    and the open tasks closest to the email; one item per ask, its project,
    assignee, priority, the deadline's words (resolved in Rust), a task it
    changes, a meeting's time, the sentence that asks, a reason.
@@ -152,10 +152,31 @@ refuses to run beside other loaded models, isn't blocked for long.
 embedding and label. The head is refit at most once a day, or after
 twenty new labels, from: rule and model answers (weight 1); "Make an
 item" from the Skipped log (`ask`, 5); items accepted or completed (their
-label, 5); emails whose items were all dismissed (`fyi`, 2). The newest
-fifth of the corrections is held out, and a new head replaces the old one
-only if it isn't worse on them. Gmail's labels live in the hub's
-database; work mail's in `workmail.sqlite` on the Mac.
+label, 5); emails whose items were all dismissed (`fyi`, 2, or what the
+reason says, 5). The newest fifth of the corrections is held out, and a
+new head replaces the old one only if it isn't worse on them. Gmail's
+labels live in the hub's database; work mail's in `workmail.sqlite` on
+the Mac.
+
+Dismissing an email's item can say why
+([ADR 0034](../adr/0034-learning-from-dismissals.md)): the app's
+"Dismissed" message offers *Not for me*, *Handled already*, *Wrong
+details*, *Automated* and *Add a note* (`inbox.feedback`).
+
+| Reason given (all items dismissed) | The scorer learns |
+|---|---|
+| none | `fyi`, weight 2 |
+| Not for me | `fyi`, 5 |
+| Automated | `notification`, 5 |
+| Handled already, Wrong details | its actionable label (else `ask`), 5: it did need you |
+
+The comments reach the models as lessons
+([`lessons.rs`](../../crates/ai/src/email/lessons.rs)): for each email,
+up to four earlier emails with feedback, from the same sender first,
+then those at least 0.6 similar by embedding, go into the triage and
+extraction prompts with what was proposed and what the user said. They
+change the answer for a sender from the first comment, before the
+scorer has refit.
 
 ### The endpoint
 `POST /v1/email/classify` takes an email (sender, recipients, subject,
@@ -178,7 +199,7 @@ Invented emails in [`crates/ai/evals/email/`](../../crates/ai/evals/email/README
 with what should happen to each:
 
 ```sh
-cargo run -p atrium-ai --bin email-eval            # 16/16 on the Mac, 2026-11-14
+cargo run -p atrium-ai --bin email-eval            # 18/18 on the Mac, 2026-11-15
 ```
 
 ## Work mail

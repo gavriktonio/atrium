@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::Context as _;
 use atrium_ai::email::{
-    Classifier, Context, Email, ItemKind, Leaf, Models, PersonHint, ProjectHint, TaskHint,
+    Classifier, Context, Email, ItemKind, Leaf, Lesson, Models, PersonHint, ProjectHint, TaskHint,
 };
 use atrium_ai::eval::{OneOf, Registry, default_dir};
 use atrium_ai::providers::DEFAULT_OLLAMA_URL;
@@ -59,6 +59,9 @@ struct Case {
     #[allow(dead_code, reason = "documents the case")]
     description: String,
     email: Email,
+    /// What the user said about earlier emails (ADR 0034).
+    #[serde(default)]
+    lessons: Vec<Lesson>,
     expected: Expected,
 }
 
@@ -115,6 +118,7 @@ fn context(reg: &Registry, tasks: Vec<TaskHint>) -> anyhow::Result<Context> {
                 .map_err(|e| anyhow::anyhow!("timezone: {e}"))?,
         ),
         now: None,
+        lessons: Vec::new(),
     })
 }
 
@@ -144,6 +148,10 @@ async fn main() -> anyhow::Result<()> {
     {
         total += 1;
         let start = Instant::now();
+        let ctx = Context {
+            lessons: case.lessons.clone(),
+            ..ctx.clone()
+        };
         let d = match classifier.classify(&case.email, &ctx, None).await {
             Ok(d) => d,
             Err(e) => {

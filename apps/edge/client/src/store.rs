@@ -703,7 +703,7 @@ fn apply(data: &mut ViewData, write: &Write) {
                 list.insert(0, t);
             }
         }
-        Write::Capture { .. } => {}
+        Write::Capture { .. } | Write::Feedback { .. } => {}
         Write::CreateMeeting { request } => {
             if let (Some((list, from, to)), Some(m)) = (data.meetings_mut(), placeholder(request))
                 && m.start_date <= to

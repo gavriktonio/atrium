@@ -12,9 +12,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::head::{ACT_ABOVE, Head, SKIP_BELOW};
-use super::{Context, DecidedBy, Decision, Email, Item, ItemKind, Leaf, rules};
+use super::{Context, DecidedBy, Decision, Email, Item, ItemKind, Leaf, Lesson, lessons, rules};
 use crate::embed::OllamaEmbedder;
-use crate::prompts::{self, EMAIL_EXTRACT_V1, EMAIL_TRIAGE_V1};
+use crate::prompts::{self, EMAIL_EXTRACT_V2 as EXTRACT, EMAIL_TRIAGE_V2 as TRIAGE};
 use crate::providers::OllamaProvider;
 use crate::router::Router;
 use crate::{Embedder, JsonRequest, LlmProvider, Privacy, dates};
@@ -167,8 +167,14 @@ fn me(ctx: &Context) -> (String, String) {
     )
 }
 
-pub(crate) fn triage_request(e: &Email, ctx: &Context) -> JsonRequest {
+/// The prompt section with the lessons for `e`.
+fn feedback(e: &Email, ctx: &Context, embedding: Option<&[f32]>) -> String {
+    lessons::section(&Lesson::pick(&ctx.lessons, e, embedding))
+}
+
+pub(crate) fn triage_request(e: &Email, ctx: &Context, embedding: Option<&[f32]>) -> JsonRequest {
     let (me, addrs) = me(ctx);
+    let feedback = feedback(e, ctx, embedding);
     let received = e.received_at.map(|t| t.to_rfc3339()).unwrap_or_default();
     let from = e
         .from
@@ -185,6 +191,7 @@ pub(crate) fn triage_request(e: &Email, ctx: &Context) -> JsonRequest {
         ("received", or_dash(&received)),
         ("signals", &signals(e)),
         ("body", &body(e, TRIAGE_BODY)),
+        ("feedback", &feedback),
     ];
     let labels: Vec<&str> = Leaf::ALL.iter().map(|l| l.as_str()).collect();
     let schema = json!({
@@ -197,17 +204,18 @@ pub(crate) fn triage_request(e: &Email, ctx: &Context) -> JsonRequest {
         "additionalProperties": false,
     });
     let mut req = JsonRequest::new(
-        EMAIL_TRIAGE_V1.id,
-        prompts::render(EMAIL_TRIAGE_V1.system, &[]),
-        prompts::render(EMAIL_TRIAGE_V1.user, &vars),
+        TRIAGE.id,
+        prompts::render(TRIAGE.system, &[]),
+        prompts::render(TRIAGE.user, &vars),
         schema,
     );
     req.privacy = Privacy::LocalOnly;
     req
 }
 
-pub(crate) fn extract_request(e: &Email, ctx: &Context) -> JsonRequest {
+pub(crate) fn extract_request(e: &Email, ctx: &Context, embedding: Option<&[f32]>) -> JsonRequest {
     let (me, addrs) = me(ctx);
+    let feedback = feedback(e, ctx, embedding);
     let tz = ctx.tz();
     let now = ctx.now.or(e.received_at).unwrap_or_else(Utc::now);
     let today = dates::local_today(now, tz);
@@ -270,6 +278,7 @@ pub(crate) fn extract_request(e: &Email, ctx: &Context) -> JsonRequest {
         ("subject", or_dash(&e.subject)),
         ("received", or_dash(&received)),
         ("body", &body(e, EXTRACT_BODY)),
+        ("feedback", &feedback),
     ];
     let nullable_enum = |values: Vec<String>| -> Value {
         if values.is_empty() {
@@ -312,9 +321,9 @@ pub(crate) fn extract_request(e: &Email, ctx: &Context) -> JsonRequest {
         "additionalProperties": false,
     });
     let mut req = JsonRequest::new(
-        EMAIL_EXTRACT_V1.id,
-        prompts::render(EMAIL_EXTRACT_V1.system, &[]),
-        prompts::render(EMAIL_EXTRACT_V1.user, &vars),
+        EXTRACT.id,
+        prompts::render(EXTRACT.system, &[]),
+        prompts::render(EXTRACT.user, &vars),
         schema,
     );
     req.privacy = Privacy::LocalOnly;
@@ -475,7 +484,7 @@ impl Classifier {
             _ => {
                 let model = self.triage_model().await;
                 models.push(model.model().to_owned());
-                let v = self.ask(model, &triage_request(e, ctx)).await?;
+                let v = self.ask(model, &triage_request(e, ctx, embedding)).await?;
                 let t: TriageAnswer = serde_json::from_value(v)
                     .map_err(|err| Error::connector("email", format!("bad triage: {err}")))?;
                 let leaf = Leaf::parse(&t.label).ok_or_else(|| {
@@ -492,7 +501,7 @@ impl Classifier {
         };
         models.push(self.models.extract.model().to_owned());
         let v = self
-            .ask(&self.models.extract, &extract_request(e, ctx))
+            .ask(&self.models.extract, &extract_request(e, ctx, embedding))
             .await?;
         let items = interpret_items(&v, e, ctx)?;
         if items.is_empty() {
@@ -570,17 +579,22 @@ mod tests {
             }],
             timezone: Some(chrono_tz::Europe::Amsterdam),
             now: None,
+            lessons: vec![],
         }
     }
 
     #[test]
     fn requests_carry_the_email_and_its_context() {
-        let t = triage_request(&email(), &ctx());
-        assert_eq!(t.template, "email_triage/v1");
+        let t = triage_request(&email(), &ctx(), None);
+        assert_eq!(t.template, "email_triage/v2");
         assert_eq!(t.privacy, Privacy::LocalOnly);
         assert!(t.user.contains("Ada Lovelace <ada@example.org>"));
         assert!(!t.user.contains("{{"), "{}", t.user);
-        let x = extract_request(&email(), &ctx());
+        assert!(
+            !t.user.contains("said about similar"),
+            "no lessons, no section"
+        );
+        let x = extract_request(&email(), &ctx(), None);
         assert!(x.user.contains("2026-11-16 (Mon)"), "{}", x.user);
         assert!(x.user.contains("- launch: Launch"));
         assert!(x.user.contains("- LAU-7: Write the launch plan"));
@@ -589,6 +603,33 @@ mod tests {
             x.schema["properties"]["items"]["items"]["properties"]["project"]["enum"],
             json!(["launch", null])
         );
+    }
+
+    #[test]
+    fn lessons_from_the_same_sender_reach_both_prompts() {
+        let mut c = ctx();
+        c.lessons = vec![Lesson {
+            key: "email:personal:old".into(),
+            from: Some("Ada Lovelace <ada@example.org>".into()),
+            subject: Some("Weekly update".into()),
+            proposed: vec!["Reply to Ada".into()],
+            reason: Some(atrium_core::inbox::FeedbackReason::NotForMe),
+            comment: Some("Ada's weekly updates never need me".into()),
+            embedding: None,
+        }];
+        for user in [
+            triage_request(&email(), &c, None).user,
+            extract_request(&email(), &c, None).user,
+        ] {
+            assert!(
+                user.contains("What the user said about similar emails"),
+                "{user}"
+            );
+            assert!(
+                user.contains("\"Ada's weekly updates never need me\""),
+                "{user}"
+            );
+        }
     }
 
     #[test]

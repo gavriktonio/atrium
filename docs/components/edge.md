@@ -173,7 +173,10 @@ Calendar merges the month views it shows.
   event, Meeting note). Accept writes what the item shows, with the
   pane's edits (`dash_accept` with the edited action); Hand off opens the
   hand-off popup with *What should change* (`dash_handoff_item`); Dismiss
-  and Snooze (`dash_dismiss`, `dash_snooze`) have Undo. A meeting note
+  and Snooze (`dash_dismiss`, `dash_snooze`) have Undo. Dismissing an
+  email's item asks *Why?* under "Dismissed": four one-click reasons and
+  *Add a note*, sent with `dash_feedback` and learnt from by the email
+  classifier ([ADR 0034](../adr/0034-learning-from-dismissals.md)). A meeting note
   has a *Goes to* picker, on the card and in the pane, and Push to
   Notion (`dash_push_note`) and Process, each ticked once done
   ([ADR 0031](../adr/0031-meeting-notes.md)). The picker lists the
