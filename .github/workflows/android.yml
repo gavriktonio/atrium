@@ -39,8 +39,9 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           # The default ("tools platform-tools") fails: Google no longer
-          # publishes "tools". Gradle fetches the build tools it wants.
-          packages: "platform-tools platforms;android-37"
+          # publishes "tools". Gradle fetches the platform and build tools
+          # it wants.
+          packages: "platform-tools"
       - name: NDK
         run: |
           sdkmanager --install "ndk;27.2.12479018"
