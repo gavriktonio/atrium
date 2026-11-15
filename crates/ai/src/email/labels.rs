@@ -7,6 +7,8 @@
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use atrium_core::inbox::FeedbackReason;
+
 use super::head::{Head, Row};
 use super::{DecidedBy, Leaf};
 
@@ -116,11 +118,15 @@ pub struct Outcome {
     pub dismissed: usize,
     /// Every item, whatever its state.
     pub total: usize,
+    /// The reasons given when dismissing them (ADR 0034).
+    pub reasons: Vec<FeedbackReason>,
 }
 
 /// Records what the user did as corrections: a skipped email promoted to
 /// an item (`promoted`, keys) needed them; an accepted item says its label
-/// was right; every item dismissed says the email didn't need them.
+/// was right. Every item dismissed says the email didn't need them, unless
+/// a reason says otherwise: handled already or wrong details mean it did;
+/// a reason given counts as strongly as an accepted item.
 pub fn apply_outcomes(
     conn: &Connection,
     promoted: &[String],
@@ -137,10 +143,35 @@ pub fn apply_outcomes(
                 .unwrap_or(Leaf::Ask);
             correct(conn, &o.key, leaf, STRONG, now)?;
         } else if o.total > 0 && o.dismissed == o.total {
-            correct(conn, &o.key, Leaf::Fyi, WEAK, now)?;
+            let has = |r: FeedbackReason| o.reasons.contains(&r);
+            let (leaf, weight) = if o.reasons.iter().any(|r| r.was_actionable()) {
+                let leaf = label_of(conn, &o.key)?
+                    .filter(|l| l.actionable())
+                    .unwrap_or(Leaf::Ask);
+                (leaf, STRONG)
+            } else if has(FeedbackReason::Automated) {
+                (Leaf::Notification, STRONG)
+            } else if has(FeedbackReason::NotForMe) {
+                (Leaf::Fyi, STRONG)
+            } else {
+                (Leaf::Fyi, WEAK)
+            };
+            correct(conn, &o.key, leaf, weight, now)?;
         }
     }
     Ok(())
+}
+
+/// The embedding an email was decided with, if it was.
+pub fn embedding_of(conn: &Connection, key: &str) -> rusqlite::Result<Option<Vec<f32>>> {
+    Ok(conn
+        .query_row(
+            "SELECT embedding FROM email_labels WHERE key = ?1 AND embedding IS NOT NULL",
+            [key],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+        .map(|b| from_blob(&b)))
 }
 
 /// The label an email was given (before corrections), if it was decided.
@@ -383,6 +414,72 @@ mod tests {
             active_head(&c, "work").unwrap().is_none(),
             "mailboxes learn apart"
         );
+    }
+
+    #[test]
+    fn dismissal_reasons_decide_the_correction() {
+        let c = conn();
+        let now = Utc::now();
+        let cases = [
+            ("plain", vec![], Leaf::Fyi, WEAK),
+            (
+                "not-mine",
+                vec![FeedbackReason::NotForMe],
+                Leaf::Fyi,
+                STRONG,
+            ),
+            (
+                "bot",
+                vec![FeedbackReason::Automated],
+                Leaf::Notification,
+                STRONG,
+            ),
+            (
+                "handled",
+                vec![FeedbackReason::AlreadyDone],
+                Leaf::Meeting,
+                STRONG,
+            ),
+            (
+                "details",
+                vec![FeedbackReason::NotForMe, FeedbackReason::WrongDetails],
+                Leaf::Meeting,
+                STRONG,
+            ),
+        ];
+        let mut outcomes = Vec::new();
+        for (key, reasons, _, _) in &cases {
+            record(
+                &c,
+                key,
+                "m",
+                Some(&[0.0]),
+                Leaf::Meeting,
+                DecidedBy::Triage,
+                now,
+            )
+            .unwrap();
+            outcomes.push(Outcome {
+                key: (*key).into(),
+                dismissed: 1,
+                total: 1,
+                reasons: reasons.clone(),
+                ..Default::default()
+            });
+        }
+        apply_outcomes(&c, &[], &outcomes, now).unwrap();
+        for (key, _, leaf, weight) in cases {
+            let got: (String, f32) = c
+                .query_row(
+                    "SELECT corrected, weight FROM email_labels WHERE key = ?1",
+                    [key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(got, (leaf.as_str().to_owned(), weight), "{key}");
+        }
+        assert_eq!(embedding_of(&c, "plain").unwrap(), Some(vec![0.0]));
+        assert_eq!(embedding_of(&c, "missing").unwrap(), None);
     }
 
     #[test]

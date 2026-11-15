@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use atrium_ai::email::head::Head;
 use atrium_ai::email::inbox::{Target, requests, skip_request};
 use atrium_ai::email::{
-    Address, Classifier, Context, Decision, Email, Models, PersonHint, ProjectHint, TaskHint,
-    labels,
+    Address, Classifier, Context, Decision, Email, Lesson, Models, PersonHint, ProjectHint,
+    TaskHint, labels,
 };
 use atrium_core::api::task_ref;
 use atrium_core::config::Config;
@@ -149,7 +149,32 @@ impl MailClassifier {
             tasks,
             timezone: Some(api.timezone),
             now: Some(Utc::now()),
+            lessons: Vec::new(),
         })
+    }
+
+    /// What the user said when dismissing the mailbox's items (ADR 0034),
+    /// with the embeddings their emails were decided with.
+    fn lessons(&self, api: &Api, mailbox: &str) -> anyhow::Result<Vec<Lesson>> {
+        let filter = crate::inbox::Filter {
+            states: vec![atrium_core::inbox::ItemState::Dismissed],
+            kind: None,
+            source_key: None,
+            hide_snoozed: false,
+            now: Utc::now(),
+        };
+        let prefix = format!("email:{mailbox}:");
+        let items = api
+            .inbox
+            .list(&filter, 4 * atrium_ai::email::lessons::MAX_KEPT, |i| {
+                i.feedback.is_some() && i.source_key.starts_with(&prefix)
+            })?;
+        let mut lessons = Lesson::from_items(&items, mailbox);
+        let conn = self.db.conn()?;
+        for l in &mut lessons {
+            l.embedding = labels::embedding_of(&conn, &l.key)?;
+        }
+        Ok(lessons)
     }
 
     fn head(&self, mailbox: &str) -> anyhow::Result<Option<Head>> {
@@ -168,7 +193,8 @@ impl MailClassifier {
 
     /// Classifies `email` with its mailbox's scorer, storing nothing.
     pub async fn classify(&self, api: &Api, email: &Email) -> Result<Decision> {
-        let ctx = db::in_place(|| Self::context(api)).map_err(internal)?;
+        let mut ctx = db::in_place(|| Self::context(api)).map_err(internal)?;
+        ctx.lessons = db::in_place(|| self.lessons(api, &email.mailbox)).map_err(internal)?;
         let head = db::in_place(|| self.head(&email.mailbox)).map_err(internal)?;
         self.classifier.classify(email, &ctx, head.as_ref()).await
     }
@@ -217,7 +243,8 @@ fn corrections(conn: &rusqlite::Connection, mailbox: &str) -> anyhow::Result<()>
         .map(|id| id.map(|id| format!("email:{mailbox}:{id}")))
         .collect::<rusqlite::Result<_>>()?;
     let mut items = conn.prepare(
-        "SELECT source_key, SUM(state = 'done'), SUM(state = 'dismissed'), COUNT(*)
+        "SELECT source_key, SUM(state = 'done'), SUM(state = 'dismissed'), COUNT(*),
+             group_concat(CASE WHEN state = 'dismissed' THEN json_extract(feedback, '$.reason') END)
          FROM inbox_items WHERE source_key LIKE ?1 GROUP BY source_key",
     )?;
     let outcomes: Vec<labels::Outcome> = items
@@ -227,6 +254,12 @@ fn corrections(conn: &rusqlite::Connection, mailbox: &str) -> anyhow::Result<()>
                 done: r.get::<_, i64>(1)? as usize,
                 dismissed: r.get::<_, i64>(2)? as usize,
                 total: r.get::<_, i64>(3)? as usize,
+                reasons: r
+                    .get::<_, Option<String>>(4)?
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|x| serde_json::from_value(Value::String(x.into())).ok())
+                    .collect(),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -392,12 +425,15 @@ mod tests {
         c.execute_batch(labels::SCHEMA).unwrap();
         c.execute_batch(
             "CREATE TABLE inbox_skipped (account TEXT, message_id TEXT, promoted TEXT);
-             CREATE TABLE inbox_items (source_key TEXT, state TEXT);
+             CREATE TABLE inbox_items (source_key TEXT, state TEXT, feedback TEXT);
              INSERT INTO inbox_skipped VALUES ('personal', 'news', 'item-1'), ('personal', 'kept', NULL);
-             INSERT INTO inbox_items VALUES
+             INSERT INTO inbox_items (source_key, state) VALUES
                  ('email:personal:two', 'done'), ('email:personal:two', 'dismissed'),
                  ('email:personal:noise', 'dismissed'),
-                 ('email:personal:open', 'ready');",
+                 ('email:personal:open', 'ready');
+             INSERT INTO inbox_items VALUES
+                 ('email:personal:handled', 'dismissed', '{\"reason\":\"already_done\",\"at\":\"2026-11-15T09:00:00Z\"}'),
+                 ('email:personal:handled', 'dismissed', '{\"comment\":\"did it\",\"at\":\"2026-11-15T09:00:00Z\"}');",
         )
         .unwrap();
         c
@@ -413,6 +449,7 @@ mod tests {
             ("two", Leaf::Meeting),
             ("noise", Leaf::Ask),
             ("open", Leaf::Ask),
+            ("handled", Leaf::Reply),
         ] {
             labels::record(
                 &c,
@@ -447,5 +484,10 @@ mod tests {
         );
         assert_eq!(got("noise"), (Some("fyi".into()), 2.0), "all dismissed");
         assert_eq!(got("open"), (None, 1.0), "still undecided");
+        assert_eq!(
+            got("handled"),
+            (Some("reply".into()), 5.0),
+            "dismissed as handled already: it did need the user"
+        );
     }
 }

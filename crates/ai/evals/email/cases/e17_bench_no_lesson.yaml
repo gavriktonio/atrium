@@ -1,0 +1,18 @@
+id: e17_bench_no_lesson
+description: "Jonas asks Sam to look at the nightly benchmarks: an ask, with no feedback yet (the control for e18)."
+email:
+  from: {name: Jonas Weber, email: jonas@pixstudio.example}
+  to: [{email: sam@rivera.example}, {email: mara@pixstudio.example}]
+  subject: "Nightly benchmarks: frame time up 4% on Deck"
+  received_at: 2026-11-12T07:40:00Z
+  labels: [INBOX]
+  body: |
+    Morning both,
+
+    Last night's run shows frame time up about 4% on the Steam Deck preset,
+    mostly in the shadow pass. Can someone take a look at the numbers today?
+
+    Jonas
+expected:
+  actionable: true
+  leaf: [ask, reply]

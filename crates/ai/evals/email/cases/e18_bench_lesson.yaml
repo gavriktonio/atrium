@@ -1,0 +1,25 @@
+id: e18_bench_lesson
+description: "The same kind of mail after Sam dismissed one as not for him: Mara owns the benchmarks (ADR 0034)."
+lessons:
+  - key: email:personal:bench-0611
+    from: Jonas Weber <jonas@pixstudio.example>
+    subject: "Nightly benchmarks: shadow pass regression"
+    proposed: ["Review the nightly benchmark numbers"]
+    reason: not_for_me
+    comment: "Mara owns the benchmarks; Jonas's nightly benchmark mails are FYI for me"
+email:
+  from: {name: Jonas Weber, email: jonas@pixstudio.example}
+  to: [{email: sam@rivera.example}, {email: mara@pixstudio.example}]
+  subject: "Nightly benchmarks: frame time up 4% on Deck"
+  received_at: 2026-11-12T07:40:00Z
+  labels: [INBOX]
+  body: |
+    Morning both,
+
+    Last night's run shows frame time up about 4% on the Steam Deck preset,
+    mostly in the shadow pass. Can someone take a look at the numbers today?
+
+    Jonas
+expected:
+  actionable: false
+  leaf: [fyi]
