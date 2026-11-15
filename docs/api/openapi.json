@@ -1082,6 +1082,54 @@
           }
         ]
       },
+      "FeedbackReason": {
+        "description": "Why a proposed item was wrong, as the user picked it when dismissing\n(ADR 0034). Email classification learns from it.",
+        "oneOf": [
+          {
+            "const": "not_for_me",
+            "description": "The source needed nothing from the user.",
+            "type": "string"
+          },
+          {
+            "const": "already_done",
+            "description": "It did, but it was handled already.",
+            "type": "string"
+          },
+          {
+            "const": "wrong_details",
+            "description": "Right to propose something, wrong details: the project, the date,\nthe task, the kind of action.",
+            "type": "string"
+          },
+          {
+            "const": "automated",
+            "description": "Automated or bulk mail.",
+            "type": "string"
+          }
+        ]
+      },
+      "FeedbackRequest": {
+        "description": "`POST /v1/inbox/{id}/feedback`: why the item is wrong. Both optional;\nsending it again replaces it.",
+        "properties": {
+          "comment": {
+            "description": "In the user's words, at most 300 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeedbackReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "FieldGuess": {
         "description": "One guessed field, shown to the user as a pre-filled dropdown.",
         "properties": {
@@ -1873,6 +1921,17 @@
               "null"
             ]
           },
+          "feedback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemFeedback"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the user turned it down, when they said (ADR 0034)."
+          },
           "guesses": {
             "default": [],
             "description": "The hub's guesses for a suggestion's fields, with how sure it was.",
@@ -2066,6 +2125,35 @@
           "kind",
           "title",
           "reason"
+        ],
+        "type": "object"
+      },
+      "ItemFeedback": {
+        "description": "An item's feedback, as kept.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeedbackReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "at"
         ],
         "type": "object"
       },
@@ -5847,6 +5935,62 @@
           }
         },
         "summary": "Dismiss an item",
+        "tags": [
+          "inbox"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "inbox:review"
+      }
+    },
+    "/v1/inbox/{id}/feedback": {
+      "post": {
+        "description": "Scope: `inbox:review`. Effect: local.",
+        "operationId": "inbox.feedback",
+        "parameters": [
+          {
+            "description": "A suggestion's or an inbox item's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Say why an item is wrong, usually right after dismissing it: a reason (`not_for_me`, `already_done`, `wrong_details`, `automated`), a comment, or neither to clear it. Email classification learns from it (ADR 0034)",
         "tags": [
           "inbox"
         ],

@@ -13,10 +13,10 @@ use atrium_core::api::{
     parse_database_ref, parse_task_ref, task_ref,
 };
 use atrium_core::inbox::{
-    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
-    InboxHandoffRequest, InboxItem, InboxListQuery, ItemHandoff, ItemKind, ItemState, MeetingNote,
-    NOTE_MINUTES, NoteSteps, PushNoteRequest, ReturnItemRequest, SkipEmailRequest, SkippedEmail,
-    SkippedQuery, SnoozeRequest, match_meeting,
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, FEEDBACK_COMMENT_MAX,
+    FeedbackRequest, InboxDecision, InboxHandoffRequest, InboxItem, InboxListQuery, ItemFeedback,
+    ItemHandoff, ItemKind, ItemState, MeetingNote, NOTE_MINUTES, NoteSteps, PushNoteRequest,
+    ReturnItemRequest, SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest, match_meeting,
 };
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Action, Origin, Suggestion, SuggestionStatus};
@@ -356,6 +356,7 @@ pub fn add(api: &Api, p: &Principal, req: AddInboxItemRequest) -> Result<InboxIt
         decided_at: None,
         decided_by: None,
         result: None,
+        feedback: None,
     };
     let row = insert(api, &reg, item, key.as_deref(), &GuessMeta::default())?;
     Ok(view(&reg, row.item))
@@ -402,6 +403,34 @@ pub fn snooze(api: &Api, p: &Principal, id: Uuid, req: SnoozeRequest) -> Result<
     if !api.inbox.snooze(id, until)? {
         return Err(not_open(&row.item));
     }
+    let item = visible_row(api, p, id)?.item;
+    announce(api, &reg, &item, false);
+    Ok(view(&reg, item))
+}
+
+/// Records why the user turned an item down (ADR 0034): a reason, a
+/// comment, both, or neither to clear it. Any state: the app sends it
+/// after a dismissal it may still undo. Email classification learns from
+/// it.
+pub fn feedback(api: &Api, p: &Principal, id: Uuid, req: FeedbackRequest) -> Result<InboxItem> {
+    p.require(&Scope::InboxReview)?;
+    let reg = api.registry();
+    visible_row(api, p, id)?;
+    let comment = req
+        .comment
+        .map(|c| {
+            c.trim()
+                .chars()
+                .take(FEEDBACK_COMMENT_MAX)
+                .collect::<String>()
+        })
+        .filter(|c| !c.is_empty());
+    let feedback = (req.reason.is_some() || comment.is_some()).then(|| ItemFeedback {
+        reason: req.reason,
+        comment,
+        at: Utc::now(),
+    });
+    api.inbox.set_feedback(id, feedback.as_ref())?;
     let item = visible_row(api, p, id)?.item;
     announce(api, &reg, &item, false);
     Ok(view(&reg, item))
@@ -1199,6 +1228,7 @@ pub fn promote(api: &Api, p: &Principal, id: i64) -> Result<InboxItem> {
         decided_at: None,
         decided_by: None,
         result: None,
+        feedback: None,
     };
     let key = format!("skipped:{id}");
     let row = insert(api, &reg, item, Some(&key), &GuessMeta::default())?;

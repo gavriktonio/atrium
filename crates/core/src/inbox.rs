@@ -203,6 +203,69 @@ pub struct InboxItem {
     /// The write it made, once accepted or completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<AcceptResponse>,
+    /// Why the user turned it down, when they said (ADR 0034).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<ItemFeedback>,
+}
+
+/// Why a proposed item was wrong, as the user picked it when dismissing
+/// (ADR 0034). Email classification learns from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackReason {
+    /// The source needed nothing from the user.
+    NotForMe,
+    /// It did, but it was handled already.
+    AlreadyDone,
+    /// Right to propose something, wrong details: the project, the date,
+    /// the task, the kind of action.
+    WrongDetails,
+    /// Automated or bulk mail.
+    Automated,
+}
+
+impl FeedbackReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotForMe => "not_for_me",
+            Self::AlreadyDone => "already_done",
+            Self::WrongDetails => "wrong_details",
+            Self::Automated => "automated",
+        }
+    }
+
+    /// The source did need the user: an item was right to be proposed.
+    pub fn was_actionable(self) -> bool {
+        matches!(self, Self::AlreadyDone | Self::WrongDetails)
+    }
+}
+
+/// The longest feedback comment kept.
+pub const FEEDBACK_COMMENT_MAX: usize = 300;
+
+/// `POST /v1/inbox/{id}/feedback`: why the item is wrong. Both optional;
+/// sending it again replaces it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct FeedbackRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<FeedbackReason>,
+    /// In the user's words, at most 300 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// An item's feedback, as kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ItemFeedback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<FeedbackReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    pub at: DateTime<Utc>,
 }
 
 impl InboxItem {

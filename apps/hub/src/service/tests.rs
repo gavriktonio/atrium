@@ -2912,6 +2912,63 @@ async fn inbox_items_wait_for_a_decision_one_action_each() {
 }
 
 #[tokio::test]
+async fn the_user_says_why_an_item_is_wrong() {
+    let s = setup().await;
+    let agent = s.token("claude-mac", &["inbox:add", "tasks:read"]);
+    let me = s.token("atrium-app", &["inbox:review", "tasks:read"]);
+    let (_, item) = s
+        .call(
+            "POST",
+            "/v1/inbox",
+            &agent,
+            Some(
+                json!({ "action": { "action": "create_task", "title": "Reply to Lena",
+                                     "project": "home" } }),
+            ),
+        )
+        .await;
+    let id = item["id"].as_str().unwrap();
+    let url = format!("/v1/inbox/{id}/feedback");
+    let (status, _) = s
+        .call(
+            "POST",
+            &url,
+            &agent,
+            Some(json!({ "reason": "not_for_me" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only the user");
+    let (status, _) = s
+        .call("POST", &format!("/v1/inbox/{id}/dismiss"), &me, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let long = "x".repeat(400);
+    let (status, body) = s
+        .call(
+            "POST",
+            &url,
+            &me,
+            Some(json!({ "reason": "already_done", "comment": format!("  {long}  ") })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "dismissed");
+    assert_eq!(body["feedback"]["reason"], "already_done");
+    assert_eq!(body["feedback"]["comment"].as_str().unwrap().len(), 300);
+    let (_, got) = s.call("GET", &format!("/v1/inbox/{id}"), &me, None).await;
+    assert_eq!(got["feedback"]["reason"], "already_done");
+    let (status, body) = s
+        .call("POST", &url, &me, Some(json!({ "comment": "  " })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.get("feedback").is_none(), "cleared: {body}");
+    let (status, _) = s
+        .call("POST", &url, &me, Some(json!({ "reason": "because" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "an unknown reason");
+}
+
+#[tokio::test]
 async fn handed_off_items_leave_the_inbox_until_the_agent_completes_them() {
     let s = setup().await;
     let agent = s.token(

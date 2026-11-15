@@ -26,7 +26,7 @@ use atrium_core::api::{
     UpdateTaskRequest, WriteResult,
 };
 use atrium_core::inbox::{
-    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, FeedbackRequest, InboxDecision,
     InboxHandoffRequest, InboxItem, InboxListQuery, PushNoteRequest, ReturnItemRequest,
     SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
@@ -508,6 +508,18 @@ pub const OPS: &[Op] = &[
             "Hide a ready item until a time, or bring it back",
         ),
         s::<SnoozeRequest>,
+    ),
+    body(
+        op(
+            "inbox.feedback",
+            Post,
+            "/v1/inbox/{id}/feedback",
+            "inbox:review",
+            Local,
+            Json(s::<InboxItem>),
+            "Say why an item is wrong, usually right after dismissing it: a reason (`not_for_me`, `already_done`, `wrong_details`, `automated`), a comment, or neither to clear it. Email classification learns from it (ADR 0034)",
+        ),
+        s::<FeedbackRequest>,
     ),
     body(
         op(

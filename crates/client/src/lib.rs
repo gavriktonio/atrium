@@ -20,7 +20,7 @@ use atrium_core::api::{
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
-    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, InboxDecision,
+    AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, FeedbackRequest, InboxDecision,
     InboxHandoffRequest, InboxItem, InboxListQuery, PushNoteRequest, ReturnItemRequest,
     SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
@@ -432,6 +432,11 @@ impl HubClient {
     pub async fn dismiss_item(&self, id: Uuid) -> Result<InboxItem> {
         self.call::<(), (), _>(Method::POST, &format!("/v1/inbox/{id}/dismiss"), None, None)
             .await
+    }
+
+    /// `inbox.feedback`
+    pub async fn feedback_item(&self, id: Uuid, req: &FeedbackRequest) -> Result<InboxItem> {
+        self.post(&format!("/v1/inbox/{id}/feedback"), req).await
     }
 
     /// `inbox.snooze`
