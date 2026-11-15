@@ -65,6 +65,7 @@
   - [0031 Meeting notes](adr/0031-meeting-notes.md)
   - [0032 Blocked tasks in the app](adr/0032-blocked-tasks-in-the-app.md)
   - [0033 Email classification](adr/0033-email-classification.md)
+  - [0034 Learning from dismissals](adr/0034-learning-from-dismissals.md)
 - [Open questions](open-questions.md)
 
 # Background
