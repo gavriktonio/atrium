@@ -38,6 +38,7 @@ export function Handoff({ task, item, ctx, onClose, onStarted }) {
   const { m } = ctx;
   const t = task ?? /** @type {TaskItem} */ ({ ref: "", title: item?.title ?? "", project: projectOfItem(m, item) });
   const isNote = item?.kind === "meeting_note";
+  const again = isNote && !!item?.steps?.processed_at;
   const P = m.project(t.project);
   const [info, setInfo] = useState(/** @type {HandoffMachines|null} */ (null));
   const [machineId, setMachineId] = useState("");
@@ -120,7 +121,7 @@ export function Handoff({ task, item, ctx, onClose, onStarted }) {
           start();
         }
       }}>
-      <div class="hh"><span class="caps faint">${isNote ? "Process with an agent in T3" : "Hand off to T3"}</span>
+      <div class="hh"><span class="caps faint">${isNote ? (again ? "Process again with an agent in T3" : "Process with an agent in T3") : "Hand off to T3"}</span>
         <b class="ell">${t.title || "Untitled"}</b>
         <span class="faint small"><${PMark} m=${m} id=${t.project} /> ${isNote ? "Meeting note" : item ? `Inbox item · ${t.project ? P.name : "no project"}` : t.project ? P.name : "No project"}${t.key ? ` · ${t.key}` : ""}</span></div>
       <dl class="props">
@@ -141,7 +142,9 @@ export function Handoff({ task, item, ctx, onClose, onStarted }) {
         ref=${(/** @type {HTMLTextAreaElement|null} */ el) => el && !el.dataset.f && ((el.dataset.f = "1"), el.focus())}
         onInput=${(/** @type {any} */ e) => setNote(e.currentTarget.value)}></textarea>
       <div class="hint">${isNote
-        ? "An agent reads the note and adds one item per action under it, then ticks Process. The note stays in the Inbox; follow the agent in T3."
+        ? again
+          ? "An agent reads the note afresh and adds one item per action under it, next to the earlier ones. A done note comes back to the Inbox until it is finished; follow the agent in T3."
+          : "An agent reads the note and adds one item per action under it, then ticks Process. The note stays in the Inbox; follow the agent in T3."
         : item
         ? "An agent applies this item with the changes you ask for, then marks it done. It leaves the Inbox once the thread has started; follow it in T3."
         : "The agent gets the task and its notes, asks its questions in the thread, and asks you before it marks the task done. The task is set in progress."}${machine && !here ? ` ${machine.label} starts it; you get a note when it has.` : ""}</div>

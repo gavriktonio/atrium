@@ -466,22 +466,23 @@ pub fn handoff(api: &Api, p: &Principal, id: Uuid, req: InboxHandoffRequest) -> 
     Ok(view(&reg, item))
 }
 
-/// Whether an item can be handed off now: a ready suggestion, or a ready
-/// note not processed or being processed.
+/// Whether an item can be handed off now: a ready suggestion, or a note
+/// no agent is processing. A note processed before, done or not, can be
+/// processed again (with another model, say).
 fn check_processable(item: &InboxItem) -> Result<()> {
-    if item.state != ItemState::Ready {
-        return Err(not_open(item));
-    }
     let steps = item.steps.clone().unwrap_or_default();
     match item.kind {
-        ItemKind::Suggestion => Ok(()),
-        ItemKind::MeetingNote if steps.processed_at.is_some() => {
-            Err(Error::Conflict("the note is processed already".into()))
+        ItemKind::Suggestion if item.state == ItemState::Ready => Ok(()),
+        ItemKind::MeetingNote if matches!(item.state, ItemState::Ready | ItemState::Done) => {
+            if steps.processing_since.is_some() {
+                Err(Error::Conflict(
+                    "an agent is processing the note already".into(),
+                ))
+            } else {
+                Ok(())
+            }
         }
-        ItemKind::MeetingNote if steps.processing_since.is_some() => Err(Error::Conflict(
-            "an agent is processing the note already".into(),
-        )),
-        ItemKind::MeetingNote => Ok(()),
+        _ => Err(not_open(item)),
     }
 }
 
@@ -1095,7 +1096,8 @@ pub async fn push_note(
 
 /// Process: the T3 thread an agent reads the note in, as `inbox.handoff`
 /// records it for a suggestion. The note stays in the Inbox, being
-/// processed, until the agent completes or returns it.
+/// processed, until the agent completes or returns it. A note processed
+/// before is processed again; a done one comes back to the Inbox for it.
 pub fn process_note(
     api: &Api,
     p: &Principal,
@@ -1103,7 +1105,9 @@ pub fn process_note(
     req: InboxHandoffRequest,
 ) -> Result<InboxItem> {
     p.require(&Scope::InboxReview)?;
-    open_note(api, p, id)?;
+    if visible_row(api, p, id)?.item.kind != ItemKind::MeetingNote {
+        return bad("only a meeting note is pushed or processed");
+    }
     handoff(api, p, id, req)
 }
 

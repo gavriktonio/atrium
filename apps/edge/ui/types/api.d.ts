@@ -482,7 +482,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Record the agent thread processing a meeting note: the agent adds one item per action under the note, then completes it with `inbox.complete` (or returns it)
+         * Record the agent thread processing a meeting note: the agent adds one item per action under the note, then completes it with `inbox.complete` (or returns it). A note processed before, done or not, is processed again; a done one is ready again until the agent is finished
          * @description Scope: `inbox:review`. Effect: local.
          */
         post: operations["inbox.process_note"];

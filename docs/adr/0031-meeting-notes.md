@@ -1,7 +1,8 @@
 # 0031: Meeting notes
 
-Status: Accepted (2026-11-14). Amends [0030](0030-inbox-items.md); builds
-on [0001](0001-systems-of-record.md) and [0016](0016-calendars-and-google-projection.md).
+Status: Accepted (2026-11-14), amended by [0036](0036-process-a-note-again.md).
+Amends [0030](0030-inbox-items.md); builds on
+[0001](0001-systems-of-record.md) and [0016](0016-calendars-and-google-projection.md).
 
 ## Context
 ADR 0030 gave meeting notes a place in the Inbox: one item per finished

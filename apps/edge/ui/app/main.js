@@ -327,6 +327,8 @@ function App() {
   const todayData = /** @type {TodayView|null} */ (dataOf(views.today));
   const tasksData = /** @type {TasksView|null} */ (dataOf(views.tasks));
   const inboxData = /** @type {InboxView|null} */ (dataOf(views.inbox));
+  // Ready items, and the done meeting notes that can be processed again.
+  const inboxItems = [...(inboxData?.items ?? []), ...(inboxData?.done ?? [])];
   const projectsData = /** @type {ProjectsView|null} */ (dataOf(views.projects));
   const calendarData = /** @type {CalendarView|null} */ (dataOf(views.calendar));
   const reviewData = /** @type {ReviewView|null} */ (dataOf(views.review));
@@ -1002,13 +1004,14 @@ function App() {
       // In the Inbox: ↵ accepts, H hands off, E dismisses, S snoozes; P and
       // R push and process a note. Not while a button has the focus.
       if (sel?.kind === "suggestion" && "ehspr".includes(k.length === 1 ? k : "-") || (sel?.kind === "suggestion" && k === "enter")) {
-        const s = inboxData?.items.find((x) => sel?.kind === "suggestion" && x.id === sel.id);
+        const s = inboxItems.find((x) => sel?.kind === "suggestion" && x.id === sel.id);
         const note = s?.kind === "meeting_note";
+        const open = s?.state !== "done";
         const run = !s || el.closest("button") ? null
-          : k === "e" ? () => dismiss(s)
-          : k === "s" ? () => snooze(s, /** @type {HTMLElement} */ (document.querySelector(".detail .actions .ib") ?? document.querySelector(`[data-row="sugg:${s.id}"] .actions .ib`) ?? el))
+          : k === "e" && open ? () => dismiss(s)
+          : k === "s" && open ? () => snooze(s, /** @type {HTMLElement} */ (document.querySelector(".detail .actions .ib") ?? document.querySelector(`[data-row="sugg:${s.id}"] .actions .ib`) ?? el))
           : note && k === "p" && !s.steps?.pushed_at ? () => step(s, "push")
-          : note && k === "r" && !s.steps?.processed_at && !s.steps?.processing_since ? () => step(s, "process")
+          : note && k === "r" && !s.steps?.processing_since ? () => step(s, "process")
           : !note && k === "enter" ? () => accept(s)
           : !note && k === "h" ? () => ctx.handoffItem?.(s)
           : null;
@@ -1119,7 +1122,7 @@ function App() {
   // ---- The pane: docked from 1180 px (Today from where two columns still fit), else over the list ----
   const selTask = sel?.kind === "task" ? m.task(sel.ref) : undefined;
   const selMeeting = sel?.kind === "meeting" ? allMeetings.find((x) => x.ref === sel.ref) : undefined;
-  const selSugg = sel?.kind === "suggestion" ? inboxData?.items.find((x) => x.id === sel.id) : undefined;
+  const selSugg = sel?.kind === "suggestion" ? inboxItems.find((x) => x.id === sel.id) : undefined;
   const paneMode = narrow ? "full" : route.screen === "calendar" ? "cal" : width >= 1180 && (route.screen !== "today" || width - sw - 400 >= 760) ? "docked" : "drawer";
   const paneDay = selMeeting ? (selMeeting.all_day ? selMeeting.start_date : new Date(selMeeting.start).toISOString().slice(0, 10)) : selTask?.due;
   const paneLeft = paneMode === "cal" && cal.mode !== "agenda" && paneDay ? (Math.round((Date.parse(paneDay) - Date.parse(weekStart)) / 864e5) % 7 + 7) % 7 >= 4 : false;
@@ -1128,7 +1131,7 @@ function App() {
     : selMeeting
       ? html`<${MeetingPane} key=${selMeeting.ref} m=${selMeeting} ctx=${ctx} calendars=${calendarData?.calendars ?? []} onClose=${closePane} />`
       : selSugg
-        ? html`<${ItemPane} key=${selSugg.id} s=${selSugg} items=${inboxData?.items ?? []} ctx=${ctx} onClose=${closePane} />`
+        ? html`<${ItemPane} key=${selSugg.id} s=${selSugg} items=${inboxItems} ctx=${ctx} onClose=${closePane} />`
         : null;
   const paneCls = paneMode === "full" ? "full" : paneMode === "docked" ? "" : paneMode === "cal" ? `drawer cal${paneLeft ? " left" : ""}` : "drawer";
   // A tap outside the pane only closes it: the tap does nothing else. With
@@ -1210,7 +1213,7 @@ function App() {
   const noteEl = note && html`<div class=${`toast note${note.bad ? " bad" : ""}`} role="status">
       <button class="tx" onClick=${() => setNote(null)} title="Dismiss" aria-label="Dismiss">${ICON.x}</button><span>${note.msg}</span></div>`;
   const handoffTask = handoff && !handoff.startsWith("item:") ? m.task(handoff) : undefined;
-  const handoffItem = handoff?.startsWith("item:") ? inboxData?.items.find((x) => `item:${x.id}` === handoff) : undefined;
+  const handoffItem = handoff?.startsWith("item:") ? inboxItems.find((x) => `item:${x.id}` === handoff) : undefined;
   const overlays = html`
     ${palette && html`<${Palette} ctx=${ctx} meetings=${allMeetings} onClose=${() => setPalette(false)}
       theme=${() => setUi("theme", document.documentElement.dataset.theme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark")}

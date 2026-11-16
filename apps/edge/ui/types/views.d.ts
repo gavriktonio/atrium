@@ -140,8 +140,9 @@ export type ReviewView = {
   failed: string[];
 };
 
-/** Ready items, newest first; snoozed ones carry `snoozed_until`. */
-export type InboxView = { view: "inbox"; items: InboxItem[] };
+/** Ready items, newest first; snoozed ones carry `snoozed_until`. `done`:
+ * the meeting notes done in the last 14 days, last done first. */
+export type InboxView = { view: "inbox"; items: InboxItem[]; done?: InboxItem[] };
 
 export type ProjectsView = {
   view: "projects";

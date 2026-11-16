@@ -13,7 +13,7 @@ view where entries can be created, changed and deleted.
 |---|---|
 | Code | [`connectors/google`](../../connectors/google/) (`atrium-google`), [`connectors/notion/src/engine/events.rs`](../../connectors/notion/src/engine/events.rs), [`apps/hub/src/calendar.rs`](../../apps/hub/src/calendar.rs), [`apps/hub/src/meetings.rs`](../../apps/hub/src/meetings.rs), [`apps/hub/src/service/meetings.rs`](../../apps/hub/src/service/meetings.rs) |
 | Track | M5 (meetings) |
-| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes |
+| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again |
 | Operations | `meetings.list`, `meetings.get`, `meetings.create`, `meetings.update`, `meetings.delete`, `calendar.status` |
 | Status | Reads, writes, projection, CLI, MCP, the app's Calendar and the OpenWhispr meeting notes done |
 
@@ -189,6 +189,12 @@ sequenceDiagram
   the agent's thread; the agent adds items under the note's source key
   and completes the note with `inbox.complete`. Pushed and processed, the
   note is done.
+- **Process again** works on any note no agent is processing, a done one
+  too ([ADR 0036](../adr/0036-process-a-note-again.md)): a done note is
+  ready again while the agent runs, and done again when it completes or
+  returns it. The earlier items stay; `made` counts the latest run's. The
+  app lists the notes done in the last 14 days in the Inbox's folded Done
+  section.
 
 ## Access
 

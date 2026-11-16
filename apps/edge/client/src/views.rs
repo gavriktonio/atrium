@@ -8,9 +8,9 @@ use atrium_core::api::{
     CalendarInfo, MeetingItem, MeetingListQuery, PersonLoad, ProjectsQuery, ProjectsResponse,
     ReviewCounts, ReviewedTask, SearchHit, TaskItem, TaskListQuery, TaskReviewQuery,
 };
-use atrium_core::inbox::{InboxItem, InboxListQuery};
+use atrium_core::inbox::{InboxItem, InboxListQuery, ItemKind, ItemState};
 use atrium_core::model::{AccountId, PersonId, ProjectId, TaskStatus};
-use chrono::{Datelike, Days, Months, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate, Utc};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
@@ -196,10 +196,13 @@ pub struct CalendarView {
 }
 
 /// The Inbox: ready items, newest first, snoozed ones with their time
-/// (ADR 0030).
+/// (ADR 0030); and the meeting notes done in the last [`DONE_DAYS`], to
+/// process again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InboxView {
     pub items: Vec<InboxItem>,
+    #[serde(default)]
+    pub done: Vec<InboxItem>,
 }
 
 /// The projects, their databases and people.
@@ -344,9 +347,7 @@ pub async fn fetch(
 ) -> Result<ViewData, ClientError> {
     Ok(match key {
         ViewKey::Today => ViewData::Today(fetch_today(client).await?),
-        ViewKey::Inbox => ViewData::Inbox(InboxView {
-            items: client.inbox(&InboxListQuery::default()).await?,
-        }),
+        ViewKey::Inbox => ViewData::Inbox(fetch_inbox(client).await?),
         // Archived ones too: Settings lists them, and the screens hide them.
         ViewKey::Projects => ViewData::Projects(ProjectsView {
             directory: client
@@ -450,6 +451,31 @@ async fn fetch_calendar(
         calendars,
         available,
         month,
+    })
+}
+
+async fn fetch_inbox(client: &HubClient) -> Result<InboxView, ClientError> {
+    let done = InboxListQuery {
+        state: Some("done".into()),
+        kind: Some(ItemKind::MeetingNote),
+        limit: Some(100),
+        ..InboxListQuery::default()
+    };
+    let ready = InboxListQuery::default();
+    let (items, done) = tokio::join!(client.inbox(&ready), client.inbox(&done));
+    let since = Utc::now() - chrono::Duration::days(DONE_DAYS.into());
+    let mut done: Vec<InboxItem> = done?
+        .into_iter()
+        .filter(|s| {
+            s.kind == ItemKind::MeetingNote
+                && s.state == ItemState::Done
+                && s.decided_at.is_none_or(|t| t >= since)
+        })
+        .collect();
+    done.sort_by_key(|s| std::cmp::Reverse(s.decided_at));
+    Ok(InboxView {
+        items: items?,
+        done,
     })
 }
 
