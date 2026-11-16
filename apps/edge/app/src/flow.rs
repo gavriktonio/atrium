@@ -12,7 +12,7 @@ use std::time::Duration;
 use atrium_capture::{Limits, Platform};
 use atrium_core::api::{FormOptions, WriteStatus};
 use atrium_core::capture::CapturePayload;
-use atrium_core::model::TaskDraft;
+use atrium_core::model::{TaskDraft, TaskStatus};
 use atrium_core::suggestion::{Action, Origin, Suggestion};
 use atrium_edge_client::{HubClient, Queue, QueuedCapture, Settings, SharedClient};
 use serde::Serialize;
@@ -393,7 +393,11 @@ pub fn get_form(app: AppHandle) -> Option<Form> {
 /// Submits the form. Errors are the hub's refusals (e.g. a missing
 /// database), shown in the form so the user can fix them.
 #[tauri::command]
-pub async fn submit(app: AppHandle, draft: TaskDraft) -> Result<Submitted, String> {
+pub async fn submit(app: AppHandle, mut draft: TaskDraft) -> Result<Submitted, String> {
+    // The form has no status field: a captured task is a new to-do.
+    if draft.status.is_none() && draft.status_option.is_none() {
+        draft.status = Some(TaskStatus::Todo);
+    }
     let edge = edge(&app);
     let form = edge.form().ok_or("there is no capture to submit")?;
     let save_offline = |why: String| -> Result<Submitted, String> {

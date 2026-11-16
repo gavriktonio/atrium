@@ -36,6 +36,7 @@ const PEOPLE = ["people", "created_by", "last_edited_by"];
 /** @type {Record<TaskWarning, string>} */
 export const WTXT = {
   overdue: "overdue",
+  no_status: "it has no status",
   blocked: "waiting",
   unblocked: "ready to start: everything it waited for is done",
   idle_in_progress: "in progress but not edited in 14 days",

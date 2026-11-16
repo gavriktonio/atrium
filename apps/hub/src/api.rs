@@ -42,7 +42,7 @@ use atrium_core::inbox::{
     InboxHandoffRequest, InboxItem, InboxListQuery, ItemKind, ItemState, PushNoteRequest,
     ReturnItemRequest, SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
-use atrium_core::model::{Task, TaskDraft};
+use atrium_core::model::{Task, TaskDraft, TaskStatus};
 use atrium_core::suggestion::{Action, Origin, Suggestion};
 use atrium_store::outbox::Status;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -506,6 +506,10 @@ async fn capture(
     }
 
     let mut draft = draft.unwrap_or_else(|| plain_draft(&req.capture));
+    // A capture is something new to do.
+    if draft.status.is_none() && draft.status_option.is_none() {
+        draft.status = Some(TaskStatus::Todo);
+    }
     if draft.source_link.is_none() {
         draft.source_link = req.capture.link().map(String::from);
     }
@@ -1478,6 +1482,7 @@ mod tests {
                 size_field: false,
                 subtask_field: false,
                 dependency_field: false,
+                status_field: false,
             }],
             read_only: vec![],
             discovered: vec![],
@@ -1761,6 +1766,7 @@ mod tests {
             draft: TaskDraft {
                 title: "Profile the shader cache".into(),
                 target: Some(s.target.clone()),
+                status: Some(TaskStatus::Todo),
                 ..TaskDraft::default()
             }
         });
@@ -1845,6 +1851,7 @@ mod tests {
             draft: TaskDraft {
                 title: "From the terminal".into(),
                 target: Some(s.target.clone()),
+                status: Some(TaskStatus::Todo),
                 ..TaskDraft::default()
             },
         };

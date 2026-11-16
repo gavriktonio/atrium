@@ -799,6 +799,7 @@ mod tests {
             let draft = TaskDraft {
                 title: "Write quarterly report".into(),
                 target: Some(target.clone()),
+                status: Some(atrium_core::model::TaskStatus::Todo),
                 ..TaskDraft::default()
             };
             hub.queue(

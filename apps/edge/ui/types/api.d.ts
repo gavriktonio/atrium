@@ -862,7 +862,7 @@ export interface paths {
         get: operations["tasks.list"];
         put?: never;
         /**
-         * Create a task the user asked for, or a subtask of another (through the outbox)
+         * Create a task the user asked for, or a subtask of another, with its status (through the outbox)
          * @description Scope: `tasks:write:<account>`. Effect: external.
          */
         post: operations["tasks.create"];
@@ -880,7 +880,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What in a project's tasks needs attention: overdue, stale, unassigned, idle, blocked or unblocked open tasks, counts, and recently done ones
+         * What in a project's tasks needs attention: overdue, stale, unassigned, idle, blocked or unblocked open tasks and those without a status, counts, and recently done ones
          * @description Scope: `tasks:read`. Effect: read.
          */
         get: operations["tasks.review"];
@@ -1280,6 +1280,13 @@ export interface components {
             project: string | null;
             /** @default null */
             source_link: string | null;
+            /**
+             * @description As in [`CreateTaskRequest`]: required when the database is known.
+             * @default null
+             */
+            status: components["schemas"]["TaskStatus"] | null;
+            /** @default null */
+            status_option: string | null;
             /** @default  */
             title: string;
         };
@@ -1350,7 +1357,11 @@ export interface components {
              * @default null
              */
             source_link: string | null;
-            /** @default null */
+            /**
+             * @description Every task needs a status: give this or `status_option` (where the
+             *     database has a status, which is nearly always).
+             * @default null
+             */
             status: components["schemas"]["TaskStatus"] | null;
             /**
              * @description A status option by name (from the database's `statuses`), instead
@@ -2749,7 +2760,7 @@ export interface components {
          * @description Why [`TaskReview`] flags an open task. Each one is a plain fact about
          *     the task's fields.
          */
-        TaskWarning: "overdue" | "stale" | "unassigned" | "idle_priority" | "idle_in_progress" | "blocked" | "unblocked";
+        TaskWarning: "overdue" | "stale" | "unassigned" | "idle_priority" | "idle_in_progress" | "blocked" | "unblocked" | "no_status";
         TodayResponse: {
             /**
              * Format: date
@@ -2911,7 +2922,11 @@ export interface components {
             };
             /** @description The task's size; `null` clears it. */
             size?: components["schemas"]["TaskSize"] | null;
-            /** @default null */
+            /**
+             * @description Required, or `status_option`, when the task has no status yet:
+             *     no change leaves a task without one.
+             * @default null
+             */
             status: components["schemas"]["TaskStatus"] | null;
             /**
              * @description A status option by name (from the database's `statuses`), instead

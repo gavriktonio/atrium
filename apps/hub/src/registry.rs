@@ -98,6 +98,10 @@ pub struct Target {
     /// here can be blocked by others (ADR 0028).
     #[serde(default)]
     pub dependency_field: bool,
+    /// Its mapping writes a status, so every task here has one: a new task
+    /// must be given one, and a change must not leave a task without one.
+    #[serde(default)]
+    pub status_field: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -378,6 +382,7 @@ impl Registry {
                             size_field: mapper.writes_size(),
                             subtask_field: mapper.writes_parent() && mapper.writes_subtasks(),
                             dependency_field: mapper.writes_dependencies(),
+                            status_field: mapper.writes_status(),
                         };
                         if *writable {
                             mappers.push((container, mapper));
@@ -702,6 +707,7 @@ mod tests {
             size_field: false,
             subtask_field: false,
             dependency_field: false,
+            status_field: false,
         };
         let project = |id: &str, targets: Vec<ContainerRef>| Project {
             id: id.into(),
@@ -916,6 +922,7 @@ mod tests {
                 size_field: false,
                 subtask_field: false,
                 dependency_field: false,
+                status_field: false,
             }],
             ..Registry::default()
         };

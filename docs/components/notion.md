@@ -13,7 +13,7 @@ mapping.
 |---|---|
 | Code | [`connectors/notion`](../../connectors/notion/) ([module reference](../../connectors/notion/README.md)) |
 | Track | B (M1) |
-| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0017](../adr/0017-rich-tasks.md) rich tasks |
+| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0017](../adr/0017-rich-tasks.md) rich tasks, [0037](../adr/0037-every-task-has-a-status.md) every task has a status |
 | Accounts | `personal` and `work`, one integration token each (`token_env`) |
 | Status | Discovery, mapping engine, sync and idempotent writes done; AI mapping wizard open |
 | Real workspace layout | [Notion structure](../notion-structure.md) |
@@ -51,7 +51,11 @@ flowchart LR
   property no field is mapped to in `properties`, as a simple value that
   can be written back by name (`engine/props.rs`). `statuses()` and
   `properties_info()` describe them for `projects.list` and
-  `databases.get` ([ADR 0017](../adr/0017-rich-tasks.md)).
+  `databases.get` ([ADR 0017](../adr/0017-rich-tasks.md)). Where the
+  status is mapped and writable (`writes_status`), a new page needs one:
+  `draft_properties` refuses a draft without `status` or `status_option`
+  rather than leave it to Notion's default
+  ([ADR 0037](../adr/0037-every-task-has-a-status.md)).
 - **Sizes and sub-items.** The optional `size`, `parent` and `subtasks`
   fields map a size select and both sides of the database's own relation
   (Notion's sub-items, `Parent item` / `Sub-items`); a relation to another

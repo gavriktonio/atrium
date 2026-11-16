@@ -681,6 +681,25 @@
               "null"
             ]
           },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "As in [`CreateTaskRequest`]: required when the database is known."
+          },
+          "status_option": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "default": "",
             "type": "string"
@@ -807,7 +826,8 @@
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "description": "Every task needs a status: give this or `status_option` (where the\ndatabase has a status, which is nearly always)."
           },
           "status_option": {
             "default": null,
@@ -4490,6 +4510,11 @@
             "const": "unblocked",
             "description": "Status `blocked`, and every task it is blocked by is finished: it\ncan probably start (ADR 0028).",
             "type": "string"
+          },
+          {
+            "const": "no_status",
+            "description": "No status at all: every task should have one (set it with\ntasks.update, or ask the user which).",
+            "type": "string"
           }
         ]
       },
@@ -4794,7 +4819,8 @@
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "description": "Required, or `status_option`, when the task has no status yet:\nno change leaves a task without one."
           },
           "status_option": {
             "default": null,
@@ -7495,7 +7521,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Create a task the user asked for, or a subtask of another (through the outbox)",
+        "summary": "Create a task the user asked for, or a subtask of another, with its status (through the outbox)",
         "tags": [
           "tasks"
         ],
@@ -7573,7 +7599,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "What in a project's tasks needs attention: overdue, stale, unassigned, idle, blocked or unblocked open tasks, counts, and recently done ones",
+        "summary": "What in a project's tasks needs attention: overdue, stale, unassigned, idle, blocked or unblocked open tasks and those without a status, counts, and recently done ones",
         "tags": [
           "tasks"
         ],

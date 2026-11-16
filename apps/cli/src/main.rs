@@ -188,7 +188,8 @@ enum TasksCommand {
         #[arg(long)]
         markdown: bool,
     },
-    /// Create a task the user asked for (written to Notion via the outbox).
+    /// Create a task the user asked for (written to Notion via the outbox),
+    /// with its --status.
     Create(CreateArgs),
     /// Change a task's title, status, priority, due date, people, project,
     /// other properties or page body.
@@ -294,6 +295,14 @@ struct DraftArgs {
     /// A project id: its default database.
     #[arg(long)]
     project: Option<String>,
+    /// todo, in_progress, blocked, done or cancelled. Every task needs a
+    /// status: this or --status-option (ask the user if unsure which).
+    #[arg(long, value_parser = parse_enum::<TaskStatus>, conflicts_with = "status_option")]
+    status: Option<TaskStatus>,
+    /// One of the database's statuses by name (`atrium projects`), e.g.
+    /// "In review".
+    #[arg(long)]
+    status_option: Option<String>,
     /// urgent, high, medium or low.
     #[arg(long, value_parser = parse_enum::<Priority>)]
     priority: Option<Priority>,
@@ -321,13 +330,6 @@ struct DraftArgs {
 struct CreateArgs {
     #[command(flatten)]
     draft: DraftArgs,
-    /// todo, in_progress, blocked, done or cancelled.
-    #[arg(long, value_parser = parse_enum::<TaskStatus>, conflicts_with = "status_option")]
-    status: Option<TaskStatus>,
-    /// One of the database's statuses by name (`atrium projects`), e.g.
-    /// "In review".
-    #[arg(long)]
-    status_option: Option<String>,
     /// quick (under 30 min), session (one 1-3 h block) or feature (several
     /// sessions); where the database has `size_field`.
     #[arg(long, value_parser = parse_enum::<TaskSize>)]
@@ -394,7 +396,8 @@ struct UpdateArgs {
     expect_title: Option<String>,
     #[arg(long)]
     title: Option<String>,
-    /// todo, in_progress, blocked, done or cancelled.
+    /// todo, in_progress, blocked, done or cancelled. Required (or
+    /// --status-option) when the task has no status yet.
     #[arg(long, value_parser = parse_enum::<TaskStatus>, conflicts_with = "status_option")]
     status: Option<TaskStatus>,
     /// One of the database's statuses by name (`atrium projects`), e.g.
@@ -1317,6 +1320,8 @@ async fn inbox(hub: &HubClient, out: &Out, c: InboxCommand) -> anyhow::Result<()
                         action: Some(Action::CreateTask(TaskDraft {
                             title: draft.title,
                             target,
+                            status: draft.status,
+                            status_option: draft.status_option,
                             priority: draft.priority,
                             due: draft.due,
                             project: draft.project,
@@ -1543,8 +1548,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 title: d.title,
                 database: d.database,
                 project: d.project,
-                status: a.status,
-                status_option: a.status_option,
+                status: d.status,
+                status_option: d.status_option,
                 priority: d.priority,
                 due: d.due,
                 assignees: d.assignees,
@@ -1733,6 +1738,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 title: d.title,
                 database: d.database,
                 project: d.project,
+                status: d.status,
+                status_option: d.status_option,
                 priority: d.priority,
                 due: d.due,
                 assignees: d.assignees,

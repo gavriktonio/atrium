@@ -594,6 +594,9 @@ fn review_of<'a>(
         if t.status == Some(TaskStatus::Blocked) && waits == Some(false) {
             warnings.push(TaskWarning::Unblocked);
         }
+        if t.status.is_none() && t.status_option.is_none() {
+            warnings.push(TaskWarning::NoStatus);
+        }
         if !warnings.is_empty() {
             r.flagged.push((t, warnings));
         }
@@ -1051,6 +1054,11 @@ pub fn update_project(
     find(list_projects(api, p, all)?).ok_or_else(gone)
 }
 
+/// How to give the status every task needs (where its database has one);
+/// the caller picks it, or asks the user.
+const PICK_STATUS: &str = "give status (todo, in_progress, blocked, done or cancelled) or status_option (one of the database's statuses, from list_projects)";
+const ASK_STATUS: &str = "If you are not sure which, ask the user";
+
 fn too_long(s: &Option<String>, max: usize) -> bool {
     s.as_ref().is_some_and(|s| s.chars().count() > max)
 }
@@ -1104,6 +1112,18 @@ pub fn check_draft(
     }
     if let Some(p) = draft.assignees.iter().find(|p| reg.person(p).is_none()) {
         return bad(format!("unknown person {p:?}"));
+    }
+    if draft.status.is_some() && draft.status_option.is_some() {
+        return bad("give either status or status_option, not both");
+    }
+    if let Some(target) = target
+        && target.status_field
+        && draft.status.is_none()
+        && draft.status_option.is_none()
+    {
+        return bad(format!(
+            "a task needs a status: {PICK_STATUS}. {ASK_STATUS}"
+        ));
     }
     if let Some(target) = target
         && let Some(p) = draft.assignees.iter().find(|p| !target.people.contains(p))
@@ -1520,6 +1540,21 @@ pub async fn update_task(
     let Some(current) = db::blocking(move || tasks.get(&cached)).await? else {
         return Err(Error::NotFound(format!("no task {r}")));
     };
+    // A task without a status (made in Notion) gets one with its next change.
+    if current.status.is_none()
+        && current.status_option.is_none()
+        && req.status.is_none()
+        && status_option.is_none()
+        && api
+            .registry()
+            .target(&source.container)
+            .is_some_and(|t| t.status_field)
+    {
+        return bad(format!(
+            "{} has no status: {PICK_STATUS} with this change. {ASK_STATUS}",
+            r.trim()
+        ));
+    }
     if let Some(e) = expect
         && !collapse(&current.title).contains(&e)
     {
@@ -1807,7 +1842,11 @@ pub fn create_suggestion(
     let draft = TaskDraft {
         title: req.title,
         target,
-        status: None,
+        status: req.status,
+        status_option: req
+            .status_option
+            .map(|o| o.trim().to_owned())
+            .filter(|o| !o.is_empty()),
         priority: req.priority,
         due: req.due,
         project,

@@ -17,6 +17,7 @@ use atrium_core::api::{
 };
 use atrium_core::capture::{CaptureMethod, CapturePayload};
 use atrium_core::inbox::{FeedbackRequest, ItemState};
+use atrium_core::model::TaskStatus;
 use atrium_core::suggestion::Action;
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::Serialize;
@@ -284,8 +285,12 @@ impl Dashboard {
     }
 
     /// Creates a task. Shows at once (as a placeholder) in every task list.
+    /// Without a status it is a new to-do: every task has one.
     pub fn create_task(&self, mut request: CreateTaskRequest) -> Uuid {
         request.idempotency_key = Some(self.key());
+        if request.status.is_none() && request.status_option.is_none() {
+            request.status = Some(TaskStatus::Todo);
+        }
         self.begin(Write::CreateTask { request })
     }
 
@@ -352,7 +357,15 @@ impl Dashboard {
     }
 
     /// Accepts an inbox item, with the user's edits to its action.
-    pub fn accept(&self, item: Uuid, action: Option<Action>) -> Uuid {
+    /// Accepts an item, as edited (`action`) or as it is. A task the user
+    /// accepts without a status is a new to-do.
+    pub fn accept(&self, item: Uuid, mut action: Option<Action>) -> Uuid {
+        if let Some(Action::CreateTask(d)) = &mut action
+            && d.status.is_none()
+            && d.status_option.is_none()
+        {
+            d.status = Some(TaskStatus::Todo);
+        }
         self.begin(Write::AcceptItem { item, action })
     }
 

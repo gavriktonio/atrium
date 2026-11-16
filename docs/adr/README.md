@@ -43,6 +43,7 @@ that explain why.
 | [0034](0034-learning-from-dismissals.md) | Dismissing an item can say why (`inbox.feedback`: not for me, handled already, wrong details, automated, and a comment); the email scorer learns the reason as a label and the models read the comments of similar earlier emails as lessons | Accepted, builds on 0030 and 0033 | [Email](../components/email.md#learning) |
 | [0035](0035-self-hosted-runners.md) | CI runs on self-hosted runners on the Mac: two arm64 Linux containers in Colima and a macOS LaunchAgent, picked by repository variables that default to them; release builds cross-compile with cargo-zigbuild, Android builds on the Mac; a pre-push hook runs CI's checks first | Accepted, amends 0007 | [CI and the runners](../ci.md) |
 | [0036](0036-process-a-note-again.md) | A meeting note can be processed again (another model, say), processed or done; a done note comes back to the Inbox while it runs; the agent takes a fresh look and earlier items stay; a Done section in the app | Accepted, amends 0031 | [Calendars and meetings](../components/calendar.md), [Atrium app](../components/edge.md) |
+| [0037](0037-every-task-has-a-status.md) | Every task has a status: the hub and the Notion connector refuse a new task without one, and a change to a task that has none must give one; agents pick it or ask the user; the app sends To do; Review flags `no_status` | Accepted | [Hub](../components/hub.md), [Notion](../components/notion.md), [Atrium app](../components/edge.md), [Client and CLI](../components/cli.md), [Clients](../clients.md) |
 
 ```mermaid
 flowchart LR
@@ -70,6 +71,7 @@ flowchart LR
   a9 -- "amended by" --> a30
   a30 -- "amended by" --> a31["0031 meeting notes"]
   a31 -- "amended by" --> a36["0036 process a<br/>note again"]
+  a12 & a30 --> a37["0037 every task<br/>has a status"]
   a18 -- "amended by" --> a19["0019 delete, move,<br/>app settings"]
   a18 -- "amended by" --> a20["0020 archived projects<br/>on the hub"]
   a1["0001 systems of record"] -- "amended by" --> a16["0016 calendars,<br/>Google projection"]

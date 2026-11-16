@@ -4,7 +4,7 @@
 
 use atrium_core::api::{CreateMeetingRequest, UpdateTaskRequest};
 use atrium_core::inbox::{AddInboxItemRequest, SkipEmailRequest};
-use atrium_core::model::TaskDraft;
+use atrium_core::model::{TaskDraft, TaskStatus};
 use atrium_core::suggestion::{Action, FieldGuess, Origin};
 use serde_json::json;
 
@@ -57,6 +57,8 @@ fn task(item: &Item, title: String, e: &Email, t: &Target) -> TaskDraft {
     }
     TaskDraft {
         title,
+        // Something an email asks for has not been started.
+        status: Some(TaskStatus::Todo),
         project: item.project.clone(),
         assignees: item.assignee.iter().cloned().collect(),
         priority: item.priority,
