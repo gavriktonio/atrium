@@ -69,6 +69,7 @@
   - [0034 Learning from dismissals](adr/0034-learning-from-dismissals.md)
   - [0035 CI on runners on the Mac](adr/0035-self-hosted-runners.md)
   - [0036 Processing a meeting note again](adr/0036-process-a-note-again.md)
+  - [0037 Every task has a status](adr/0037-every-task-has-a-status.md)
 - [Open questions](open-questions.md)
 
 # Background

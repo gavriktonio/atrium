@@ -190,16 +190,16 @@ REST reach all of them.
 |---|---|---|---|
 | `today` | `tasks:read` | none | Your open tasks due today or overdue, across every account the token may read, plus today's date, the time zone and your person id |
 | `list_tasks` | `tasks:read` | `account`, `project`, `assignee` (person id or `me`), `due_on_or_before`, `due_on_or_after`, `include_done`, `include_archived`, `text`, `size`, `parent` (its subtasks, in order), `top_level`, `blocked` (`true`: an open task blocks it; `false`: ready to start), `limit` (default 50, max 200) | Tasks matching the filters, soonest due first, each with its `size`, `parent`, `subtasks`, `progress`, `next`, `blocked_by`, `blocking` and `blocked`; `truncated` says more matched |
-| `review_tasks` | `tasks:read:<account>` | `project`, `stale_days` (default 30), `idle_days` (default 14), `done_days` (default 14) | What in one project's tasks needs attention: open tasks flagged `overdue`, `stale`, `unassigned`, `idle_priority`, `idle_in_progress`, `blocked` (by its status or an open blocker) or `unblocked`; counts; each person's open tasks; recently done tasks |
+| `review_tasks` | `tasks:read:<account>` | `project`, `stale_days` (default 30), `idle_days` (default 14), `done_days` (default 14) | What in one project's tasks needs attention: open tasks flagged `overdue`, `stale`, `unassigned`, `idle_priority`, `idle_in_progress`, `blocked` (by its status or an open blocker), `unblocked` or `no_status`; counts; each person's open tasks; recently done tasks |
 | `get_task` | `tasks:read:<account>` | `ref`: the task's key (`VOP-42`), ref, Notion URL or page id | One task, with `status_option` and its database's other `properties` |
 | `get_task_body` | `tasks:read:<account>` | `ref` | The page body as Markdown, whether `update_task` can replace it (`editable`, else a `reason`) and its `version` |
 | `get_database` | `tasks:read:<account>` | `ref`: a database ref | Every property of a task database: `type`, the `field` it fills, `writable`, `options` |
 | `list_projects` | `tasks:read` | `include_archived` | Projects, their task databases (with `ref`, `writable`, `project_field` and `statuses`) and assignable people |
 | `update_project` | `tasks:write:<account>` | `project`, `archived` | Archives (`true`) or restores (`false`) a project: hidden from every device and agent, Notion unchanged |
-| `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status` or `status_option`, `priority`, `due`, `assignees`, `size`, `parent` (a subtask, in its parent's database), `blocked_by` (tasks in its database to finish first), `blocking` (tasks in its database that wait for it), `properties`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
+| `create_task` | `tasks:write:<account>` | `title`, `database` (a ref) or `project`, `status` or `status_option` (required), `priority`, `due`, `assignees`, `size`, `parent` (a subtask, in its parent's database), `blocked_by` (tasks in its database to finish first), `blocking` (tasks in its database that wait for it), `properties`, `body`, `source_link`, `idempotency_key` | Creates a task the user asked for, through the outbox |
 | `update_task` | `tasks:write:<account>` | `ref` (key or ref), `title`, `status` or `status_option`, `priority`, `due`, `clear_due`, `assignees`, `project`, `size` or `clear_size`, `parent` or `clear_parent`, `subtasks` (in order), `blocked_by` (the whole list; `[]` clears it), `properties`, `body` (with `body_version`) or `append_body`, `idempotency_key`, `expect_title` | Changes a task; with `expect_title`, only if its title contains that text. `project` moves it, only where its database has `project_field`; size and subtasks only where it has `size_field` and `subtask_field`, blockers where it has `dependency_field` |
 | `delete_task` | `tasks:write:<account>` | `ref`, `expect_title`, `idempotency_key` | Deletes a task (Notion: to the trash, where it can be restored) |
-| `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional, no `status` | Proposes a task the user did not ask for; it waits for review in the app (an alias of `inbox_add`) |
+| `create_suggestion` | `suggestions:write` | as `create_task`, with `database` and `project` optional; `status` or `status_option` required once either is given | Proposes a task the user did not ask for; it waits for review in the app (an alias of `inbox_add`) |
 | `inbox_list` | `inbox:read` | `state`, `kind`, `source_key`, `limit` | What waits in the Inbox, newest first ([ADR 0030](adr/0030-inbox-items.md)) |
 | `inbox_get` | `inbox:read` | `id` | One item, with its action, source and `handoff.comment` |
 | `inbox_add` | `inbox:add` | one `action` (`create_task`, `update_task` or `create_event`) or a `note`, `title`, `source`, `source_key`, `guesses`, `idempotency_key` | Proposes one thing the user did not ask for; three things make three items with the same `source_key` |
@@ -220,6 +220,11 @@ REST reach all of them.
 - A task's `ref` is `<connector>:<account>:<database>:<id>`, e.g.
   `notion:personal:d5000000-…:c0000000-…`; a database's is
   `<connector>:<account>:<database>`. Pass them back unchanged.
+- Every task has a status ([ADR 0037](adr/0037-every-task-has-a-status.md)):
+  `create_task`, `create_suggestion` and `inbox_add` for a known database
+  refuse a task without `status` or `status_option`, and `update_task`
+  refuses a change to a task with no status unless it gives one. Agents
+  pick the status from what the user said and ask when they are not sure.
 - `create_task`, `update_task` and `delete_task` answer `sent` (with the task), `queued`
   (with the outbox id; the hub keeps retrying) or `failed` (with an error).
   They wait up to 20 s for Notion. Retrying with the same `idempotency_key`

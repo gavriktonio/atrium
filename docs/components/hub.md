@@ -12,7 +12,7 @@ its operation catalog is the contract ([ADR 0012](../adr/0012-connection-layer-a
 |---|---|
 | Code | [`apps/hub`](../../apps/hub/), [`crates/store`](../../crates/store/) |
 | Track | A (M0 foundations, M4 API and MCP) |
-| Decisions | [0002](../adr/0002-hosting-and-isolation.md) hosting, [0007](../adr/0007-build-and-deploy.md) build, deploy and write path, [0009](../adr/0009-cross-platform-edge-app.md) capture API, [0010](../adr/0010-api-access-and-mcp.md) tokens and MCP, [0012](../adr/0012-connection-layer-and-code-mode.md) operation catalog |
+| Decisions | [0002](../adr/0002-hosting-and-isolation.md) hosting, [0007](../adr/0007-build-and-deploy.md) build, deploy and write path, [0009](../adr/0009-cross-platform-edge-app.md) capture API, [0010](../adr/0010-api-access-and-mcp.md) tokens and MCP, [0012](../adr/0012-connection-layer-and-code-mode.md) operation catalog, [0037](../adr/0037-every-task-has-a-status.md) every task has a status |
 | Runs at | `http://hermes-live:7410` (tailnet only); `/health`, `/v1`, `/v1/openapi.json`, `/mcp` |
 | Operate it | [Deploy runbook](../deploy.md) |
 | Status | Running: sync, task cache, capture API, REST, SSE, MCP, knowledge ingest; calendars built, to be set up ([calendars](calendar.md)) |
@@ -125,8 +125,9 @@ list from the cached fields alone. It flags open tasks that are
 `overdue`, `stale` (no edit for 30 days), `unassigned` (only in databases
 whose mapping has an assignee field), `idle_priority` (urgent or high, no
 edit for 14 days), `idle_in_progress` (no edit for 14 days), `blocked`
-(by its status, or by an open task it is blocked by) or `unblocked` (see
-[Dependencies](#dependencies)).
+(by its status, or by an open task it is blocked by), `unblocked` (see
+[Dependencies](#dependencies)) or `no_status` (no status at all; see
+[Every task has a status](#every-task-has-a-status)).
 It also counts open tasks by status and those without a due date, lists
 each person's open tasks, and lists tasks done or cancelled in the last
 14 days. The day limits are query parameters (`stale_days`, `idle_days`,
@@ -272,6 +273,24 @@ sequenceDiagram
   end
   S-->>C: sent / queued / failed
 ```
+
+### Every task has a status
+Where a task's database has a status (its mapping writes `status`, shown
+as `status_field` in the registry), every task has one
+([ADR 0037](../adr/0037-every-task-has-a-status.md)):
+
+- `check_draft` refuses a new task without `status` or `status_option`:
+  `tasks.create`, accepting a suggestion, and `inbox.add` /
+  `suggestions.create` once the database is known. The 400 lists the
+  statuses and tells an agent to ask the user when unsure. A suggestion
+  without a database waits without one.
+- `tasks.update` refuses a change to a task that has no status (made in
+  Notion) unless it gives one. A status can't be cleared, and the status
+  property can't be written through `properties`.
+- The Notion connector refuses a draft without one when it builds the
+  page, behind every path, the admin `notion create-task` included.
+- The hub's own suggestions start as `todo`: a capture's, and one made
+  from an email.
 
 Calendar writes use the same outbox under `notion-calendar:<account>` and
 `google:<account>` (the projection to Google too), sent by `calendar.rs`

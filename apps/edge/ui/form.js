@@ -227,7 +227,8 @@ function draft() {
   return {
     title: $("title").value.trim(),
     target,
-    status: null,
+    // Every task has a status; the form has no field for it.
+    status: "todo",
     priority: $("priority").value || null,
     due: $("due").value || null,
     project: $("project").value || null,

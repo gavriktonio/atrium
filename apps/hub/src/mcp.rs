@@ -74,6 +74,10 @@ an item is handed off to you, read it with `inbox_get`, apply it with the change
 `handoff.comment` through `inbox_complete`, or give it back with `inbox_return`. Some accounts are read-only in the hub's config: writes to them are \
 refused, and `list_projects` shows which task databases are writable. Each task has a short \
 `key` (e.g. VOP-42) and a long `ref`; pass either to `get_task` and `update_task` unchanged. \
+Every task has a status: give one whenever you create or propose a task (todo for something not \
+started; in_progress, blocked, done or cancelled, or one of the database's `statuses` from \
+`list_projects`), and ask the user when you are not sure which. A task found without one gets \
+one with its next change. \
 When you write to the user about a task, name it by its title, linked to its `url` (its Notion \
 page), not by its key. \
 Projects the user archived are left out of lists, searches and calendars unless you pass \
@@ -194,6 +198,8 @@ struct CreateTaskArgs {
     database: Option<String>,
     /// A project id from list_projects: the task goes to its default database.
     project: Option<ProjectId>,
+    /// Required (or `status_option`): every task has a status. Pick the one
+    /// that fits (todo for something not started); ask the user if unsure.
     status: Option<TaskStatus>,
     /// One of the database's `statuses` by name (from list_projects),
     /// instead of `status`.
@@ -244,6 +250,7 @@ struct UpdateTaskArgs {
     #[serde(rename = "ref")]
     task_ref: String,
     title: Option<String>,
+    /// Required (or `status_option`) when the task has no status yet.
     status: Option<TaskStatus>,
     /// One of the database's `statuses` by name (from list_projects),
     /// instead of `status`, e.g. "In review".
@@ -308,6 +315,11 @@ struct CreateSuggestionArgs {
     database: Option<String>,
     /// A project id from list_projects, if you know it.
     project: Option<ProjectId>,
+    /// Required (or `status_option`) when database or project is given:
+    /// the status the task should start with, usually todo.
+    status: Option<TaskStatus>,
+    /// One of the database's `statuses` by name, instead of `status`.
+    status_option: Option<String>,
     priority: Option<Priority>,
     /// A real deadline (YYYY-MM-DD), if there is one.
     due: Option<NaiveDate>,
@@ -345,8 +357,9 @@ struct InboxItemArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct InboxAddArgs {
-    /// Exactly one action: `{"action": "create_task", "title", "project", "due", ...}` (fields
-    /// as in create_task, with `target` a database's container instead of `database`),
+    /// Exactly one action: `{"action": "create_task", "title", "project", "status", "due", ...}`
+    /// (fields as in create_task, `status` included, with `target` a database's container
+    /// instead of `database`),
     /// `{"action": "update_task", "task": "<key or ref>", "change": {...update_task fields}}`,
     /// or `{"action": "create_event", "title", "calendar", "start", ...}` (fields as in
     /// create_meeting).
@@ -596,8 +609,9 @@ fn tools() -> Vec<Tool> {
             "What in one project's task list needs attention, from the tasks' own fields: open \
              tasks flagged overdue, stale (no edit for stale_days), unassigned, idle_priority \
              (urgent or high, no edit for idle_days), idle_in_progress, blocked (by its status, \
-             or by a task it waits for that is still open) or unblocked (status blocked, but \
-             everything it waited for is finished); counts by \
+             or by a task it waits for that is still open), unblocked (status blocked, but \
+             everything it waited for is finished) or no_status (no status at all: offer to set \
+             one, asking the user which if it is not clear); counts by \
              status and of tasks without a due date; each person's open tasks; and tasks done \
              or cancelled within done_days. Call it when reviewing a project or checking its \
              tasks against notes; matching the notes to tasks is up to you.",
@@ -660,8 +674,9 @@ fn tools() -> Vec<Tool> {
             "Create a task in Notion that the user asked for in this conversation: their \
              request is the confirmation. For a task they did not ask for, use \
              create_suggestion instead. Give `database` (a writable ref from list_projects) or \
-             `project` (its default database). Dates are YYYY-MM-DD; set `due` only for a real \
-             deadline. Returns status `sent` with the task and its ref, `queued` (the hub keeps \
+             `project` (its default database), and a `status` (or `status_option`): every task \
+             has one, so pick the one that fits, or ask the user if you are not sure. Dates are \
+             YYYY-MM-DD; set `due` only for a real deadline. Returns status `sent` with the task and its ref, `queued` (the hub keeps \
              retrying: tell the user it is queued, not failed), or `failed` with an error. \
              Writes to read-only accounts are refused. Reuse idempotency_key when retrying.",
         )
@@ -674,7 +689,8 @@ fn tools() -> Vec<Tool> {
              (quick, session or feature), its parent task or the order of its subtasks (where the \
              database has `subtask_field`), the tasks it is blocked by (`blocked_by`, where the \
              database has `dependency_field`), other `properties` by name, the page body (`body` to replace it, `append_body` to add to \
-             it), or clear_due to remove the due date. `ref` is the task's key \
+             it), or clear_due to remove the due date. A task without a status takes one with \
+             any change: give `status` too (ask the user if unsure). `ref` is the task's key \
              or ref from today, list_tasks or get_task. Pass expect_title (part of the task's \
              title) when the task came from a list: a mismatch changes nothing. Returns `sent`, \
              `queued` or `failed` like create_task. Tasks in read-only accounts cannot be changed.",
@@ -1073,6 +1089,8 @@ impl Server {
                     title: a.title,
                     database: a.database,
                     project: a.project,
+                    status: a.status,
+                    status_option: a.status_option,
                     priority: a.priority,
                     due: a.due,
                     assignees: a.assignees,

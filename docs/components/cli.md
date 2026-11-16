@@ -12,7 +12,7 @@ pipeline instead of making one MCP call per step ([ADR 0012](../adr/0012-connect
 |---|---|
 | Code | [`crates/client`](../../crates/client/) (`atrium-client`), [`apps/cli`](../../apps/cli/) (`atrium-cli`, binary `atrium`) |
 | Track | M4 (API) |
-| Decisions | [0010](../adr/0010-api-access-and-mcp.md) tokens and scopes, [0012](../adr/0012-connection-layer-and-code-mode.md) connection layer, API as the contract |
+| Decisions | [0010](../adr/0010-api-access-and-mcp.md) tokens and scopes, [0012](../adr/0012-connection-layer-and-code-mode.md) connection layer, API as the contract, [0037](../adr/0037-every-task-has-a-status.md) every task has a status |
 | Talks to | the hub's `/v1` API, with a token from an env var |
 | Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, the Inbox, search, meetings and events |
 
@@ -87,8 +87,13 @@ picked from a list passes it, so a key copied from the wrong row changes
 nothing.
 
 ### Statuses, properties and bodies
-Each database's status options are in `atrium projects` (`statuses`), and
-`tasks update --status-option "In review"` sets one by name. `atrium tasks
+Every task has a status
+([ADR 0037](../adr/0037-every-task-has-a-status.md)): `tasks create`,
+`suggest` and `inbox add task` take `--status` or `--status-option`, and
+the hub refuses a task without one (exit 2); so is a `tasks update` of a
+task that has none, unless it gives one. Each database's status options
+are in `atrium projects` (`statuses`), and `tasks update --status-option
+"In review"` sets one by name. `atrium tasks
 get` shows the database's other properties, `atrium database <ref>` says
 which are writable and their options, and `--set Name=value` (JSON when it
 parses, text otherwise) and `--unset Name` write them. `atrium tasks body
@@ -146,7 +151,7 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium tasks review --project <id> [--stale-days --idle-days --done-days --format table]` | `tasks.review` |
 | `atrium tasks get <key, ref, Notion URL or page id>` | `tasks.get`, with the other properties |
 | `atrium tasks body <key or ref> [--markdown]` | `tasks.body` |
-| `atrium tasks create --title ... (--database <ref> \| --project <id>) [--status \| --status-option --priority --due --assignee --size --parent <key> --blocked-by <keys> --blocks <keys> --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
+| `atrium tasks create --title ... (--database <ref> \| --project <id>) (--status \| --status-option) [--priority --due --assignee --size --parent <key> --blocked-by <keys> --blocks <keys> --set N=V --body \| --body-file - --source-link --idempotency-key]` | `tasks.create` |
 | `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --size \| --clear-size --parent <key> \| --no-parent --subtasks <keys> --blocked-by <keys> \| --add-blocker <key> --remove-blocker <key> \| --no-blockers --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
 | `atrium tasks delete <key or ref> [--expect-title --idempotency-key]` | `tasks.delete`: to Notion's trash |
 | `atrium projects [--include-archived]` | `projects.list` (with each database's `statuses`; archived projects only when asked) |
@@ -158,7 +163,7 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium database <ref>` | `databases.get`: every property, its type, field, writability and options |
 | `atrium inbox list [--state ready --kind --source <key> --hide-snoozed --limit --format table]` | `inbox.list` |
 | `atrium inbox get <id>` | `inbox.get`: the item, its action, source and hand-off comment |
-| `atrium inbox add task --title ... [--project --database --due --priority --assignee --body --source-link]` | `inbox.add`: a task the user did not ask for |
+| `atrium inbox add task --title ... (--status \| --status-option) [--project --database --due --priority --assignee --body --source-link]` | `inbox.add`: a task the user did not ask for |
 | `atrium inbox add change <key> [--title --status --priority --due \| --clear-due --assignee --append-body]` | `inbox.add`: a change to one task |
 | `atrium inbox add event --title ... --calendar <ref> (--start \| --date) [...]` | `inbox.add`: a calendar entry |
 | `atrium inbox add json <file \| ->` | `inbox.add` with anything it takes (an email source, guesses, a meeting note) |

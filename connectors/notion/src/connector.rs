@@ -1611,6 +1611,7 @@ mod tests {
         TaskDraft {
             title: "Write quarterly report".into(),
             target: Some(c.container("work", DS)),
+            status: Some(TaskStatus::Todo),
             priority: Some(atrium_core::model::Priority::High),
             body: Some("Captured text.\n\nSecond paragraph.".into()),
             source_link: Some("https://example.com/thread/1".into()),

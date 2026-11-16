@@ -85,7 +85,7 @@ export function NewTask({ ctx, preset, page, onClose, onCreate }) {
       const req = { title: title.trim(), project, assignees: d.assignees };
       if (d.due) req.due = d.due;
       if (d.priority) req.priority = d.priority;
-      if (preset.status && preset.status !== "todo") req.status = preset.status;
+      req.status = preset.status ?? "todo";
       if (body.trim()) req.body = body;
       await onCreate(req, project);
       onClose();

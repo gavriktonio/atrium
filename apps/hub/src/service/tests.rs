@@ -371,6 +371,7 @@ async fn setup() -> Setup {
             size_field: true,
             subtask_field: true,
             dependency_field: true,
+            status_field: true,
         }],
         read_only: vec![Target {
             container: work.clone(),
@@ -383,6 +384,7 @@ async fn setup() -> Setup {
             size_field: false,
             subtask_field: false,
             dependency_field: false,
+            status_field: false,
         }],
         discovered: vec![],
         refreshed_at: Some(Utc::now()),
@@ -1118,6 +1120,83 @@ async fn expect_title_refuses_an_update_of_the_wrong_task() {
 }
 
 #[tokio::test]
+async fn every_task_has_a_status() {
+    let s = setup().await;
+    // TAS-1 was made in Notion without a status.
+    let mut gutter = task(&s.personal, OLD_PAGE, "Fix the gutter", Some(s.today));
+    gutter.status = None;
+    s.api.tasks.upsert(&gutter).unwrap();
+    number_tasks(&s);
+    let writer = s.token("writer", &["tasks:read:personal", "tasks:write:personal"]);
+
+    // A new task needs one, and the error says how to pick it.
+    let (status, body) = s
+        .call(
+            "POST",
+            "/v1/tasks",
+            &writer,
+            Some(json!({ "title": "Sweep the yard", "project": "home" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.starts_with("a task needs a status"), "{error}");
+    assert!(error.contains("ask the user"), "{error}");
+    assert_eq!(s.requests("POST", "/v1/pages").await, 0, "nothing was sent");
+    // So does a suggestion for a known database; one without a database
+    // leaves the choice to the user.
+    let (status, _) = s
+        .call(
+            "POST",
+            "/v1/suggestions",
+            TOKEN,
+            Some(json!({ "title": "Sweep the yard", "project": "home" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = s
+        .call(
+            "POST",
+            "/v1/suggestions",
+            TOKEN,
+            Some(json!({ "title": "Sweep" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A change to a task without a status has to give it one.
+    let patch = format!("/v1/pages/{OLD_PAGE}");
+    let (status, body) = s
+        .call(
+            "PATCH",
+            "/v1/tasks/TAS-1",
+            &writer,
+            Some(json!({ "clear_due": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("TAS-1 has no status"),
+        "{body}"
+    );
+    assert_eq!(s.requests("PATCH", &patch).await, 0, "nothing was sent");
+    let (status, body) = s
+        .call(
+            "PATCH",
+            "/v1/tasks/TAS-1",
+            &writer,
+            Some(json!({ "clear_due": true, "status": "todo" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "sent", "{body}");
+    assert_eq!(s.requests("PATCH", &patch).await, 1);
+}
+
+#[tokio::test]
 async fn tasks_move_between_projects_in_their_database() {
     let s = setup().await;
     let t = s.token("atrium-app", &["tasks:read", "tasks:write:personal"]);
@@ -1662,6 +1741,22 @@ mod review {
     }
 
     #[test]
+    fn a_task_without_any_status_is_flagged() {
+        let tasks = [
+            at("none", "2026-11-09T12:00:00Z", |t| t.status = None),
+            // An option the mapping does not know is still a status.
+            at("own option", "2026-11-09T12:00:00Z", |t| {
+                t.status = None;
+                t.status_option = Some("Someday".into());
+            }),
+        ];
+        assert_eq!(
+            warnings(&tasks, Tz::UTC),
+            [("none".to_owned(), vec!["no_status".to_owned()])]
+        );
+    }
+
+    #[test]
     fn limits_are_inclusive() {
         let high = |t: &mut Task| t.priority = Some(Priority::High);
         let done = |t: &mut Task| t.status = Some(TaskStatus::Done);
@@ -1722,6 +1817,7 @@ async fn create_task_writes_through_the_outbox_as_the_principal() {
     let req = json!({
         "title": "  Clean the gutter  ",
         "project": "home",
+        "status": "todo",
         "due": "2026-11-20",
         "assignees": ["anton"],
         "source_link": "https://example.com/issue/1",
@@ -1974,6 +2070,7 @@ async fn agent_suggestions_wait_for_review_and_are_idempotent() {
     let req = json!({
         "title": "Follow up on the gutter quote",
         "project": "home",
+        "status": "todo",
         "body": "Noticed in the email thread.",
         "idempotency_key": "quote-1",
     });
@@ -2045,7 +2142,7 @@ async fn a_repeated_accept_does_not_reveal_a_task_written_to_another_account() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let id = body["id"].as_str().unwrap().to_owned();
-    let accept = |target: &ContainerRef| json!({ "draft": { "title": "Work", "target": target }});
+    let accept = |target: &ContainerRef| json!({ "draft": { "title": "Work", "target": target, "status": "todo" }});
     let (status, body) = s
         .call(
             "POST",
@@ -2084,12 +2181,12 @@ async fn an_agent_suggestion_with_a_long_body_can_be_accepted_unchanged() {
             "POST",
             "/v1/suggestions",
             TOKEN,
-            Some(json!({ "title": "Long", "database": database_ref(&s.personal), "body": body })),
+            Some(json!({ "title": "Long", "database": database_ref(&s.personal), "status": "todo", "body": body })),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let id = created["id"].as_str().unwrap();
-    let draft = json!({ "draft": { "title": "Long", "target": s.personal, "body": body } });
+    let draft = json!({ "draft": { "title": "Long", "target": s.personal, "status": "todo", "body": body } });
     let (status, res) = s
         .call(
             "POST",
@@ -2108,7 +2205,7 @@ async fn suggestions_are_only_reviewable_by_tokens_that_may_read_their_account()
     let res = open_events(&s, &work_events).await;
     let mut ids = Vec::new();
     for req in [
-        json!({ "title": "Personal", "project": "home", "body": "gutter" }),
+        json!({ "title": "Personal", "project": "home", "status": "todo", "body": "gutter" }),
         // No writable database: the account comes from the project.
         json!({ "title": "Work", "project": "harbor", "body": "berth contract" }),
         // Neither: could be about any account.
@@ -2336,7 +2433,7 @@ async fn mcp_tools_run_as_the_calling_token() {
             4,
             "tools/call",
             json!({ "name": "create_task", "arguments": {
-                "title": "Order gutter guards", "project": "home", "due": "2026-11-20"
+                "title": "Order gutter guards", "project": "home", "status": "todo", "due": "2026-11-20"
             }}),
         )
         .await;
@@ -2749,7 +2846,7 @@ async fn inbox_items_wait_for_a_decision_one_action_each() {
     // One email that asks for three things makes three items.
     let new_task = json!({
         "action": { "action": "create_task", "title": "Send the signed lease back",
-                    "project": "home" },
+                    "project": "home", "status": "todo" },
         "source": email, "idempotency_key": "lease-1",
     });
     let (status, a) = s
@@ -2880,7 +2977,7 @@ async fn inbox_items_wait_for_a_decision_one_action_each() {
             &me,
             Some(
                 json!({ "action": { "action": "create_task", "title": "Send the lease back",
-                                     "target": s.personal, "due": "2026-11-21" } }),
+                                     "target": s.personal, "status": "todo", "due": "2026-11-21" } }),
             ),
         )
         .await;
@@ -2923,7 +3020,7 @@ async fn the_user_says_why_an_item_is_wrong() {
             &agent,
             Some(
                 json!({ "action": { "action": "create_task", "title": "Reply to Lena",
-                                     "project": "home" } }),
+                                     "project": "home", "status": "todo" } }),
             ),
         )
         .await;
@@ -2976,7 +3073,7 @@ async fn handed_off_items_leave_the_inbox_until_the_agent_completes_them() {
         &["inbox:add", "tasks:read", "tasks:write:personal"],
     );
     let me = s.token("atrium-app", &["inbox:review", "tasks:read", "events"]);
-    let add = |title: &str| json!({ "action": { "action": "create_task", "title": title, "project": "home" } });
+    let add = |title: &str| json!({ "action": { "action": "create_task", "title": title, "project": "home", "status": "todo" } });
     let (_, item) = s
         .call("POST", "/v1/inbox", &agent, Some(add("Reply to Lena")))
         .await;
@@ -3051,7 +3148,7 @@ async fn handed_off_items_leave_the_inbox_until_the_agent_completes_them() {
             &agent,
             Some(
                 json!({ "action": { "action": "create_task", "title": "Reply to Lena",
-                                     "target": s.personal, "due": "2026-11-16" } }),
+                                     "target": s.personal, "status": "todo", "due": "2026-11-16" } }),
             ),
         )
         .await;
@@ -3275,7 +3372,7 @@ async fn an_inbox_item_handed_off_to_another_machine_leaves_the_inbox_once_start
             &agent,
             Some(
                 json!({ "action": { "action": "create_task", "title": "Reply to Lena",
-                                     "project": "home" } }),
+                                     "project": "home", "status": "todo" } }),
             ),
         )
         .await;

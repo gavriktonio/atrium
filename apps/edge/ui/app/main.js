@@ -602,6 +602,13 @@ function App() {
   };
 
   // ---- Writes, each with its Undo ----
+  /**
+   * A change as sent: a task without a status shows as To do, and every
+   * task has a status, so the change writes that too (the hub refuses a
+   * change that leaves a task without one).
+   * @param {TaskItem} t @param {UpdateTaskRequest} c @returns {UpdateTaskRequest}
+   */
+  const withStatus = (t, c) => (t.status || t.status_option || c.status || c.status_option ? c : { ...c, status: "todo" });
   /** @param {TaskItem} t @param {UpdateTaskRequest} change @param {string} msg @param {UpdateTaskRequest|null} [inverse] @param {ToastAction} [action] */
   const change = (t, change, msg, inverse, action) => {
     if (!t.writable) {
@@ -610,7 +617,7 @@ function App() {
     }
     const inv = inverse === undefined ? inverseOf(t, change) : inverse;
     const entry = act(inv ? msg : `${msg}${inverse === undefined && change.priority ? " (Atrium cannot clear a priority, so no Undo)" : ""}`, inv ? () => api.updateTask(t.ref, inv).catch((e) => say(message(e), true)) : null, { action });
-    api.updateTask(t.ref, change).then(
+    api.updateTask(t.ref, withStatus(t, change)).then(
       (id) => entry && ((entry.write = id), byWrite.current.set(id, entry)),
       (e) => say(message(e), true),
     );
@@ -859,13 +866,13 @@ function App() {
     /** @type {UndoEntry[]} */
     const made = [];
     for (const it of items) {
-      const id = await api.createTask({ title: it.title, parent: t.ref, status: it.done ? "done" : undefined });
+      const id = await api.createTask({ title: it.title, parent: t.ref, status: it.done ? "done" : "todo" });
       /** @type {UndoEntry} */
       const e = { msg: "", undo: () => {}, write: id };
       byWrite.current.set(id, e);
       made.push(e);
     }
-    api.updateTask(t.ref, { body: body.markdown, body_version: body.version }).catch((e) => say(message(e), true));
+    api.updateTask(t.ref, withStatus(t, { body: body.markdown, body_version: body.version })).catch((e) => say(message(e), true));
     act(`${items.length} ${items.length === 1 ? "to-do is a subtask" : "to-dos are subtasks"} now`, () => {
       for (const e of made) if (e.created) api.deleteTask(e.created).catch((x) => say(message(x), true));
       api.updateTask(t.ref, { body: body.was }).catch((x) => say(message(x), true));

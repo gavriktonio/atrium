@@ -15,7 +15,7 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0033](../adr/0033-email-classification.md) email classification |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0033](../adr/0033-email-classification.md) email classification, [0037](../adr/0037-every-task-has-a-status.md) every task has a status |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
 | Status | macOS capture, form, offline queue, links, the redesigned dashboard, Start chat (T3), the OpenWhispr watcher and work mail done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
@@ -163,6 +163,14 @@ Calendar merges the month views it shows.
   written under the title in the block editor; the task shows as a
   placeholder (`new:<key>`) until the hub answers, pinned under "Just
   added".
+- Every task has a status
+  ([ADR 0037](../adr/0037-every-task-has-a-status.md)). The app sends
+  `todo` for a new task, a subtask, the capture form and an accepted
+  suggestion that has none (the New task sheet sends its preset status
+  when it has one; `Dashboard::create_task`, `Dashboard::accept` and the
+  form's `submit` fill it in otherwise). It shows a task without a status
+  as To do, so a change to one sends `todo` with it. Review lists them
+  under No status.
 - Hub events carry ids: a changed task is fetched with `tasks.get` and
   patched into every view that has it; a sync pass refetches the views
   that show that database; `inbox.changed` refetches the Inbox and

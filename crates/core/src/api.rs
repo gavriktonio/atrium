@@ -753,6 +753,9 @@ pub enum TaskWarning {
     /// Status `blocked`, and every task it is blocked by is finished: it
     /// can probably start (ADR 0028).
     Unblocked,
+    /// No status at all: every task should have one (set it with
+    /// tasks.update, or ask the user which).
+    NoStatus,
 }
 
 /// An open task with the warnings that apply to it.
@@ -938,6 +941,8 @@ pub struct CreateTaskRequest {
     pub database: Option<String>,
     /// A project id: the task goes to its default database.
     pub project: Option<ProjectId>,
+    /// Every task needs a status: give this or `status_option` (where the
+    /// database has a status, which is nearly always).
     pub status: Option<TaskStatus>,
     /// A status option by name (from the database's `statuses`), instead
     /// of `status`.
@@ -975,6 +980,8 @@ pub struct CreateTaskRequest {
 #[serde(default)]
 pub struct UpdateTaskRequest {
     pub title: Option<String>,
+    /// Required, or `status_option`, when the task has no status yet:
+    /// no change leaves a task without one.
     pub status: Option<TaskStatus>,
     /// A status option by name (from the database's `statuses`), instead
     /// of `status`.
@@ -1056,6 +1063,9 @@ pub struct CreateSuggestionRequest {
     pub title: String,
     pub database: Option<String>,
     pub project: Option<ProjectId>,
+    /// As in [`CreateTaskRequest`]: required when the database is known.
+    pub status: Option<TaskStatus>,
+    pub status_option: Option<String>,
     pub priority: Option<Priority>,
     pub due: Option<NaiveDate>,
     pub assignees: Vec<PersonId>,

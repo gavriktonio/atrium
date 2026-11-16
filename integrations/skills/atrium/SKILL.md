@@ -34,26 +34,26 @@ atrium projects --include-archived             # also the projects the user arch
 atrium projects archive <id>                   # only when the user asks: hides it on every device (restore <id> undoes it)
 atrium database <ref>                          # a database's properties: type, writable or not, options
 atrium tasks list --project <id> --format table [--limit 200 --assignee me --text ... --include-done --account work]
-atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked, unblocked; recently done
+atrium tasks review --project <id> --format table   # what needs attention: stale, unassigned, idle, overdue, blocked, unblocked, no status; recently done
 atrium tasks get <key>                         # e.g. VOP-42 (a ref, Notion URL or page id also works); with status_option and other properties
 atrium tasks body <key> [--markdown]           # the page body (notes, checklists) as Markdown; editable or not, its version
-atrium tasks create --title "..." (--project <id> | --database <ref>) [--due YYYY-MM-DD --priority high --assignee <person> --body "..." | --body-file - --source-link URL --idempotency-key K]
+atrium tasks create --title "..." (--project <id> | --database <ref>) (--status todo | --status-option "Backlog") [--due YYYY-MM-DD --priority high --assignee <person> --body "..." | --body-file - --source-link URL --idempotency-key K]
 atrium tasks update <key> --expect-title "<part of its title>" [--status done | --status-option "In review" --priority low --due YYYY-MM-DD | --clear-due --title "..." --assignee <person>]
 atrium tasks update <key> --set Estimate=3 --set 'Tags=["UX"]' --unset Sprint   # other properties by name
 atrium tasks update <key> --append "- [ ] Follow up with Sam"                   # add to the page body
 atrium tasks update <key> --body-file body.md --body-version <version>         # replace the body (only if editable)
 atrium tasks update <key> --project <id>        # move it (only where its database has project_field)
 atrium tasks list --parent <key> [--include-done]   # a parent task's subtasks, in order (also --size quick, --top-level)
-atrium tasks create --title "..." --parent <key> [--size quick]   # a subtask: goes in its parent's database and project
+atrium tasks create --title "..." --parent <key> --status todo [--size quick]   # a subtask: goes in its parent's database and project
 atrium tasks update <key> --size session | --clear-size          # quick (<30 min), session (1-3 h), feature (several sessions)
 atrium tasks update <key> --parent <key> | --no-parent           # make it a subtask, or take it out
 atrium tasks update <key> --subtasks K1,K2,K3                    # reorder: the whole list, in order
 atrium tasks list --project <id> --blocked | --ready              # blocked by an open task, or nothing open blocks it
-atrium tasks create --title "..." --project <id> --blocked-by K1,K2   # it waits until those are done
-atrium tasks create --title "..." --project <id> --blocks K3           # K3 waits for the new task
+atrium tasks create --title "..." --project <id> --status todo --blocked-by K1,K2   # it waits until those are done
+atrium tasks create --title "..." --project <id> --status todo --blocks K3           # K3 waits for the new task
 atrium tasks update <key> --add-blocker K | --remove-blocker K | --no-blockers   # or --blocked-by K1,K2 for the whole list
 atrium tasks delete <key> --expect-title "<part of its title>"   # to Notion's trash; prefer --status done or cancelled
-atrium inbox add task --title "..." --body "why" [--project <id> --source-key K]   # a task the user did NOT ask for
+atrium inbox add task --title "..." --status todo --body "why" [--project <id> --source-key K]   # a task the user did NOT ask for
 atrium inbox add change <key> --due YYYY-MM-DD [--priority high --status done]     # a change they did not ask for
 atrium inbox add event --title "..." --calendar <ref> --start ...                  # a calendar entry they did not ask for
 atrium inbox list --format table               # what already waits for the user (check before adding)
@@ -197,6 +197,16 @@ need updating or are out of date:
   pass the same `--idempotency-key` so nothing is written twice.
 - Pass `--source-link` when the task came from somewhere: a PR, an issue,
   a document URL.
+- Every task has a status. Give one whenever you create a task or add one
+  to the Inbox: `--status todo` for something not started yet,
+  `in_progress`, `blocked`, `done` or `cancelled` when that is what it is,
+  or `--status-option` with one of the database's own. Pick it from what
+  the user said; if it isn't clear (is it started? waiting on someone?),
+  ask them rather than guess. The hub refuses a task without one (exit 2).
+- A task made in Notion may have no status: `tasks review` flags it
+  `no_status`, and any change to it must give one too (`--status`), so ask
+  the user which when you can't tell. Offer to set the missing ones when
+  you review a project.
 - Statuses: a database's own options (`In review`, `Waiting`) are in
   `atrium projects` under `statuses`. Use `--status-option` with one of
   them when the user names it, `--status` for the plain meaning (`done`).

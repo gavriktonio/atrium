@@ -672,6 +672,12 @@ impl TaskMapper {
         &self.container
     }
 
+    /// Whether tasks here have a status Atrium writes (`status` is mapped
+    /// and writable): then a new task must be given one.
+    pub fn writes_status(&self) -> bool {
+        self.status.as_ref().is_some_and(|b| b.writable().is_ok())
+    }
+
     /// Whether tasks here can be given a size (`size` is mapped and
     /// writable).
     pub fn writes_size(&self) -> bool {
@@ -909,12 +915,18 @@ impl TaskMapper {
     // ---- write ----
 
     /// Properties for `POST /v1/pages` from a draft. Fields left `None` are
-    /// not sent, so Notion applies its defaults.
+    /// not sent, so Notion applies its defaults; the status is the
+    /// exception: a task always has one where the status is written.
     pub fn draft_properties(
         &self,
         draft: &TaskDraft,
         dir: &Directory,
     ) -> Result<Map<String, Value>> {
+        if self.writes_status() && draft.status.is_none() && draft.status_option.is_none() {
+            return Err(Error::Mapping(
+                "a task needs a status: give status or status_option".into(),
+            ));
+        }
         let mut props = Map::new();
         let title = self
             .title
@@ -1885,13 +1897,24 @@ passthrough: ["State"]
     }
 
     #[test]
-    fn minimal_draft_only_sets_title() {
+    fn minimal_draft_only_sets_title_and_status() {
+        let draft = TaskDraft {
+            title: "Just a title".into(),
+            status: Some(TaskStatus::Todo),
+            ..TaskDraft::default()
+        };
+        let props = mapper().draft_properties(&draft, &directory()).unwrap();
+        assert_eq!(props.keys().collect::<Vec<_>>(), ["Name", "Stage"]);
+    }
+
+    #[test]
+    fn a_draft_without_a_status_is_refused() {
         let draft = TaskDraft {
             title: "Just a title".into(),
             ..TaskDraft::default()
         };
-        let props = mapper().draft_properties(&draft, &directory()).unwrap();
-        assert_eq!(props.keys().collect::<Vec<_>>(), ["Name"]);
+        let err = mapper().draft_properties(&draft, &directory()).unwrap_err();
+        assert!(err.to_string().contains("needs a status"), "{err}");
     }
 
     #[test]
@@ -2461,6 +2484,7 @@ fields:
             title: "Pack".into(),
             size: Some(TaskSize::Session),
             parent: Some(KID1.into()),
+            status: Some(TaskStatus::Todo),
             ..Default::default()
         };
         let props = m.draft_properties(&draft, &dir).unwrap();
@@ -2563,6 +2587,7 @@ fields:
         let draft = TaskDraft {
             title: "Get the OAuth client".into(),
             blocking: vec![KID2.into()],
+            status: Some(TaskStatus::Todo),
             ..Default::default()
         };
         let props = m.draft_properties(&draft, &dir).unwrap();
@@ -2632,6 +2657,7 @@ fields:
         let draft = TaskDraft {
             title: "Ship".into(),
             blocked_by: vec![KID1.into()],
+            status: Some(TaskStatus::Todo),
             ..Default::default()
         };
         let props = m.draft_properties(&draft, &dir).unwrap();
