@@ -15,6 +15,9 @@
 //! - `actions/*.json`: status-icon taps, written by the widget and taken
 //!   by the app ([`Widget::take_actions`]), which makes them queued writes
 //!   like any other change ([`Widget::step`]).
+//! - `held.json`: the tasks finished from the widget that keep their place
+//!   for a while ([`HOLD`]), so a second tap takes one back even after the
+//!   app stopped in between (Android's background refresh, [`refresh`]).
 //!
 //! The rules mirror `ui/app/today.js` and `ui/app/model.js`: which tasks are
 //! overdue, due today, in progress or up next, their order, the project
@@ -32,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::prefs::Prefs;
+use crate::prefs::{Prefs, PrefsStore};
 use crate::views::{ViewData, ViewKey};
 use crate::{Connection, Dashboard};
 
@@ -227,7 +230,7 @@ pub struct Action {
 }
 
 /// A task finished from the widget, kept in place for [`HOLD`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Held {
     pub was: TaskStatus,
     /// The database's own name for the old status, to restore it exactly.
@@ -954,9 +957,13 @@ pub enum Written {
 
 impl Widget {
     pub fn new(dir: PathBuf) -> Self {
+        let held = std::fs::read(dir.join("held.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         Self {
             dir,
-            held: Mutex::new(HashMap::new()),
+            held: Mutex::new(held),
             last: Mutex::new(None),
         }
     }
@@ -969,10 +976,34 @@ impl Widget {
         self.dir.join("actions")
     }
 
+    /// Keeps the holds in `held.json`, for the next app (or background
+    /// refresh) that runs.
+    fn save_held(&self, held: &HashMap<String, Held>) {
+        let path = self.dir.join("held.json");
+        let saved = if held.is_empty() {
+            std::fs::remove_file(&path).or_else(|e| match e.kind() {
+                io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e),
+            })
+        } else {
+            let tmp = self.dir.join("held.json.tmp");
+            std::fs::create_dir_all(&self.dir)
+                .and_then(|()| std::fs::write(&tmp, serde_json::to_vec(held)?))
+                .and_then(|()| std::fs::rename(&tmp, &path))
+        };
+        if let Err(e) = saved {
+            tracing::warn!(error = %e, "cannot keep the widget's finished tasks");
+        }
+    }
+
     /// Builds the snapshot now, dropping holds that ran out.
     pub fn snapshot(&self, input: &Input, now: DateTime<Utc>) -> Snapshot {
         let mut held = self.held.lock().expect("held lock");
+        let before = held.len();
         held.retain(|_, h| h.until > now);
+        if held.len() != before {
+            self.save_held(&held);
+        }
         build(input, &held, now)
     }
 
@@ -1076,13 +1107,14 @@ impl Widget {
                 },
             };
             held.remove(task_ref);
+            self.save_held(&held);
             return Some(change);
         }
         let t = live?;
         if !t.writable || !t.subtasks.is_empty() {
             return None;
         }
-        held.remove(task_ref);
+        let was_held = held.remove(task_ref).is_some();
         let to = step_of(t.status.clone());
         if to == TaskStatus::Done {
             held.insert(
@@ -1095,6 +1127,9 @@ impl Widget {
                 },
             );
         }
+        if was_held || to == TaskStatus::Done {
+            self.save_held(&held);
+        }
         Some(UpdateTaskRequest {
             status: Some(to),
             ..UpdateTaskRequest::default()
@@ -1103,8 +1138,106 @@ impl Widget {
 
     /// A step the hub refused: the task no longer keeps its place.
     pub fn forget(&self, task_ref: &str) {
-        self.held.lock().expect("held lock").remove(task_ref);
+        let mut held = self.held.lock().expect("held lock");
+        if held.remove(task_ref).is_some() {
+            self.save_held(&held);
+        }
     }
+
+    /// One turn of keeping the widget current: takes its taps (with
+    /// `take`) as the dashboard's writes and a filter chosen on it into the
+    /// preferences, then writes the snapshot.
+    pub fn update(
+        &self,
+        dash: &Dashboard,
+        store: &dyn PrefsStore,
+        take: bool,
+        now: DateTime<Utc>,
+    ) -> Update {
+        let mut sends = Vec::new();
+        if take {
+            let taken = self.take_actions();
+            if !taken.is_empty() {
+                sends = apply_actions(self, dash, &taken);
+            }
+        }
+        let mut input = Input::from_dashboard(dash, store.load(), &dash.connection());
+        let choice = self.choice();
+        let mut prefs = input.prefs.clone();
+        let mut saved = None;
+        if let Some((c, _)) = &choice
+            && apply_choice(&input, &mut prefs, c)
+        {
+            match store.save(prefs) {
+                Ok(p) => {
+                    input.prefs = p.clone();
+                    saved = Some(p);
+                }
+                Err(e) => tracing::warn!(error = %e, "cannot save the widget's filter"),
+            }
+        }
+        let snapshot = self.snapshot(&input, now);
+        let written = self.write(&snapshot);
+        if let (Some((_, read)), Ok(_)) = (&choice, &written) {
+            self.settle_choice(read);
+        }
+        Update {
+            sends,
+            saved,
+            snapshot,
+            written,
+        }
+    }
+}
+
+/// What [`Widget::update`] did.
+#[derive(Debug)]
+pub struct Update {
+    /// The widget's taps, as writes begun: send each with
+    /// [`Dashboard::send`].
+    pub sends: Vec<Uuid>,
+    /// The preferences, when a filter chosen on the widget changed them.
+    pub saved: Option<Prefs>,
+    pub snapshot: Snapshot,
+    pub written: io::Result<Written>,
+}
+
+/// The views a background refresh fetches: what the snapshot is built from.
+pub const VIEWS: [ViewKey; 3] = [ViewKey::Today, ViewKey::Tasks, ViewKey::Projects];
+
+/// Sends the writes waiting (the queue's and `sends`), then fetches
+/// [`VIEWS`] from the hub; stops once the hub is out of reach.
+pub async fn sync(dash: &Dashboard, sends: Vec<Uuid>) {
+    for id in sends {
+        dash.send(id).await;
+    }
+    dash.flush().await;
+    for k in VIEWS {
+        if let Err(e) = dash.refresh(&k).await {
+            tracing::debug!(view = k.name(), error = %e, "widget refresh failed");
+            if dash.connection().reachable == Some(false) {
+                return;
+            }
+        }
+    }
+}
+
+/// Brings the widget up to date while the app's window is not running
+/// (Android's background refresh, ADR 0038): takes the taps and the filter
+/// waiting on the widget and shows them, sends them with the writes
+/// queued, fetches what the widget shows and writes the snapshot again.
+pub async fn refresh(widget: &Widget, dash: &Dashboard, store: &dyn PrefsStore) -> Update {
+    let first = widget.update(dash, store, true, Utc::now());
+    sync(dash, first.sends).await;
+    let last = widget.update(dash, store, true, Utc::now());
+    if last.sends.is_empty() {
+        return last;
+    }
+    // Tapped while it ran.
+    for id in last.sends {
+        dash.send(id).await;
+    }
+    widget.update(dash, store, false, Utc::now())
 }
 
 /// Applies the widget's taps through the dashboard's queued writes (shown
@@ -1669,6 +1802,124 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("app:test:")
+        );
+    }
+
+    #[test]
+    fn a_task_done_from_the_widget_keeps_its_place_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = t("a", Some(TODAY), None, TaskStatus::InProgress);
+        let w = Widget::new(dir.path().join("widget"));
+        assert_eq!(
+            w.step(std::slice::from_ref(&a), "a", now()).unwrap().status,
+            Some(TaskStatus::Done)
+        );
+        drop(w);
+        // The next app, or background refresh, still holds it and takes it back.
+        let w = Widget::new(dir.path().join("widget"));
+        assert!(mine(&w.snapshot(&input(Vec::new()), now())).rows[0].done_here);
+        assert_eq!(
+            w.step(&[], "a", now()).unwrap().status,
+            Some(TaskStatus::InProgress)
+        );
+        assert!(!w.dir().join("held.json").exists());
+        assert!(
+            Widget::new(dir.path().join("widget"))
+                .step(&[], "a", now())
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_background_refresh_sends_the_taps_and_fetches_what_the_widget_shows() {
+        use crate::{FilePrefs, HubClient, SharedClient, Sink, Store, WriteQueue};
+        use std::sync::Arc;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        struct Quiet;
+        impl Sink for Quiet {
+            fn views_changed(&self, _: &[ViewKey]) {}
+            fn write_settled(&self, _: &crate::Settled) {}
+            fn connection_changed(&self, _: &Connection) {}
+        }
+        let server = MockServer::start().await;
+        let a = t("notion:work:d1:a", Some(TODAY), None, TaskStatus::Todo);
+        Mock::given(method("GET"))
+            .and(path("/v1/today"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "date": TODAY, "timezone": "UTC", "me": "me", "tasks": [a],
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/inbox"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(directory()))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/v1/tasks/notion:work:d1:a"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "status": "queued", "outbox_id": 7 })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let dash = || {
+            let client = HubClient::new(&server.uri(), "t", std::time::Duration::from_secs(5));
+            Dashboard::new(
+                Arc::new(SharedClient::new(Some(server.uri()), Some(client))),
+                Store::open(&dir.path().join("cache")).unwrap(),
+                WriteQueue::open(&dir.path().join("writes")).unwrap(),
+                "test",
+                Arc::new(Quiet),
+            )
+        };
+        // What the app cached and the widget showed before it stopped.
+        dash().refresh(&ViewKey::Today).await.unwrap();
+
+        // Tapped and filtered on the widget while the app was not running.
+        let widget = dir.path().join("widget");
+        std::fs::create_dir_all(widget.join("actions")).unwrap();
+        std::fs::write(
+            widget.join("actions/1.json"),
+            r#"{"ref":"notion:work:d1:a"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            widget.join("state.json"),
+            r#"{"filter":"all","scope":"everyone"}"#,
+        )
+        .unwrap();
+
+        let w = Widget::new(widget.clone());
+        let prefs = FilePrefs::new(dir.path().join("prefs.json"));
+        let update = refresh(&w, &dash(), &prefs).await;
+        assert!(update.written.is_ok());
+        assert!(update.sends.is_empty(), "nothing tapped while it ran");
+
+        let sent = server.received_requests().await.unwrap();
+        let patch = sent.iter().find(|r| r.method.as_str() == "PATCH").unwrap();
+        let body: Value = serde_json::from_slice(&patch.body).unwrap();
+        assert_eq!(body["status"], "in_progress");
+        assert!(sent.iter().any(|r| r.url.path() == "/v1/projects"));
+        assert!(w.take_actions().is_empty());
+        assert!(w.choice().is_none(), "the filter was taken");
+        assert_eq!(prefs.load().ui["todayScope"], json!("all"));
+        let file: Value =
+            serde_json::from_slice(&std::fs::read(widget.join("today.json")).unwrap()).unwrap();
+        assert_eq!(file["scope"], "everyone");
+        assert_eq!(
+            file["boards"]["all|everyone"]["rows"][0]["ref"],
+            "notion:work:d1:a"
         );
     }
 

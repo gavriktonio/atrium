@@ -1,6 +1,6 @@
 # 0027: The Today widget
 
-Status: Accepted (2026-11-13), builds on 0013, 0018 and 0022
+Status: Accepted (2026-11-13), builds on 0013, 0018 and 0022, amended by 0038
 
 ## Context
 
@@ -97,7 +97,8 @@ Intents metadata cannot be extracted at build time.
 - The widget is as current as the app: while the app is not running, it
   shows the last snapshot, and after 30 minutes without the hub it says
   "as of HH:MM". Taps made while the app is closed are taken when it
-  starts.
+  starts. (On Android, ADR 0038 adds a background refresh every 15
+  minutes, which also takes those taps.)
 - The rules exist twice, in JavaScript for the window and in Rust for the
   widget. The Rust copy has tests; a change to Today's rules must change
   both.

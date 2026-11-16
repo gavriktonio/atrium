@@ -521,9 +521,9 @@ def extra_items():
                                 "end": f"{day(4)}T11:00:00+00:00", "attendees": []},
                      "source": EMAIL, "source_key": "email:personal:m-lease", "guesses": [], "state": "ready",
                      "added_by": "rules", "created_at": now()}
-        # Two meeting notes: yesterday's standup, matched to its entry, and
-        # a call no calendar has.
-        standup = next(m for m in MEETINGS.values() if m["title"] == "Northwind standup" and m["start"] == at(-1, 9, 30))
+        # Two meeting notes: yesterday's standup, matched to its entry (none
+        # on a weekend), and a call no calendar has.
+        standup = next((m for m in MEETINGS.values() if m["title"] == "Northwind standup" and m["start"] == at(-1, 9, 30)), None)
         for note_id, title, start, meeting in (
             ("note-2", "Northwind standup", at(-1, 9, 31), standup),
             ("note-3", "Call with the plumber", at(-1, 17, 0), None),

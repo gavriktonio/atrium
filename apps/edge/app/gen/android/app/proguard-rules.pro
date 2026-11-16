@@ -28,8 +28,9 @@
   public app.tauri.plugin.PluginManager getPluginManager();
 }
 
-# The Today widget wakes the app's Rust side over JNI: the native method
-# must keep its name (Java_dev_atrium_edge_widget_WidgetBridge_wake).
+# The Today widget wakes the app's Rust side and runs its background
+# refresh over JNI: the native methods must keep their names
+# (Java_dev_atrium_edge_widget_WidgetBridge_wake, _refresh).
 -keepclasseswithmembernames class dev.atrium.edge.widget.WidgetBridge {
   native <methods>;
 }

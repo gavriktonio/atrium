@@ -131,7 +131,14 @@ connect" until the app has run once paired and written its snapshot.
 - To see what it reads: `adb shell run-as dev.atrium.edge cat widget/today.json`
   (a debug build; it holds real task titles). Taps not yet taken are in
   `widget/actions/`, a filter chosen on the widget in `widget/state.json`.
-- Its log: `adb logcat -s AtriumWidget`.
+- Its log: `adb logcat -s AtriumWidget Atrium` (`Atrium` is Rust's log from
+  a background refresh).
+- The background refresh (ADR 0038) is the WorkManager job `RefreshWorker`,
+  every 15 minutes; `adb shell dumpsys jobscheduler | grep dev.atrium.edge`
+  shows when it runs next. WorkManager skips a periodic run forced early
+  with `cmd jobscheduler run`, so to try it at once, stop the app
+  (`adb shell am kill dev.atrium.edge` from the home screen) and tap a
+  status icon on the widget: that asks for a run right away.
 - After changing the layouts, remove the widget and add it again if the
   launcher keeps the old views.
 
@@ -163,8 +170,9 @@ It signs with the release key from the repository secrets
 keystore, because an APK signed with another key will not install over it.
 Pair the phone with a QR code from `token create --qr`. On the emulator,
 run the fake hub on the host and pair with
-`adb shell am start -a android.intent.action.VIEW -d 'atrium://pair?hub=http%3A%2F%2F10.0.2.2%3A7411&token=dev'`
-(10.0.2.2 is the host as the emulator sees it).
+`adb shell "am start -a android.intent.action.VIEW -d 'atrium://pair?hub=http%3A%2F%2F10.0.2.2%3A7411&token=dev'"`
+(10.0.2.2 is the host as the emulator sees it; the outer quotes keep the
+phone's shell from cutting the link at `&`).
 
 ## Develop
 ```sh

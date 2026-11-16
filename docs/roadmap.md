@@ -153,6 +153,7 @@ PWA ([ADR 0013](adr/0013-dashboard-in-the-app.md)).
   - [x] Hand off an item with a comment, here or on another machine (`inbox.handoff.request`)
 - [ ] Windows build of the app
 - [x] The Today widget on macOS and Android ([ADR 0027](adr/0027-today-widget.md)): the day beside the tasks that matter now, a tap steps a task, one filter shared with the window
+- [x] The Android widget refreshes in the background every 15 minutes and sends its taps without the app ([ADR 0038](adr/0038-android-widget-background-refresh.md))
 - [ ] Later: Android share target, push notifications (needs an ADR)
 
 ## M7: Migrate from Hermes

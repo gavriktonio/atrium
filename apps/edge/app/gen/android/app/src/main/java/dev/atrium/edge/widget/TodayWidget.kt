@@ -1,15 +1,16 @@
 // The Today widget on Android (ADR 0027): the day beside the tasks that
 // matter now, from the snapshot the app's Rust side writes (Model.kt). It
 // is drawn again when Rust writes `widget/reload` (WidgetBridge.watch),
-// after a tap here, when it is resized, and at the next entry's start or
-// end (an inexact alarm), so entries that ended and "as of" stay right
-// while the app is not running.
+// after a tap here, when it is resized, at the next entry's start or end
+// (an inexact alarm), and after each background refresh (RefreshWorker,
+// every 15 minutes: ADR 0038), so it stays current while the app is not
+// running.
 //
 // Taps: a status icon writes the tap for the app and draws it at once; the
 // chips write the filter the same way; a row opens its task in the app;
-// anywhere else opens Today. Rust takes the files when it runs: at once
-// when its library is loaded in this process (WidgetBridge.tell), else
-// when the app next starts.
+// anywhere else opens Today. Rust takes the files: at once when the app
+// runs in this process (WidgetBridge.tell), else in a background refresh
+// asked for right away.
 
 package dev.atrium.edge.widget
 
@@ -29,6 +30,7 @@ import android.util.Log
 class TodayWidget : AppWidgetProvider() {
   override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
     draw(ctx, mgr, ids)
+    RefreshWorker.schedule(ctx)
   }
 
   override fun onAppWidgetOptionsChanged(ctx: Context, mgr: AppWidgetManager, id: Int, options: Bundle) {
@@ -37,6 +39,7 @@ class TodayWidget : AppWidgetProvider() {
 
   override fun onDisabled(ctx: Context) {
     ctx.getSystemService(AlarmManager::class.java)?.cancel(tick(ctx))
+    RefreshWorker.cancel(ctx)
   }
 
   override fun onReceive(ctx: Context, intent: Intent) {
@@ -59,7 +62,8 @@ class TodayWidget : AppWidgetProvider() {
     }
   }
 
-  /** Writes a tap or a filter, draws it at once and wakes the app. */
+  /** Writes a tap or a filter, draws it at once and wakes the app, or
+   *  asks for a background refresh to take it. */
   private fun changed(ctx: Context, write: () -> Unit) {
     try {
       write()
@@ -73,6 +77,8 @@ class TodayWidget : AppWidgetProvider() {
       // running while the app makes the change and sends it to the hub.
       val pending = goAsync()
       Handler(Looper.getMainLooper()).postDelayed({ pending.finish() }, SEND_MS)
+    } else {
+      RefreshWorker.now(ctx)
     }
   }
 
@@ -86,8 +92,8 @@ class TodayWidget : AppWidgetProvider() {
     /** How long a tap keeps the process awake for the app to send it. */
     private const val SEND_MS = 6_000L
 
-    /** At least this often while entries are left: "as of" and the 30-minute
-     *  update cover the rest. */
+    /** At least this often while entries are left: "as of" and the
+     *  background refresh cover the rest. */
     private const val MAX_WAIT_S = 30 * 60L
 
     /** Draws every Today widget again. Any thread. */
