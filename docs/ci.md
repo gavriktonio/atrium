@@ -100,5 +100,8 @@ for what a push changes:
 
 Before the Rust checks it runs `cargo clean` once `target/` passes 25 GB
 (`ATRIUM_TARGET_MAX_GB`), since stale builds pile up there; the next build is
-then a full one. It checks the working tree, so commit or stash first. `git push --no-verify`
+then a full one. It also unsets the `GIT_*` variables git sets for hooks
+(`GIT_DIR`, `GIT_INDEX_FILE` and the like), so tests that run git in temp
+dirs can't act on the repository being pushed (the edge app's commands
+drop them as well). It checks the working tree, so commit or stash first. `git push --no-verify`
 skips it; `.githooks/pre-push </dev/null` runs every check by hand.
