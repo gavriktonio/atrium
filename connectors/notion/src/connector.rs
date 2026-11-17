@@ -133,6 +133,8 @@ pub struct NotionConnector {
     mappings: BTreeMap<Key, Mapping>,
     mappers: Mutex<HashMap<Key, Arc<TaskMapper>>>,
     event_mappers: Mutex<HashMap<Key, Arc<EventMapper>>>,
+    /// Calendar → the series database its entries can link to (ADR 0039).
+    series_links: BTreeMap<Key, String>,
     directory: RwLock<Directory>,
     options: NotionOptions,
     store: Arc<dyn IdempotencyStore>,
@@ -250,6 +252,7 @@ impl NotionConnector {
             mappings: BTreeMap::new(),
             mappers: Mutex::new(HashMap::new()),
             event_mappers: Mutex::new(HashMap::new()),
+            series_links: BTreeMap::new(),
             directory: RwLock::new(Directory::default()),
             options,
             store: Arc::new(MemoryIdempotencyStore::default()),
@@ -357,12 +360,19 @@ impl NotionConnector {
         Ok(n)
     }
 
+    /// Entries of `calendar` link to their series in the database
+    /// `series_data_source` through the calendar's relation to it.
+    pub fn link_series(&mut self, calendar: &ContainerRef, series_data_source: &str) {
+        self.series_links
+            .insert(key_of(calendar), normalize_id(series_data_source));
+    }
+
     /// People and projects used to resolve assignees and relations.
     pub fn set_directory(&self, dir: Directory) {
         *self.directory.write().expect("directory lock") = dir;
     }
 
-    fn directory(&self) -> Directory {
+    pub fn directory(&self) -> Directory {
         self.directory.read().expect("directory lock").clone()
     }
 
@@ -469,7 +479,10 @@ impl NotionConnector {
                 .map_err(|_| Error::Config(format!("unknown time zone {z:?}")))?,
             None => chrono_tz::UTC,
         };
-        let mapper = EventMapper::new(canonical, mapping, Schema::from_data_source(&ds), tz)?;
+        let mut mapper = EventMapper::new(canonical, mapping, Schema::from_data_source(&ds), tz)?;
+        if let Some(series) = self.series_links.get(&key) {
+            mapper.link_series(series);
+        }
         for w in mapper.warnings() {
             tracing::warn!(source = %mapping.source, "mapping: {w}");
         }
@@ -1113,6 +1126,86 @@ impl NotionConnector {
             .update_page(&source.external_id, &json!({ "in_trash": true }))
             .await
         {
+            Ok(_) | Err(NotionError::Api { status: 404, .. }) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // ---- Control databases and occurrence pages (ADR 0039) ----
+
+    /// A control database's schema and every live page in it.
+    pub async fn control_pages(&self, container: &ContainerRef) -> Result<(Schema, Vec<Page>)> {
+        let client = self.client(&container.account)?;
+        let ds = client.retrieve_data_source(&container.container_id).await?;
+        let schema = Schema::from_data_source(&ds);
+        let pages = client
+            .query_data_source_all(&schema.data_source_id, &Query::default())
+            .await?;
+        let live = pages.into_iter().filter(|p| !p.is_trashed()).collect();
+        Ok((schema, self.complete_all(client, live).await?))
+    }
+
+    /// A page; None when it is gone, trashed or not shared.
+    pub async fn page(&self, account: &str, id: &str) -> Result<Option<Page>> {
+        let client = self.client(account)?;
+        match client.retrieve_page(id).await {
+            Ok(p) if p.is_trashed() => Ok(None),
+            Ok(p) => Ok(Some(self.complete(client, p).await?)),
+            Err(NotionError::Api {
+                status: 404 | 403, ..
+            }) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Creates a page in the calendar `target` with `properties`, once per
+    /// idempotency key (like [`Self::create_event`]).
+    pub async fn create_page_with(
+        &self,
+        target: &ContainerRef,
+        title: &str,
+        properties: &serde_json::Map<String, Value>,
+        idempotency_key: &str,
+    ) -> Result<Page> {
+        self.ensure_writable(&target.account)?;
+        let mapper = self.event_mapper(target).await?;
+        let scoped = scoped_key(target, idempotency_key);
+        let lock = self.key_lock(&scoped);
+        let result = {
+            let _guard = lock.lock().await;
+            let new = NewPage {
+                schema: mapper.schema(),
+                title,
+                properties: &|| Ok(properties.clone()),
+                children: Vec::new(),
+            };
+            self.create_page_locked(target, new, idempotency_key, &scoped)
+                .await
+        };
+        self.release_key_lock(&scoped, lock);
+        result
+    }
+
+    /// Sets properties of a page in `account`.
+    pub async fn update_properties(
+        &self,
+        account: &str,
+        id: &str,
+        properties: &serde_json::Map<String, Value>,
+    ) -> Result<Page> {
+        self.ensure_writable(account)?;
+        let client = self.client(account)?;
+        let page = client
+            .update_page(id, &json!({ "properties": properties }))
+            .await?;
+        self.complete(client, page).await
+    }
+
+    /// Moves a page in `account` to the trash; one already gone counts.
+    pub async fn trash_page(&self, account: &str, id: &str) -> Result<()> {
+        self.ensure_writable(account)?;
+        let client = self.client(account)?;
+        match client.update_page(id, &json!({ "in_trash": true })).await {
             Ok(_) | Err(NotionError::Api { status: 404, .. }) => Ok(()),
             Err(e) => Err(e.into()),
         }

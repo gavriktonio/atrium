@@ -221,6 +221,10 @@ pub struct Event {
     pub location: Option<String>,
     pub url: Option<String>,
     pub updated_at: DateTime<Utc>,
+    /// The ref of the recurring series this entry is an occurrence of
+    /// (a row of a Recurring events database, ADR 0039).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
     #[serde(default)]
     pub extra: Map<String, Value>,
 }

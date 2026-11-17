@@ -1127,8 +1127,12 @@ export interface components {
         CalendarStatus: {
             /** @description Calendars the caller may read. */
             calendars: components["schemas"]["CalendarInfo"][];
+            /** @description Outgoing connections of the accounts the caller may read. */
+            connections?: components["schemas"]["ConnectionInfo"][];
             /** @description Shown to callers that may read every account it projects. */
             projection?: components["schemas"]["ProjectionInfo"] | null;
+            /** @description Recurring series of the accounts the caller may read. */
+            series?: components["schemas"]["SeriesInfo"][];
             /** @description The hub's IANA time zone. */
             timezone: string;
         };
@@ -1176,6 +1180,41 @@ export interface components {
              * @default null
              */
             action: components["schemas"]["Action"] | null;
+        };
+        /**
+         * @description One outgoing calendar connection in [`CalendarStatus`] (ADR 0039): a
+         *     row of a Calendar connections database, or the config's projection.
+         */
+        ConnectionInfo: {
+            /** @description The Notion account whose calendars it sends. */
+            account: string;
+            /** Format: date-time */
+            checked_at?: string | null;
+            /**
+             * Format: uint
+             * @description Entries removed from this calendar only, by its owner.
+             */
+            excluded: number;
+            /** Format: uint */
+            failed: number;
+            /** @description `config` for the hub config's projection, else the row's ref. */
+            id: string;
+            name: string;
+            /** @description What is wrong with the row or the calendar, if anything. */
+            problem?: string | null;
+            /** @description `google` or `link` (a subscribe link). */
+            provider: string;
+            /** Format: uint */
+            queued: number;
+            /**
+             * Format: uint
+             * @description Entries in the calendar now (sent, for Google).
+             */
+            sent: number;
+            /** @description The target calendar's ref (Google), or the subscribe link. */
+            target?: string | null;
+            /** @description Edits made in the calendar are written back to Notion. */
+            two_way: boolean;
         };
         /**
          * @description A container that holds entities in a source system,
@@ -2002,6 +2041,12 @@ export interface components {
              *     this occurrence only.
              */
             repeats?: boolean;
+            /**
+             * @description The recurring series (a row of a Recurring events database) this
+             *     entry is an occurrence of. Changing the entry changes this
+             *     occurrence only; the series is edited in Notion (ADR 0039).
+             */
+            series?: string | null;
             /** Format: date-time */
             start: string;
             /**
@@ -2420,6 +2465,28 @@ export interface components {
         SearchResponse: {
             /** @description Best first. */
             hits: components["schemas"]["SearchHit"][];
+        };
+        /** @description One recurring series in [`CalendarStatus`] (ADR 0039). */
+        SeriesInfo: {
+            account: string;
+            /** @description The calendar its occurrences go to. */
+            calendar: string;
+            problem?: string | null;
+            /** @description The series row's ref. */
+            ref: string;
+            /**
+             * Format: uint
+             * @description Occurrences someone removed (never made again).
+             */
+            removed: number;
+            /** @description The rule in RFC 5545 form, e.g. `FREQ=WEEKLY;BYDAY=MO`. */
+            rule?: string | null;
+            title: string;
+            /**
+             * Format: uint
+             * @description Future occurrences in Notion.
+             */
+            upcoming: number;
         };
         /** @description `POST /v1/inbox/skipped`. */
         SkipEmailRequest: {

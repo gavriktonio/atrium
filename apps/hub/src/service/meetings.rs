@@ -228,6 +228,16 @@ pub fn calendar_status(api: &Api, p: &Principal) -> Result<CalendarStatus> {
         } else {
             None
         },
+        connections: cals
+            .connection_infos()?
+            .into_iter()
+            .filter(|c| accounts.contains(&c.account))
+            .collect(),
+        series: cals
+            .series_infos()
+            .into_iter()
+            .filter(|s| accounts.contains(&s.account))
+            .collect(),
         timezone: api.timezone.name().to_owned(),
     })
 }
@@ -354,7 +364,7 @@ async fn write(
 ) -> Result<MeetingWriteResult> {
     let (cals, actor, action) = (api.calendars.clone(), p.name.clone(), w.action());
     let target = match &w {
-        CalendarWrite::Create { draft } => draft.target.clone(),
+        CalendarWrite::Create { draft, .. } => draft.target.clone(),
         CalendarWrite::Update { event, .. }
         | CalendarWrite::Delete { event }
         | CalendarWrite::AddSection { event, .. } => Some(event.container.clone()),
@@ -463,7 +473,7 @@ pub async fn create_meeting(
         body: req.body,
     };
     let key = write_key(p, req.idempotency_key.as_deref())?;
-    write(api, p, CalendarWrite::Create { draft }, key).await
+    write(api, p, CalendarWrite::Create { draft, adopt: None }, key).await
 }
 
 /// The entry `r` names, if the caller may change it.

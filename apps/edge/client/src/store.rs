@@ -494,6 +494,7 @@ fn placeholder(req: &CreateMeetingRequest) -> Option<MeetingItem> {
         calendar_name: None,
         writable: false,
         repeats: false,
+        series: None,
         url: None,
         updated_at: start,
     })
@@ -791,6 +792,7 @@ mod tests {
             calendar_name: Some("TRL Calendar".into()),
             writable: true,
             repeats: false,
+            series: None,
             url: None,
             updated_at: "2026-11-01T00:00:00Z".parse().unwrap(),
         }

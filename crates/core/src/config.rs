@@ -24,6 +24,9 @@ pub struct Config {
     pub kb: Option<KbConfig>,
     /// Toggl Track entries mirrored into Notion (M7, ADR 0026).
     pub time_tracking: Option<TimeTracking>,
+    /// Recurring series and calendar connections controlled from Notion
+    /// databases, and subscribe links (ADR 0039).
+    pub calendars: Option<CalendarsConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +192,110 @@ fn default_future_days() -> u32 {
     120
 }
 
+/// Notion databases that control calendars (ADR 0039). Database and
+/// calendar refs have the mapping form `notion:<account>/<data_source_id>`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarsConfig {
+    /// How many weeks ahead occurrences of a series are made. Default 8.
+    #[serde(default = "default_horizon_weeks")]
+    pub horizon_weeks: u32,
+    /// Recurring events databases.
+    #[serde(default)]
+    pub series: Vec<SeriesDatabase>,
+    /// Calendar connections databases.
+    #[serde(default)]
+    pub connections: Vec<ConnectionsDatabase>,
+    /// Subscribe links (ICS feeds), served on their own listener.
+    pub feeds: Option<FeedsConfig>,
+}
+
+fn default_horizon_weeks() -> u32 {
+    8
+}
+
+/// A Recurring events database and the calendar its occurrences go to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeriesDatabase {
+    pub database: String,
+    /// A calendar with an `entity: events` mapping, in the same account.
+    pub calendar: String,
+}
+
+/// A Calendar connections database.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionsDatabase {
+    pub database: String,
+    /// The calendars its rows send entries from, in the same account
+    /// (empty = every calendar of the account). New events made in a
+    /// two-way calendar go to the first.
+    #[serde(default)]
+    pub calendars: Vec<String>,
+    /// The Google account (its service account) that writes to the rows'
+    /// Google calendars; it must be writable.
+    pub google: Option<String>,
+}
+
+/// Where subscribe links are served: a listener of its own that serves
+/// nothing but `GET /ics/<token>.ics`, rate limited.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedsConfig {
+    /// The feed listener, e.g. `0.0.0.0:443`. Anything but loopback or the
+    /// tailnet needs `tls`.
+    pub bind: SocketAddr,
+    /// The public base URL links start with, e.g.
+    /// `https://91-92-109-86.sslip.io`.
+    pub public_url: String,
+    pub tls: Option<FeedsTls>,
+    /// Requests per minute one address may make. Default 30.
+    #[serde(default = "default_feed_rate")]
+    pub rate_per_minute: u32,
+}
+
+fn default_feed_rate() -> u32 {
+    30
+}
+
+/// The feed listener's certificate: from Let's Encrypt, or from PEM files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedsTls {
+    /// Get the certificate from Let's Encrypt for this domain (TLS-ALPN-01:
+    /// the listener must be port 443 and reachable from the internet).
+    pub acme_domain: Option<String>,
+    /// A contact address for Let's Encrypt, e.g. `you@example.org`.
+    pub acme_contact: Option<String>,
+    /// Let's Encrypt's staging service (for trying it out).
+    #[serde(default)]
+    pub acme_staging: bool,
+    /// Or a certificate chain and its key, PEM files.
+    pub cert: Option<PathBuf>,
+    pub key: Option<PathBuf>,
+}
+
+/// Whether `addr` is reachable only from this machine or the tailnet.
+pub fn is_private_bind(addr: SocketAddr) -> bool {
+    match addr.ip() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback() || (s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0)
+        }
+    }
+}
+
+/// Splits a `notion:<account>/<data_source_id>` ref.
+pub fn parse_notion_ref(r: &str) -> Option<(&str, &str)> {
+    let (account, id) = r.strip_prefix("notion:")?.split_once('/')?;
+    (!account.is_empty() && !id.is_empty()).then_some((account, id))
+}
+
 /// Toggl Track → Notion time tracking (ADR 0026): entries, project
 /// metadata and Day/Week/Month summaries in three Notion databases.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -337,6 +444,9 @@ impl Config {
                 }
             }
         }
+        if let Some(c) = &config.calendars {
+            config.check_calendars(c)?;
+        }
         if let Some(t) = &config.time_tracking
             && !config.notion.iter().any(|n| n.id == t.notion_account)
         {
@@ -346,6 +456,104 @@ impl Config {
             )));
         }
         Ok(config)
+    }
+
+    fn check_calendars(&self, c: &CalendarsConfig) -> Result<()> {
+        let notion = |what: &str, r: &str| -> Result<String> {
+            let (account, _) = parse_notion_ref(r).ok_or_else(|| {
+                Error::Config(format!(
+                    "calendars: {what} {r:?} is not of the form notion:<account>/<data_source_id>"
+                ))
+            })?;
+            if !self.notion.iter().any(|n| n.id == account) {
+                return Err(Error::Config(format!(
+                    "calendars: {what} {r:?} names unknown notion account {account:?}"
+                )));
+            }
+            Ok(account.to_owned())
+        };
+        if !(1..=52).contains(&c.horizon_weeks) {
+            return Err(Error::Config(
+                "calendars: horizon_weeks must be between 1 and 52".into(),
+            ));
+        }
+        for s in &c.series {
+            let account = notion("series database", &s.database)?;
+            if notion("series calendar", &s.calendar)? != account {
+                return Err(Error::Config(format!(
+                    "calendars: series {:?} and its calendar are in different accounts",
+                    s.database
+                )));
+            }
+        }
+        for x in &c.connections {
+            let account = notion("connections database", &x.database)?;
+            for cal in &x.calendars {
+                if notion("connections calendar", cal)? != account {
+                    return Err(Error::Config(format!(
+                        "calendars: connections {:?} may only send calendars of account {account:?}, not {cal:?}",
+                        x.database
+                    )));
+                }
+            }
+            if let Some(g) = &x.google {
+                match self.google.iter().find(|a| &a.id == g) {
+                    None => {
+                        return Err(Error::Config(format!(
+                            "calendars: connections {:?} names unknown google account {g:?}",
+                            x.database
+                        )));
+                    }
+                    Some(a) if !a.writable => {
+                        return Err(Error::Config(format!(
+                            "calendars: google account {g:?} must be writable to write connections"
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        if let Some(f) = &c.feeds {
+            let fail = |m: &str| Err(Error::Config(format!("calendars: feeds: {m}")));
+            if f.bind == self.hub.bind {
+                return fail("feeds need their own bind address, not the hub's");
+            }
+            if !f.public_url.starts_with("https://") {
+                return fail("public_url must start with https://");
+            }
+            if !(1..=600).contains(&f.rate_per_minute) {
+                return fail("rate_per_minute must be between 1 and 600");
+            }
+            match &f.tls {
+                None if !is_private_bind(f.bind) => {
+                    return fail(
+                        "a listener on a public address needs tls (acme_domain, or cert and key)",
+                    );
+                }
+                None => {}
+                Some(t) => match (&t.acme_domain, &t.cert, &t.key) {
+                    (Some(d), None, None) => {
+                        if f.bind.port() != 443 {
+                            return fail(
+                                "Let's Encrypt (acme_domain) needs the listener on port 443",
+                            );
+                        }
+                        let host = f
+                            .public_url
+                            .trim_start_matches("https://")
+                            .split(['/', ':'])
+                            .next()
+                            .unwrap_or_default();
+                        if !host.eq_ignore_ascii_case(d) {
+                            return fail("public_url must be on the acme_domain");
+                        }
+                    }
+                    (None, Some(_), Some(_)) => {}
+                    _ => return fail("tls takes acme_domain, or cert and key"),
+                },
+            }
+        }
+        Ok(())
     }
 
     pub fn load(path: &std::path::Path) -> Result<Self> {
@@ -422,6 +630,80 @@ mod tests {
             ]
         );
         assert_eq!((p.past_days, p.future_days), (7, 120));
+    }
+
+    #[test]
+    fn calendar_databases_are_checked() {
+        let base = "hub: { bind: 127.0.0.1:7410, data_dir: d }\n\
+                    notion: [{ id: work, token_env: W }, { id: home, token_env: H }]\n\
+                    google: [{ id: g, credentials_env: K }]\n";
+        let ok = Config::from_yaml(&format!(
+            "{base}calendars: {{ series: [{{ database: notion:work/s, calendar: notion:work/c }}], connections: [{{ database: notion:work/x }}] }}\n"
+        ))
+        .unwrap();
+        assert_eq!(ok.calendars.unwrap().horizon_weeks, 8);
+        let public = Config::from_yaml(&format!(
+            "{base}calendars: {{ feeds: {{ bind: '0.0.0.0:443', public_url: 'https://91-92-109-86.sslip.io/', tls: {{ acme_domain: 91-92-109-86.sslip.io }} }} }}\n"
+        ))
+        .unwrap();
+        assert_eq!(public.calendars.unwrap().feeds.unwrap().rate_per_minute, 30);
+        assert!(is_private_bind("100.67.16.14:7411".parse().unwrap()));
+        assert!(!is_private_bind("91.92.109.86:443".parse().unwrap()));
+        assert_eq!(parse_notion_ref("notion:work/abc"), Some(("work", "abc")));
+        for (calendars, want) in [
+            (
+                "{ series: [{ database: work/s, calendar: notion:work/c }] }",
+                "not of the form",
+            ),
+            (
+                "{ series: [{ database: notion:nope/s, calendar: notion:nope/c }] }",
+                "unknown notion account",
+            ),
+            (
+                "{ series: [{ database: notion:work/s, calendar: notion:home/c }] }",
+                "different accounts",
+            ),
+            (
+                "{ connections: [{ database: notion:work/x, calendars: [notion:home/c] }] }",
+                "may only send",
+            ),
+            (
+                "{ connections: [{ database: notion:work/x, google: g }] }",
+                "must be writable",
+            ),
+            (
+                "{ connections: [{ database: notion:work/x, google: nope }] }",
+                "unknown google account",
+            ),
+            ("{ horizon_weeks: 0 }", "horizon_weeks"),
+            (
+                "{ feeds: { bind: 127.0.0.1:7410, public_url: https://x } }",
+                "own bind",
+            ),
+            (
+                "{ feeds: { bind: 127.0.0.1:7411, public_url: http://x } }",
+                "https://",
+            ),
+            (
+                "{ feeds: { bind: 0.0.0.0:443, public_url: https://x } }",
+                "needs tls",
+            ),
+            (
+                "{ feeds: { bind: 0.0.0.0:8443, public_url: https://x, tls: { acme_domain: x } } }",
+                "port 443",
+            ),
+            (
+                "{ feeds: { bind: 0.0.0.0:443, public_url: https://y, tls: { acme_domain: x } } }",
+                "on the acme_domain",
+            ),
+            (
+                "{ feeds: { bind: 0.0.0.0:443, public_url: https://x, tls: { acme_domain: x, cert: c } } }",
+                "acme_domain, or cert and key",
+            ),
+        ] {
+            let err = Config::from_yaml(&format!("{base}calendars: {calendars}\n")).unwrap_err();
+            assert!(err.to_string().contains(want), "{calendars}: {err}");
+        }
     }
 
     #[test]

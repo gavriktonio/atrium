@@ -1146,6 +1146,11 @@ pub struct MeetingItem {
     /// this occurrence only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub repeats: bool,
+    /// The recurring series (a row of a Recurring events database) this
+    /// entry is an occurrence of. Changing the entry changes this
+    /// occurrence only; the series is edited in Notion (ADR 0039).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub updated_at: DateTime<Utc>,
@@ -1175,7 +1180,9 @@ impl MeetingItem {
             calendar: database_ref(&e.source.container),
             calendar_name,
             writable,
-            repeats: e.extra.get("recurring").and_then(Value::as_bool) == Some(true),
+            repeats: e.extra.get("recurring").and_then(Value::as_bool) == Some(true)
+                || e.series.is_some(),
+            series: e.series.clone(),
             url: e.url.clone(),
             updated_at: e.updated_at,
         }
@@ -1358,6 +1365,57 @@ pub struct ProjectionInfo {
     pub checked_at: Option<DateTime<Utc>>,
 }
 
+/// One outgoing calendar connection in [`CalendarStatus`] (ADR 0039): a
+/// row of a Calendar connections database, or the config's projection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ConnectionInfo {
+    /// `config` for the hub config's projection, else the row's ref.
+    pub id: String,
+    pub name: String,
+    /// The Notion account whose calendars it sends.
+    pub account: AccountId,
+    /// `google` or `link` (a subscribe link).
+    pub provider: String,
+    /// The target calendar's ref (Google), or the subscribe link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Edits made in the calendar are written back to Notion.
+    pub two_way: bool,
+    /// Entries in the calendar now (sent, for Google).
+    pub sent: usize,
+    pub queued: usize,
+    pub failed: usize,
+    /// Entries removed from this calendar only, by its owner.
+    pub excluded: usize,
+    /// What is wrong with the row or the calendar, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    pub checked_at: Option<DateTime<Utc>>,
+}
+
+/// One recurring series in [`CalendarStatus`] (ADR 0039).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SeriesInfo {
+    /// The series row's ref.
+    #[serde(rename = "ref")]
+    pub series_ref: String,
+    pub title: String,
+    pub account: AccountId,
+    /// The calendar its occurrences go to.
+    pub calendar: String,
+    /// The rule in RFC 5545 form, e.g. `FREQ=WEEKLY;BYDAY=MO`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Future occurrences in Notion.
+    pub upcoming: usize,
+    /// Occurrences someone removed (never made again).
+    pub removed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CalendarStatus {
@@ -1365,6 +1423,12 @@ pub struct CalendarStatus {
     pub calendars: Vec<CalendarInfo>,
     /// Shown to callers that may read every account it projects.
     pub projection: Option<ProjectionInfo>,
+    /// Outgoing connections of the accounts the caller may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<ConnectionInfo>,
+    /// Recurring series of the accounts the caller may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series: Vec<SeriesInfo>,
     /// The hub's IANA time zone.
     pub timezone: String,
 }

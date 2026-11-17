@@ -190,6 +190,12 @@ need updating or are out of date:
   entry with `repeats: true` changes for that occurrence only. Set `--kind`, `--project`, `--attendee` and
   `--location` only when `atrium calendars` lists them in the calendar's
   `fields`.
+- Recurring meetings: an entry with a `series` is one occurrence of a row
+  in the Recurring events database in Notion. A meeting that should repeat,
+  or a change to every future occurrence, is made on that row in Notion,
+  not with `atrium meetings`; say so. Other people's calendars are fed
+  from the Calendar connections database (`atrium calendars` lists them
+  under `connections`).
 - Read-only databases refuse writes (exit 2): say so and offer an inbox
   item or a writable database instead.
 - A write can answer `"status": "queued"`: the hub will retry it. Tell the

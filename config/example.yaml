@@ -45,6 +45,35 @@ google:
       # past_days: 7
       # future_days: 120
 
+# Recurring series and calendar connections, controlled from Notion
+# databases (ADR 0039). Refs are notion:<account>/<data_source_id>, as in
+# mappings. Runbook: docs/deploy.md#shared-calendars.
+calendars:
+  # horizon_weeks: 8        # occurrences are made this far ahead
+  series:
+    # A Recurring events database and the calendar its occurrences go to
+    # (a calendar with an `entity: events` mapping, same account).
+    - database: notion:work/2f0e0000-0000-0000-0000-000000000003
+      calendar: notion:work/2f0e0000-0000-0000-0000-000000000002
+  connections:
+    # A Calendar connections database: each row sends entries of these
+    # calendars (default: every calendar of the account) to a Google
+    # calendar or as a subscribe link. New events made in a two-way
+    # calendar go to the first.
+    - database: notion:work/2f0e0000-0000-0000-0000-000000000004
+      calendars: [notion:work/2f0e0000-0000-0000-0000-000000000002]
+      google: personal      # the service account Google rows write with
+  # Subscribe links: a listener that serves only /ics/<token>.ics, rate
+  # limited. On a public address it needs tls: a Let's Encrypt certificate
+  # for acme_domain (the listener must be port 443), or cert and key files.
+  feeds:
+    bind: 0.0.0.0:443
+    public_url: https://91-92-109-86.sslip.io
+    tls:
+      acme_domain: 91-92-109-86.sslip.io
+      acme_contact: you@example.org
+    # rate_per_minute: 30
+
 # Gmail (M8): the personal mailbox, read-only, signed in as you with OAuth
 # (`atrium-hub gmail sign-in`). Runbook: docs/deploy.md#gmail.
 gmail:

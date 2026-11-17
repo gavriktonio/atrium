@@ -50,6 +50,14 @@ Selected text plus the text around it, the app, the window and the URL,
 sent by the edge app to `POST /v1/captures`. It becomes a suggestion.
 See [Edge app](components/edge.md).
 
+## Connection
+
+A row of a Calendar connections database in Notion (or the config's
+projection) that sends Notion calendar entries to one calendar:
+someone's Google calendar, one-way or two-way, or a subscribe link. See
+[calendars](components/calendar.md#calendar-connections) and
+[ADR 0039](adr/0039-shared-calendars.md).
+
 ## Data source
 
 Notion API 2025-09-03 term: a database contains one or more data
@@ -143,6 +151,11 @@ A calendar entry, from a Notion calendar database or a shown Google
 calendar: a meeting, time off, a deadline or something else (its `kind`).
 The API calls them `meetings` ([calendars](components/calendar.md)).
 
+## Occurrence
+
+One page a [series](#series) made in its calendar, for one date. Changing
+it changes that occurrence only; trashing it removes it for good.
+
 ## Operation
 
 One thing the hub's API can do, named `<resource>.<verb>` (`tasks.list`,
@@ -177,7 +190,9 @@ Set per AI job: `local-only` or `cloud-ok`. Every job defaults to
 ## Projection
 
 The one-way copy of Notion calendar entries into a Google calendar that
-Atrium owns. Edits made there are overwritten ([calendars](components/calendar.md#the-projection)).
+Atrium owns, set up in the hub's config. Edits made there are overwritten
+([calendars](components/calendar.md#the-projection)). It is the
+[connection](#connection) named `config`.
 
 ## Ref
 
@@ -189,6 +204,13 @@ unchanged; a task's [key](#key) works too. See [Connecting clients](clients.md#m
 
 The hub's project registry and people directory, built from Notion and
 kept in SQLite so the capture form works from the last known lists.
+
+## Series
+
+A recurring calendar entry: a row of a Recurring events database in
+Notion with a first occurrence and a rule (`Repeat`, `Until`, or an
+`RRULE`). Atrium makes its [occurrences](#occurrence) some weeks ahead
+([calendars](components/calendar.md#recurring-series)).
 
 ## Size
 
@@ -223,6 +245,12 @@ not imply read ([ADR 0010](adr/0010-api-access-and-mcp.md), [ADR 0016](adr/0016-
 A task under a [parent task](#parent-task): one of Notion's sub-items
 (`Parent item` / `Sub-items`), so always in its parent's database, kept
 in the order Notion lists them. A subtask can have subtasks of its own.
+
+## Subscribe link
+
+An ICS feed of a [connection](#connection)'s entries
+(`https://…/ics/<token>.ics`) that any calendar app can subscribe to,
+read-only. The token is the only secret.
 
 ## Suggestion
 
