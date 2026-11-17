@@ -236,6 +236,14 @@ Calendar merges the month views it shows.
   format the selection. The handle beside a block turns it into another
   type, moves, duplicates or deletes it. "Edit as Markdown" edits the text
   itself.
+- Blocks can be selected whole, as in Notion: a drag that leaves its block
+  (inside one it selects text), ⇧-click, ⇧↑/⇧↓ at a block's first or last
+  line, ⌘A twice, or the handle's Select (on a touch screen, taps then
+  grow or shrink the selection; long press still selects text). Selected
+  blocks copy and cut as Markdown (⌘C, ⌘X), are replaced by a paste, and
+  delete (⌫), nest (Tab, ⇧Tab) and duplicate (⌘D) together; ↑/↓ and ⇧↑/⇧↓
+  move and grow the selection, Enter edits it, Esc or a click elsewhere
+  leaves it. A bar under the blocks has the same actions.
 - Calendar entries are created, changed and deleted the same way
   (`dash_create_meeting`, `dash_update_meeting`, `dash_delete_meeting`): a
   new entry shows as a placeholder until the hub answers, and

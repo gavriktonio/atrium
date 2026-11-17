@@ -7,18 +7,22 @@
 // block, Backspace at its start undoes its type, then merges it, and Tab
 // nests it. A block's text is inline Markdown, shown formatted unless the
 // block has the caret; ⌘B, ⌘I, ⌘U, ⌘E, ⌘⇧S and ⌘K format the selection.
+// A drag past a block's edge selects whole blocks (so do ⇧-click, ⇧↑/⇧↓ at
+// a block's edge, ⌘A twice and the handle's Select, which on a touch
+// screen then grows by taps): they copy and cut as Markdown, and delete,
+// nest, duplicate or are pasted over together.
 
-import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { block, holds, inlineRuns, isList, isMedia, MAX_DEPTH, parse, parseTree, plainText, serialize, TEXTUAL, toTree } from "./blocks.js";
 import { shortDate } from "./format.js";
-import { ICON, StatusBox } from "./parts.js";
+import { ICON, StatusBox, TOUCH } from "./parts.js";
 
 /**
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {import("./blocks.js").Block} Block
  * @typedef {import("./blocks.js").BlockType} BlockType
  * @typedef {import("./blocks.js").Tree} Tree
- * @typedef {{ t?: BlockType, act?: "date"|"delete"|"duplicate"|"up"|"down", label: string, hint?: string, keys: string }} Item
+ * @typedef {{ t?: BlockType, act?: "date"|"select"|"delete"|"duplicate"|"up"|"down", label: string, hint?: string, keys: string }} Item
  */
 
 /** Checklist items in a Markdown body. @param {string} md */
@@ -196,6 +200,8 @@ const TYPES = [
 ];
 /** @type {Item[]} */
 const INLINE = [{ act: "date", label: "Today's date", keys: "date today now mention" }];
+/** First in the handle's menu, where a phone's screen reaches it. @type {Item} */
+const SELECT = { act: "select", label: "Select", keys: "select blocks several multiple" };
 /** @type {Item[]} */
 const ACTIONS = [
   { act: "duplicate", label: "Duplicate", keys: "duplicate copy" },
@@ -277,6 +283,33 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
   // Where to put the caret after the next render.
   const want = useRef(/** @type {{ id: number, at: number|"end", end?: number, field?: string }|null} */ (autoFocus ? { id: blocks[0].id, at: "end" } : null));
   const root = useRef(/** @type {HTMLDivElement|null} */ (null));
+  // Blocks selected whole, by id: the block the selection started from and
+  // the one it reaches (what is nested in the lower one comes along).
+  const [sel, setSel] = useState(/** @type {{ a: number, h: number }|null} */ (null));
+  // A hidden text box holds the selected blocks' Markdown while they are
+  // selected, so the keys and the clipboard (⌘C, the Edit menu) reach it.
+  const catcher = useRef(/** @type {HTMLTextAreaElement|null} */ (null));
+  const grab = useRef(false);
+  // A press the selection took (a ⇧-click, a tap that grows it): its focus and click are not the block's.
+  const took = useRef(false);
+
+  useLayoutEffect(() => {
+    const c = catcher.current;
+    if (!sel || !c) return;
+    if (grab.current) {
+      grab.current = false;
+      c.focus({ preventScroll: true });
+    }
+    if (document.activeElement === c) c.select();
+  }, [sel, blocks]);
+
+  useEffect(() => {
+    if (!sel) return;
+    /** @param {PointerEvent} e */
+    const down = (e) => !root.current?.contains(/** @type {Node} */ (e.target)) && setSel(null);
+    document.addEventListener("pointerdown", down, true);
+    return () => document.removeEventListener("pointerdown", down, true);
+  }, [!sel]);
 
   useLayoutEffect(() => {
     const w = want.current;
@@ -351,6 +384,7 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
     setMenu(null);
     let text = b.text;
     let caret = text.length;
+    if (it.act === "select") return pick(i, i);
     if (m?.mode === "slash") {
       text = text.slice(0, m.start) + text.slice(m.start + 1 + m.q.length);
       caret = m.start;
@@ -395,10 +429,170 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
     return false;
   };
 
+  // ---- blocks selected whole ----
+
+  /** The selected blocks as indices [from, to), or null. */
+  const range = (() => {
+    if (!sel) return null;
+    const a = blocks.findIndex((b) => b.id === sel.a);
+    const h = blocks.findIndex((b) => b.id === sel.h);
+    return a < 0 || h < 0 ? null : /** @type {[number, number]} */ ([Math.min(a, h), subtreeEnd(blocks, Math.max(a, h))]);
+  })();
+  const picked = range ? blocks.slice(...range) : [];
+  const pickedMd = picked.length ? serialize(fix(picked.map((b) => ({ ...b, depth: b.depth - Math.min(...picked.map((x) => x.depth)) })))) : "";
+
+  /** Selects blocks `a` to `h` (indices) whole. @param {number} a @param {number} h */
+  const pick = (a, h) => {
+    if (!sel) {
+      setCur(null);
+      setMenu(null);
+      want.current = null;
+      getSelection()?.removeAllRanges();
+      // On a touch screen the keyboard goes; elsewhere the keys go to the selection.
+      if (TOUCH) /** @type {HTMLElement|null} */ (document.activeElement)?.blur();
+      else grab.current = true;
+    }
+    setSel({ a: blocks[a].id, h: blocks[h].id });
+  };
+  /** Ends the selection, the caret going to block `i`. @param {number} i */
+  const unpick = (i) => {
+    setSel(null);
+    focusAt(i, "end");
+  };
+  const removePicked = () => {
+    if (!range) return;
+    let next = [...blocks.slice(0, range[0]), ...blocks.slice(range[1])];
+    if (!next.length) next = [block("p")];
+    const to = next[Math.max(0, range[0] - 1)];
+    setSel(null);
+    commit(next, !TOUCH && TEXTUAL.has(to.type) ? { id: to.id, at: "end" } : undefined);
+  };
+  /** @param {number} by */
+  const nestPicked = (by) => {
+    if (!range || (by > 0 ? !canIndent(range[0]) : !picked.some((b) => b.depth > 0))) return;
+    commit(blocks.map((b, j) => (j >= range[0] && j < range[1] ? { ...b, depth: Math.max(0, b.depth + by) } : b)));
+  };
+  const duplicatePicked = () => {
+    if (!range) return;
+    const copy = picked.map(({ id: _, ...x }) => block(x.type, { ...x, rows: x.rows?.map((r) => [...r]) }));
+    commit(insert(range[1], ...copy));
+    setSel({ a: copy[0].id, h: copy[copy.length - 1].id });
+  };
+  /** The bar's Copy and Cut (the keys go through the hidden text box). @param {boolean} cut */
+  const copyPicked = async (cut) => {
+    try {
+      await navigator.clipboard.writeText(pickedMd);
+    } catch {
+      catcher.current?.focus({ preventScroll: true });
+      catcher.current?.select();
+      if (!document.execCommand("copy")) return ctx.toast("Could not copy the blocks", true);
+    }
+    if (cut) removePicked();
+    else ctx.toast(picked.length === 1 ? "Block copied" : `${picked.length} blocks copied`);
+  };
+  /** @param {string} t */
+  const pasteOver = (t) => {
+    if (!range) return;
+    const d = blocks[range[0]].depth;
+    const pasted = t.trim() ? parse(t).map((x) => ({ ...x, depth: x.depth + d })) : [];
+    const last = pasted[pasted.length - 1];
+    setSel(null);
+    commit([...blocks.slice(0, range[0]), ...pasted, ...blocks.slice(range[1])], last && TEXTUAL.has(last.type) ? { id: last.id, at: "end" } : undefined);
+  };
+
+  /** Keys while blocks are selected. @param {KeyboardEvent} e */
+  const onPickedKey = (e) => {
+    if (!range || !sel) return;
+    const [lo, hi] = range;
+    const a = blocks.findIndex((b) => b.id === sel.a);
+    const h = blocks.findIndex((b) => b.id === sel.h);
+    /** @param {() => void} f */
+    const act = (f) => {
+      e.preventDefault();
+      e.stopPropagation();
+      f();
+    };
+    if (e.metaKey || e.ctrlKey) {
+      if (e.key.toLowerCase() === "a" && !e.shiftKey) act(() => pick(0, blocks.length - 1));
+      else if (e.key.toLowerCase() === "d" && !e.shiftKey) act(duplicatePicked);
+      // ⌘C, ⌘X and ⌘V reach the clipboard events; ⌘↵ saves.
+      return;
+    }
+    if (e.key === "Escape") return act(() => unpick(h));
+    if (e.key === "Enter") return act(() => unpick(lo));
+    if (e.key === "Backspace" || e.key === "Delete") return act(removePicked);
+    if (e.key === "Tab") return act(() => nestPicked(e.shiftKey ? -1 : 1));
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      const up = e.key === "ArrowUp";
+      // ⇧ moves the end it reached; without, the block above or below is
+      // selected instead (or the first or last selected, at the edge).
+      if (e.shiftKey) {
+        const j = up ? visiblePrev(h) : visibleNext(h >= a ? subtreeEnd(blocks, h) - 1 : h);
+        return act(() => j >= 0 && setSel({ a: sel.a, h: blocks[j].id }));
+      }
+      const j = up ? visiblePrev(lo) : visibleNext(hi - 1);
+      const to = blocks[j >= 0 ? j : up ? lo : Math.max(a, h)];
+      return act(() => setSel({ a: to.id, h: to.id }));
+    }
+    if (e.key.length === 1) e.preventDefault();
+  };
+
+  /** The block at height `y`, or the nearest one above or below the blocks. @param {number} y */
+  const rowAt = (y) => {
+    const rows = /** @type {HTMLElement[]} */ ([...(root.current?.querySelectorAll(":scope > .eb") ?? [])]);
+    const r = rows.find((el) => el.getBoundingClientRect().bottom > y) ?? rows[rows.length - 1];
+    return r ? Number(r.dataset.i) : -1;
+  };
+  /** @param {PointerEvent} e */
+  const onDown = (e) => {
+    took.current = false;
+    const t = /** @type {HTMLElement} */ (e.target);
+    const mouse = e.pointerType === "mouse";
+    if (t.closest(".esel, .pop") || (mouse && e.button !== 0)) return;
+    const row = /** @type {HTMLElement|null} */ (t.closest(".beditor > .eb"));
+    const i = row ? Number(row.dataset.i) : -1;
+    const from = blocks.findIndex((b) => b.id === cur);
+    if (i >= 0 && (sel ? e.shiftKey || !mouse : e.shiftKey && mouse && from >= 0 && from !== i)) {
+      // ⇧-click: from the block with the caret, or the selection's start, to
+      // this one. On a touch screen a tap grows the selection.
+      e.preventDefault();
+      took.current = true;
+      if (sel) setSel({ a: sel.a, h: blocks[i].id });
+      else pick(from, i);
+      return;
+    }
+    if (sel) setSel(null);
+    if (!mouse || i < 0 || e.shiftKey || t.closest("button, input, .tbl")) return;
+    // A drag that leaves its block selects blocks whole.
+    let on = false;
+    /** @param {PointerEvent} ev */
+    const move = (ev) => {
+      if (!(ev.buttons & 1)) return end();
+      const j = rowAt(ev.clientY);
+      if (j < 0 || (!on && j === i)) return;
+      if (!on) pick(i, j);
+      else setSel((s) => (s && s.h !== blocks[j].id ? { a: s.a, h: blocks[j].id } : s));
+      on = true;
+    };
+    const end = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", end);
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", end);
+  };
+  /** The focus and click of a press the selection took. @param {Event} e */
+  const swallow = (e) => {
+    if (!took.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === "click") took.current = false;
+  };
+
   /** @param {Block} b @param {number} i */
   const items = (b, i) => {
     if (!menu || menu.id !== b.id) return [];
-    if (menu.mode === "turn") return filter([...TYPES.filter((x) => TEXTUAL.has(/** @type {BlockType} */ (x.t)) || !TEXTUAL.has(b.type)), ...ACTIONS].filter((x) => !(x.act === "up" && i === 0)), menu.q);
+    if (menu.mode === "turn") return filter([SELECT, ...TYPES.filter((x) => TEXTUAL.has(/** @type {BlockType} */ (x.t)) || !TEXTUAL.has(b.type)), ...ACTIONS].filter((x) => !(x.act === "up" && i === 0)), menu.q);
     return filter([...TYPES, ...INLINE], menu.q);
   };
 
@@ -427,6 +621,19 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
       e.preventDefault();
       e.stopPropagation();
       setMenu(null);
+      return;
+    }
+    if (e.shiftKey && !mod && !e.altKey && (e.key === "ArrowUp" ? s === 0 && (en === 0 || en === text.length || el.selectionDirection === "backward")
+      : e.key === "ArrowDown" && en === text.length && (s === en || s === 0 || el.selectionDirection === "forward"))) {
+      // ⇧↑ or ⇧↓ at the block's edge selects it whole, and then the blocks beyond.
+      e.preventDefault();
+      pick(i, i);
+      return;
+    }
+    if (mod && k === "a" && !e.shiftKey && s === 0 && en === text.length && blocks.length > 1) {
+      // ⌘A with the block's text already selected: every block.
+      e.preventDefault();
+      pick(0, blocks.length - 1);
       return;
     }
     /** @param {string} open @param {string} close */
@@ -622,12 +829,12 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
       body = editing
         ? html`<textarea class="et" rows="1" data-b=${b.id} value=${b.text} placeholder=${ph} spellcheck=${b.type !== "code" && b.type !== "equation"}
             ref=${(/** @type {HTMLTextAreaElement|null} */ el) => el && fit(el)}
-            onFocus=${() => cur !== b.id && setCur(b.id)}
+            onFocus=${() => !took.current && cur !== b.id && setCur(b.id)}
             onBlur=${() => menu?.id === b.id && setTimeout(() => setMenu((m) => (m?.id === b.id ? null : m)), 120)}
             onInput=${(/** @type {Event} */ e) => onInput(e, b, i)}
             onKeyDown=${(/** @type {KeyboardEvent} */ e) => onKey(e, b, i)}
             onPaste=${(/** @type {ClipboardEvent} */ e) => onPaste(e, b, i)}></textarea>`
-        : html`<div class="et ep" tabindex="0" data-p=${b.id} onFocus=${() => focusAt(i, "end")}>${b.text ? inline(b.text, null) : html`<span class="ph">${ph}</span>`}</div>`;
+        : html`<div class="et ep" tabindex="0" data-p=${b.id} onFocus=${() => !took.current && focusAt(i, "end")}>${b.text ? inline(b.text, null) : html`<span class="ph">${ph}</span>`}</div>`;
       if (b.type === "code") {
         body = html`<div class="ecode">${body}<input class="elang" value=${b.lang ?? ""} placeholder="Language" aria-label="Code language" onInput=${(/** @type {any} */ e) => set({ lang: e.currentTarget.value.trim() })} /></div>`;
       }
@@ -652,7 +859,8 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
         </div></div>`;
     } else if (b.type === "divider") body = html`<hr class="ehr" />`;
     else body = html`<div class="etoc caps">Table of contents</div>`;
-    return html`<div key=${b.id} class=${`eb t-${b.type}${b.checked ? " on" : ""}`} style=${`--d:${b.depth}`}>
+    const on = range && i >= range[0] && i < range[1];
+    return html`<div key=${b.id} class=${`eb t-${b.type}${b.checked ? " on" : ""}${on ? " bs" : ""}`} style=${`--d:${b.depth}`} data-i=${i}>
       <button class="eh" aria-label="Turn into, move or delete" title="Turn into, move or delete" tabindex="-1"
         onClick=${() => setMenu(menu?.id === b.id && menu.mode === "turn" ? null : { id: b.id, mode: "turn", start: 0, q: "", sel: 0 })}>${ICON.dots}</button>
       ${marker}<div class="ebody">${body}</div>
@@ -665,7 +873,8 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
     </div>`;
   };
 
-  return html`<div class="beditor" id=${id} ref=${root}>
+  return html`<div class=${`beditor${range ? " picking" : ""}`} id=${id} ref=${root}
+      onPointerDown=${onDown} onMouseDownCapture=${swallow} onClickCapture=${swallow}>
     ${blocks.map(row)}
     <div class="eend" onClick=${() => {
       const last = blocks[blocks.length - 1];
@@ -675,5 +884,22 @@ export function BodyEditor({ value, onChange, ctx, autoFocus, placeholder, id })
         commit([...blocks, p], { id: p.id, at: 0 });
       }
     }}></div>
+    ${range && html`<textarea class="ecatch" ref=${catcher} tabindex="-1" inputmode="none" aria-label="Selected blocks" value=${pickedMd}
+      onKeyDown=${onPickedKey}
+      onBeforeInput=${(/** @type {Event} */ e) => e.preventDefault()}
+      onCopy=${(/** @type {ClipboardEvent} */ e) => (e.preventDefault(), e.clipboardData?.setData("text/plain", pickedMd))}
+      onCut=${(/** @type {ClipboardEvent} */ e) => (e.preventDefault(), e.clipboardData?.setData("text/plain", pickedMd), removePicked())}
+      onPaste=${(/** @type {ClipboardEvent} */ e) => (e.preventDefault(), pasteOver(e.clipboardData?.getData("text/plain") ?? ""))}></textarea>`}
+    ${range && html`<div class="esel" role="toolbar" aria-label="Selected blocks" onMouseDown=${(/** @type {Event} */ e) => e.preventDefault()}>
+      <span class="n">${picked.length === 1 ? "1 block" : `${picked.length} blocks`}</span>
+      <button class="mini" onClick=${() => copyPicked(false)}>Copy</button>
+      <button class="mini" onClick=${() => copyPicked(true)}>Cut</button>
+      <button class="mini" onClick=${duplicatePicked}>Duplicate</button>
+      <button class="mini" disabled=${!canIndent(range[0])} onClick=${() => nestPicked(1)}>Indent</button>
+      <button class="mini" disabled=${!picked.some((b) => b.depth > 0)} onClick=${() => nestPicked(-1)}>Outdent</button>
+      <button class="mini bad" onClick=${removePicked}>Delete</button>
+      <span class="grow"></span>
+      <button class="mini" onClick=${() => setSel(null)}>Done</button>
+    </div>`}
   </div>`;
 }
