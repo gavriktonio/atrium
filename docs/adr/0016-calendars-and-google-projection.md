@@ -3,7 +3,8 @@
 Status: Accepted (2026-11-10). Builds on [0007](0007-build-and-deploy.md)
 and [0012](0012-connection-layer-and-code-mode.md); amends
 [0001](0001-systems-of-record.md) (Google events that live only in Google
-become writable).
+become writable). Amended by [0039](0039-shared-calendars.md): the
+projection is one connection among many, and two-way connections exist.
 
 ## Context
 Meetings and other dated entries live in Notion calendar databases

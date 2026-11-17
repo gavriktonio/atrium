@@ -452,6 +452,7 @@ mod tests {
             calendar_name: None,
             writable: true,
             repeats: false,
+            series: None,
             url: None,
             updated_at: start,
         }

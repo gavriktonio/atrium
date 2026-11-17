@@ -435,6 +435,62 @@ a calendar for the projection, and mappings for the Notion calendars. Once:
    (and `agents-mac`, `hermes`). Update the app first: builds from before
    calendars ignore the new scopes, newer ones show the Calendar.
 
+## Shared calendars
+
+Recurring series and calendar connections
+([ADR 0039](adr/0039-shared-calendars.md), [how they work](components/calendar.md#recurring-series))
+need the Google setup above, a writable work account, and two Notion
+databases. Once:
+
+1. **Recurring events database.** In the work workspace (e.g. next to TRL
+   Calendar), create a database with: a title, `When` (date), `Repeat`
+   (select: Daily, Weekdays, Weekly, Every 2 weeks, Monthly, Monthly on
+   the weekday, Yearly), `Until` (date), `Atrium` (text), and the
+   calendar's own properties to copy, with the same names and types
+   (`Type`, `Project`, the people property). Optional: `Every` (number),
+   `On` (multi-select of week days), `Rule` (text). Share it with the
+   integration.
+2. **Link the calendar to it.** In TRL Calendar, add a relation property
+   (e.g. `Series`) to the Recurring events database. Optional, but then
+   occurrences link to their series.
+3. **Calendar connections database.** Same workspace: a title, `Person`
+   (people), `Provider` (select: Google, Link), `Calendar` (text),
+   `Projects` (multi-select with the project names, or a relation to the
+   project pages), `People` (people), `Kinds` (multi-select: Meeting, Time
+   off, Deadline, Other), `Access` (select: Read only, Read and write),
+   `Link` (URL) and `Atrium` (text). Share it with the integration.
+4. **Config.** Add `calendars:` to `/etc/atrium/hub.yaml` (see
+   `config/example.yaml`): `series` (the Recurring events data source and
+   TRL Calendar), `connections` (the Calendar connections data source, the
+   calendars it may send, and `google:` the account whose service account
+   writes), and `feeds`. `atrium-hub notion discover work` lists the data
+   source ids. Run `atrium-hub --check-config`, then restart the hub.
+5. **Subscribe links.** The feed listener faces the internet on port 443
+   (free on the VPS; Hermes's Caddy has 80) with its own Let's Encrypt
+   certificate:
+   ```yaml
+   feeds:
+     bind: 0.0.0.0:443
+     public_url: https://91-92-109-86.sslip.io
+     tls: { acme_domain: 91-92-109-86.sslip.io, acme_contact: you@example.org }
+   ```
+   `sslip.io` names resolve to the IP they spell, so no DNS is needed; a
+   real domain pointing at the VPS works the same. Install the unit from
+   this release (`deploy/provision-remote.sh`): it grants the hub
+   `CAP_NET_BIND_SERVICE` for port 443 and nothing else. The first
+   certificate arrives within a minute of the restart (the journal says
+   "certificate"); state is kept in `/var/lib/atrium/acme`. Try
+   `acme_staging: true` first if you are changing names. The provider's
+   firewall must let TCP 443 in. The hub's own port stays tailnet-only.
+6. **Check.** `atrium-hub calendar sync`, then `atrium-hub calendar status`
+   lists the connections and series with any problems; each row's
+   `Atrium` text says the same in Notion.
+
+For each person who wants a Google calendar: they create a calendar (e.g.
+"TRL"), share it with the service account's address (*Make changes to
+events*), and add a row with its *Calendar ID*. Within a minute the row's
+`Atrium` text says whether it works.
+
 ## Gmail
 
 The personal mailbox is read on the hub through the Gmail API, as you,

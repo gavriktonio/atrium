@@ -412,6 +412,17 @@ async fn serve(config: Config, config_path: &Path) -> anyhow::Result<()> {
     migrate(&db)?;
     let (api, background) = start_api(&config, config_path, &db)?;
 
+    // Subscribe links (ADR 0039) on their own listener, which serves
+    // nothing else and may face the internet (with TLS).
+    if let Some(feeds) = config.calendars.as_ref().and_then(|c| c.feeds.clone()) {
+        let (cals, data_dir) = (api.calendars.clone(), config.hub.data_dir.clone());
+        tokio::spawn(async move {
+            if let Err(e) = calendar::feeds::serve(feeds, &data_dir, cals).await {
+                tracing::error!(error = %format!("{e:#}"), "subscribe links stopped");
+            }
+        });
+    }
+
     let listener = tokio::net::TcpListener::bind(config.hub.bind)
         .await
         .with_context(|| format!("binding {}", config.hub.bind))?;

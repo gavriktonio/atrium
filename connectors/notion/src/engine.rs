@@ -67,7 +67,7 @@ pub struct Directory {
 }
 
 impl Directory {
-    fn person_for_user(&self, account: &str, user_id: &str) -> Option<&Person> {
+    pub(crate) fn person_for_user(&self, account: &str, user_id: &str) -> Option<&Person> {
         self.people.iter().find(|p| {
             p.identities.iter().any(|i| {
                 i.connector == CONNECTOR_ID
@@ -90,7 +90,7 @@ impl Directory {
             .map(|i| normalize_id(&i.external_id))
     }
 
-    fn person_by_name(&self, name: &str) -> Option<&Person> {
+    pub(crate) fn person_by_name(&self, name: &str) -> Option<&Person> {
         self.people.iter().find(|p| {
             p.id.eq_ignore_ascii_case(name)
                 || p.name.eq_ignore_ascii_case(name)
@@ -98,7 +98,7 @@ impl Directory {
         })
     }
 
-    fn project_for_page(&self, account: &str, page_id: &str) -> Option<&Project> {
+    pub(crate) fn project_for_page(&self, account: &str, page_id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| {
             p.page.as_ref().is_some_and(|s| {
                 s.container.connector == CONNECTOR_ID
@@ -108,7 +108,7 @@ impl Directory {
         })
     }
 
-    fn project_by_name(&self, name: &str) -> Option<&Project> {
+    pub(crate) fn project_by_name(&self, name: &str) -> Option<&Project> {
         self.projects.iter().find(|p| {
             p.id.eq_ignore_ascii_case(name)
                 || p.name.eq_ignore_ascii_case(name)
@@ -1381,12 +1381,15 @@ fn project_value(account: &str, b: &Bound, project: &str, dir: &Directory) -> Re
         .into_iter()
         .next()
         .or_else(|| {
+            // The option that reads as this project (see
+            // `Directory::project_by_name`): its name, an alias or its id.
             let p = dir.projects.iter().find(|p| p.id == project)?;
             let options = b.schema.kind.option_names();
             std::iter::once(&p.name)
                 .chain(&p.aliases)
-                .find(|n| options.contains(&n.as_str()))
-                .cloned()
+                .chain(std::iter::once(&p.id))
+                .find_map(|n| options.iter().find(|o| o.eq_ignore_ascii_case(n)))
+                .map(|o| (*o).to_owned())
         })
         .ok_or_else(|| b.err(format!("no source value for project {project:?}")))?;
     b.encode_option(&name)

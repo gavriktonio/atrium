@@ -64,6 +64,11 @@ trim_target() {
 }
 
 if needs_rust; then
+    # git runs hooks with GIT_DIR and friends set; tests that run git in temp
+    # dirs would inherit them and act on this repository instead.
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX \
+        GIT_CEILING_DIRECTORIES GIT_NAMESPACE
     trim_target
     exclude=()
     [[ $(uname -s) == Linux ]] && exclude=(--exclude atrium-edge)

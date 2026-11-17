@@ -1,6 +1,6 @@
 # 0002: Hosting and isolation
 
-Status: Accepted (2026-11-08)
+Status: Accepted (2026-11-08). Amended by [0039](0039-shared-calendars.md): one public port, for subscribe links.
 
 - The hub runs on the VPS (`hermes-live`) under a **dedicated `atrium` Unix
   user** with its own home, secrets and data directory. Hermes runs as

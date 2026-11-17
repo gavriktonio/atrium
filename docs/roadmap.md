@@ -125,7 +125,10 @@ Calendars are in ([ADR 0016](adr/0016-calendars-and-google-projection.md),
 - [x] Edge app: OpenWhispr watcher (read-only DB), past notes too, corrections followed until pushed ([ADR 0031](adr/0031-meeting-notes.md))
 - [x] Note → calendar event → Notion meeting page (matched by time; created in a calendar the user picks if missing; Notion is the source of truth)
 - [x] Meeting notes as inbox items: Push to Notion (under AI Summary) and Process (an agent adds one item per action) ([ADR 0030](adr/0030-inbox-items.md), [ADR 0031](adr/0031-meeting-notes.md))
-- [ ] Later (own ADR): invitations and RSVP (needs OAuth as the user), recurring events, two-way sync with Google
+- [x] Recurring series from a Notion database, made as occurrence pages 8 weeks ahead ([ADR 0039](adr/0039-shared-calendars.md))
+- [x] Calendar connections from a Notion database: Google calendars (one-way or two-way) and ICS subscribe links; the projection becomes one of them (ADR 0039)
+- [ ] Set up on the VPS: the Recurring events and Calendar connections databases in the work workspace, `calendars:` in the config, port 443 for subscribe links ([runbook](deploy.md#shared-calendars))
+- [ ] Later: Outlook/Microsoft 365 and CalDAV connections, invitations and RSVP (needs OAuth as the user)
 
 ## M6: Dashboard v1 (the Atrium app)
 The dashboard is part of the Tauri app, on the desktop and Android, not a

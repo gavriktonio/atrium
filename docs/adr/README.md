@@ -8,7 +8,7 @@ that explain why.
 | ADR | Decision | Status | Touches |
 |---|---|---|---|
 | [0001](0001-systems-of-record.md) | Notion is the source of truth for tasks, projects and meetings; Google Calendar is a projection | Accepted | [Notion](../components/notion.md) |
-| [0002](0002-hosting-and-isolation.md) | The hub runs on the VPS as its own `atrium` user, tailnet only | Accepted | [Hub](../components/hub.md), [Deploy](../deploy.md) |
+| [0002](0002-hosting-and-isolation.md) | The hub runs on the VPS as its own `atrium` user, tailnet only | Accepted, amended by 0039 | [Hub](../components/hub.md), [Deploy](../deploy.md) |
 | [0003](0003-ai-policy.md) | Local Qwen first, cloud fallback for every job | Accepted, amended by 0008 | [AI](../components/ai-kb.md) |
 | [0004](0004-hermes-and-external-surfaces.md) | Hermes becomes an MCP client; its relay and Toggl sync move into Atrium | Accepted | [Clients](../clients.md) |
 | [0005](0005-mac-capture.md) | Capture through Atrium's own menu bar app, not Raycast | Accepted, extended by 0009 | [Edge app](../components/edge.md) |
@@ -45,6 +45,7 @@ that explain why.
 | [0036](0036-process-a-note-again.md) | A meeting note can be processed again (another model, say), processed or done; a done note comes back to the Inbox while it runs; the agent takes a fresh look and earlier items stay; a Done section in the app | Accepted, amends 0031 | [Calendars and meetings](../components/calendar.md), [Atrium app](../components/edge.md) |
 | [0037](0037-every-task-has-a-status.md) | Every task has a status: the hub and the Notion connector refuse a new task without one, and a change to a task that has none must give one; agents pick it or ask the user; the app sends To do; Review flags `no_status` | Accepted | [Hub](../components/hub.md), [Notion](../components/notion.md), [Atrium app](../components/edge.md), [Client and CLI](../components/cli.md), [Clients](../clients.md) |
 | [0038](0038-android-widget-background-refresh.md) | The Android widget refreshes in the background: a WorkManager job every 15 minutes, and one at once after a tap with the app not running, runs Rust's refresh over JNI with or without the app (taps sent through the write queue, views fetched, snapshot written); holds kept in `held.json` | Accepted, amends 0027 | [Atrium app](../components/edge.md#on-android) |
+| [0039](0039-shared-calendars.md) | Shared calendars controlled from Notion: a Recurring events database whose rows become occurrence pages 8 weeks ahead (series changes reach every future occurrence except parts changed by hand; removed ones stay removed), and a Calendar connections database whose rows send entries to someone's Google calendar (one-way or two-way: edits go to Notion, deletes hide it for them, new events become entries) or as an ICS subscribe link served by the hub on its one public port (443, TLS from Let's Encrypt, feeds only); the projection becomes the `config` connection | Accepted, amends 0002 and 0016 | [Calendars and meetings](../components/calendar.md) |
 
 ```mermaid
 flowchart LR
@@ -77,6 +78,8 @@ flowchart LR
   a18 -- "amended by" --> a19["0019 delete, move,<br/>app settings"]
   a18 -- "amended by" --> a20["0020 archived projects<br/>on the hub"]
   a1["0001 systems of record"] -- "amended by" --> a16["0016 calendars,<br/>Google projection"]
+  a2 -- "amended by" --> a39
+  a16 -- "amended by" --> a39["0039 shared calendars:<br/>series, connections"]
   a12 --> a16
   a2["0002 hosting"] --> a7["0007 build and deploy"]
 ```

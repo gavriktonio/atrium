@@ -604,7 +604,7 @@ export function MeetingPane({ m, ctx, calendars, onClose }) {
     </div>
     <div class="dscroll" data-sc=${`pane:${m.ref}`}>
       ${ro && html`<div class="callout ro">${ICON.lock}<span>${why}</span></div>`}
-      ${!ro && m.repeats && html`<p class="none" style="margin:0 0 10px">This entry repeats: changes apply to this occurrence only.</p>`}
+      ${!ro && m.repeats && html`<p class="none" style="margin:0 0 10px">${m.series ? "One occurrence of a recurring series: changes apply to this one only; the series is changed in Notion." : "This entry repeats: changes apply to this occurrence only."}</p>`}
       <${Editable} value=${m.title} ro=${ro} id="meeting-title" onSave=${(/** @type {string} */ v) => update({ title: v }, "Entry renamed")} />
       <dl class="props">
         <dt class="caps">When</dt>

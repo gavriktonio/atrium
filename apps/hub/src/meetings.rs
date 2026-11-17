@@ -1,8 +1,10 @@
 //! The local meeting cache: every calendar entry of every mapped Notion
 //! calendar and every shown Google calendar, copied by [`crate::calendar`]
 //! so reads never wait for a source (ADR 0016). The sources stay the truth;
-//! this is only a cache. It also holds the projection's bookkeeping: what
-//! was sent to the Google projection calendar, with a hash of each body.
+//! this is only a cache. It also holds the connections' bookkeeping (ADR
+//! 0039): what each connection sent to its calendar, with a hash of each
+//! body, and the feeds' tokens. The series' occurrences are kept in
+//! `series_occurrences` ([`crate::calendar`]).
 //!
 //! Rows are keyed by the entry's [`SourceRef`]. The columns hold what reads
 //! filter on, and `event` the full canonical [`Event`] as JSON. Each write
@@ -75,6 +77,60 @@ pub const MIGRATIONS: &[Migration] = &[
           );
           INSERT INTO projection_meta (id) VALUES (1);",
     },
+    // ADR 0039: the projection becomes the connection `config`, one of
+    // many. The old tables are left as they were.
+    Migration {
+        name: "meetings/0003_connections",
+        sql: "CREATE TABLE connection_items (
+              connection TEXT NOT NULL,
+              source TEXT NOT NULL,
+              target_id TEXT NOT NULL,
+              hash TEXT NOT NULL,
+              state TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'failed', 'deleting', 'excluded')),
+              sent TEXT,
+              outbox_id INTEGER,
+              error TEXT,
+              updated_at TEXT NOT NULL,
+              PRIMARY KEY (connection, source)
+          );
+          CREATE INDEX connection_items_outbox ON connection_items (outbox_id);
+          CREATE TABLE connection_meta (
+              connection TEXT PRIMARY KEY,
+              target TEXT,
+              checked_at TEXT,
+              last_error TEXT,
+              inbound_at TEXT,
+              started_at TEXT,
+              link_hash TEXT,
+              link_seen INTEGER NOT NULL DEFAULT 0
+          );
+          CREATE TABLE connection_feeds (
+              connection TEXT PRIMARY KEY,
+              token_hash TEXT NOT NULL UNIQUE,
+              created_at TEXT NOT NULL
+          );
+          INSERT INTO connection_items (connection, source, target_id, hash, state, outbox_id, error, updated_at)
+              SELECT 'config', source, google_id, hash, state, outbox_id, error, updated_at FROM projection;
+          INSERT INTO connection_meta (connection, target, checked_at, last_error)
+              SELECT 'config', target, checked_at, last_error FROM projection_meta WHERE target IS NOT NULL;",
+    },
+    Migration {
+        name: "meetings/0004_series",
+        sql: "CREATE TABLE series_occurrences (
+              series TEXT NOT NULL,
+              day TEXT NOT NULL,
+              calendar TEXT NOT NULL,
+              page TEXT,
+              state TEXT NOT NULL CHECK (state IN ('queued', 'live', 'removed', 'kept', 'dropped')),
+              base TEXT,
+              outbox_id INTEGER,
+              rev INTEGER NOT NULL DEFAULT 0,
+              applied TEXT,
+              updated_at TEXT NOT NULL,
+              PRIMARY KEY (series, day)
+          );
+          CREATE INDEX series_occurrences_outbox ON series_occurrences (outbox_id);",
+    },
 ];
 
 /// Which cached entries a read returns.
@@ -108,33 +164,42 @@ pub struct SyncState {
     pub meetings: usize,
 }
 
-/// What the projection sent for one Notion entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectionRow {
+/// What a connection sent for one Notion entry (ADR 0039).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemRow {
+    /// The connection's id (`config` for the config's projection).
+    pub connection: String,
     /// The Notion entry's ref.
     pub source: String,
-    pub google_id: String,
+    /// The event's id in the target calendar.
+    pub target_id: String,
     pub hash: String,
-    pub state: ProjectionState,
+    pub state: ItemState,
+    /// The fields last sent (title, times, place), the base two-way edits
+    /// are compared with.
+    pub sent: Option<serde_json::Value>,
     pub outbox_id: Option<i64>,
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProjectionState {
+pub enum ItemState {
     Queued,
     Sent,
     Failed,
     Deleting,
+    /// Deleted from this calendar by its owner: never sent again.
+    Excluded,
 }
 
-impl ProjectionState {
+impl ItemState {
     fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Sent => "sent",
             Self::Failed => "failed",
             Self::Deleting => "deleting",
+            Self::Excluded => "excluded",
         }
     }
 
@@ -143,31 +208,54 @@ impl ProjectionState {
             "sent" => Self::Sent,
             "failed" => Self::Failed,
             "deleting" => Self::Deleting,
+            "excluded" => Self::Excluded,
             _ => Self::Queued,
         }
     }
 }
 
-/// The projection's own state.
+/// A connection's own state.
 #[derive(Debug, Clone, Default)]
-pub struct ProjectionMeta {
+pub struct ConnectionMeta {
+    /// The target calendar's ref (Google).
+    pub target: Option<String>,
     pub checked_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
+    /// When two-way edits were last looked for.
+    pub inbound_at: Option<DateTime<Utc>>,
+    /// When two-way edits were first looked for: events made in the
+    /// calendar before then are not taken into Notion.
+    pub started_at: Option<DateTime<Utc>>,
+    /// A hash of the subscribe link last written to the row.
+    pub link_hash: Option<String>,
+    /// Whether the row has shown that link since.
+    pub link_seen: bool,
 }
 
-/// Writes a projection row on `conn` (also inside an outbox transaction).
-pub fn put_projection_row(conn: &Connection, row: &ProjectionRow) -> rusqlite::Result<()> {
+/// The hash a feed token or link is kept as.
+pub fn secret_hash(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(secret.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Writes a connection item on `conn` (also inside an outbox transaction).
+pub fn put_item_row(conn: &Connection, row: &ItemRow) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO projection (source, google_id, hash, state, outbox_id, error, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT (source) DO UPDATE SET google_id = excluded.google_id,
-             hash = excluded.hash, state = excluded.state, outbox_id = excluded.outbox_id,
-             error = excluded.error, updated_at = excluded.updated_at",
+        "INSERT INTO connection_items (connection, source, target_id, hash, state, sent, outbox_id, error, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (connection, source) DO UPDATE SET target_id = excluded.target_id,
+             hash = excluded.hash, state = excluded.state, sent = excluded.sent,
+             outbox_id = excluded.outbox_id, error = excluded.error, updated_at = excluded.updated_at",
         params![
+            row.connection,
             row.source,
-            row.google_id,
+            row.target_id,
             row.hash,
             row.state.as_str(),
+            row.sent.as_ref().map(serde_json::Value::to_string),
             row.outbox_id,
             row.error,
             ts(Utc::now())
@@ -540,61 +628,70 @@ impl Cache {
         Ok(gone)
     }
 
-    // ---- The projection's bookkeeping ----
+    /// The store under the cache, for the calendar jobs' own tables.
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
 
-    pub fn projection_rows(&self) -> anyhow::Result<Vec<ProjectionRow>> {
+    // ---- Connections' bookkeeping (ADR 0039) ----
+
+    /// A connection's items (every connection's when None).
+    pub fn items(&self, connection: Option<&str>) -> anyhow::Result<Vec<ItemRow>> {
         let conn = self.db.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT source, google_id, hash, state, outbox_id, error FROM projection ORDER BY source",
+            "SELECT connection, source, target_id, hash, state, sent, outbox_id, error
+             FROM connection_items WHERE ?1 IS NULL OR connection = ?1 ORDER BY connection, source",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(ProjectionRow {
-                source: r.get(0)?,
-                google_id: r.get(1)?,
-                hash: r.get(2)?,
-                state: ProjectionState::parse(&r.get::<_, String>(3)?),
-                outbox_id: r.get(4)?,
-                error: r.get(5)?,
+        let rows = stmt.query_map([connection], |r| {
+            Ok(ItemRow {
+                connection: r.get(0)?,
+                source: r.get(1)?,
+                target_id: r.get(2)?,
+                hash: r.get(3)?,
+                state: ItemState::parse(&r.get::<_, String>(4)?),
+                sent: r
+                    .get::<_, Option<String>>(5)?
+                    .and_then(|s| serde_json::from_str(&s).ok()),
+                outbox_id: r.get(6)?,
+                error: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    #[cfg(test)]
-    pub fn put_projection(&self, row: &ProjectionRow) -> anyhow::Result<()> {
-        put_projection_row(&*self.db.conn()?, row)?;
+    pub fn put_item(&self, row: &ItemRow) -> anyhow::Result<()> {
+        put_item_row(&*self.db.conn()?, row)?;
         Ok(())
     }
 
-    /// Records the outcome of a projection write, if the row still waits
+    /// Records the outcome of a connection write, if the row still waits
     /// for that outbox entry (a newer change may have replaced it).
-    pub fn projection_sent(
-        &self,
-        outbox_id: i64,
-        ok: bool,
-        error: Option<&str>,
-    ) -> anyhow::Result<()> {
+    pub fn item_sent(&self, outbox_id: i64, ok: bool, error: Option<&str>) -> anyhow::Result<()> {
         let conn = self.db.conn()?;
         let state: Option<String> = conn
             .query_row(
-                "SELECT state FROM projection WHERE outbox_id = ?1",
+                "SELECT state FROM connection_items WHERE outbox_id = ?1",
                 [outbox_id],
                 |r| r.get(0),
             )
             .optional()?;
-        match (state.as_deref().map(ProjectionState::parse), ok) {
-            (Some(ProjectionState::Deleting), true) => {
-                conn.execute("DELETE FROM projection WHERE outbox_id = ?1", [outbox_id])?;
+        match (state.as_deref().map(ItemState::parse), ok) {
+            (Some(ItemState::Deleting), true) => {
+                conn.execute(
+                    "DELETE FROM connection_items WHERE outbox_id = ?1",
+                    [outbox_id],
+                )?;
             }
+            (Some(ItemState::Excluded), _) => {}
             (Some(_), true) => {
                 conn.execute(
-                    "UPDATE projection SET state = 'sent', error = NULL, updated_at = ?2 WHERE outbox_id = ?1",
+                    "UPDATE connection_items SET state = 'sent', error = NULL, updated_at = ?2 WHERE outbox_id = ?1",
                     params![outbox_id, ts(Utc::now())],
                 )?;
             }
             (Some(_), false) => {
                 conn.execute(
-                    "UPDATE projection SET state = 'failed', error = ?2, updated_at = ?3 WHERE outbox_id = ?1",
+                    "UPDATE connection_items SET state = 'failed', error = ?2, updated_at = ?3 WHERE outbox_id = ?1",
                     params![outbox_id, error, ts(Utc::now())],
                 )?;
             }
@@ -603,64 +700,196 @@ impl Cache {
         Ok(())
     }
 
-    pub fn forget_projection(&self, source: &str) -> anyhow::Result<()> {
-        self.db
-            .conn()?
-            .execute("DELETE FROM projection WHERE source = ?1", [source])?;
+    pub fn forget_item(&self, connection: &str, source: &str) -> anyhow::Result<()> {
+        self.db.conn()?.execute(
+            "DELETE FROM connection_items WHERE connection = ?1 AND source = ?2",
+            [connection, source],
+        )?;
         Ok(())
     }
 
-    pub fn projection_meta(&self) -> anyhow::Result<ProjectionMeta> {
-        Ok(self.db.conn()?.query_row(
-            "SELECT checked_at, last_error FROM projection_meta WHERE id = 1",
-            [],
-            |r| {
-                Ok(ProjectionMeta {
-                    checked_at: parse_ts(r.get(0)?),
-                    last_error: r.get(1)?,
-                })
-            },
-        )?)
+    /// Marks an item deleted from its calendar by the calendar's owner.
+    pub fn exclude_item(&self, connection: &str, source: &str) -> anyhow::Result<()> {
+        self.db.conn()?.execute(
+            "UPDATE connection_items SET state = 'excluded', outbox_id = NULL, updated_at = ?3
+             WHERE connection = ?1 AND source = ?2",
+            params![connection, source, ts(Utc::now())],
+        )?;
+        Ok(())
     }
 
-    /// Sets the projection's target. A new target starts with no rows: the
+    pub fn connection_meta(&self, connection: &str) -> anyhow::Result<ConnectionMeta> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT target, checked_at, last_error, inbound_at, started_at, link_hash, link_seen
+                 FROM connection_meta WHERE connection = ?1",
+                [connection],
+                |r| {
+                    Ok(ConnectionMeta {
+                        target: r.get(0)?,
+                        checked_at: parse_ts(r.get(1)?),
+                        last_error: r.get(2)?,
+                        inbound_at: parse_ts(r.get(3)?),
+                        started_at: parse_ts(r.get(4)?),
+                        link_hash: r.get(5)?,
+                        link_seen: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Every connection with items or state.
+    pub fn connection_ids(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.db.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT connection FROM connection_meta UNION SELECT connection FROM connection_items",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Sets a connection's target. A new target starts with no items: the
     /// old calendar's events are left where they are.
-    pub fn set_projection_target(&self, target: &str) -> anyhow::Result<bool> {
+    pub fn set_connection_target(&self, connection: &str, target: &str) -> anyhow::Result<bool> {
         let mut conn = self.db.conn()?;
         let tx = conn.transaction()?;
-        let old: Option<String> =
-            tx.query_row("SELECT target FROM projection_meta WHERE id = 1", [], |r| {
-                r.get(0)
-            })?;
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT target FROM connection_meta WHERE connection = ?1",
+                [connection],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
         let changed = old.as_deref() != Some(target);
         if changed {
-            tx.execute("DELETE FROM projection", [])?;
             tx.execute(
-                "UPDATE projection_meta SET target = ?1, checked_at = NULL, last_error = NULL WHERE id = 1",
-                [target],
+                "DELETE FROM connection_items WHERE connection = ?1",
+                [connection],
+            )?;
+            tx.execute(
+                "INSERT INTO connection_meta (connection, target) VALUES (?1, ?2)
+                 ON CONFLICT (connection) DO UPDATE SET target = excluded.target,
+                     checked_at = NULL, last_error = NULL, inbound_at = NULL, started_at = NULL",
+                [connection, target],
             )?;
         }
         tx.commit()?;
         Ok(changed && old.is_some())
     }
 
-    pub fn set_projection_status(
+    pub fn set_connection_status(
         &self,
+        connection: &str,
         checked_at: Option<DateTime<Utc>>,
         last_error: Option<&str>,
     ) -> anyhow::Result<()> {
         let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT INTO connection_meta (connection) VALUES (?1) ON CONFLICT (connection) DO NOTHING",
+            [connection],
+        )?;
         if let Some(t) = checked_at {
             conn.execute(
-                "UPDATE projection_meta SET checked_at = ?1 WHERE id = 1",
-                [ts(t)],
+                "UPDATE connection_meta SET checked_at = ?2 WHERE connection = ?1",
+                [connection, &ts(t)],
             )?;
         }
         conn.execute(
-            "UPDATE projection_meta SET last_error = ?1 WHERE id = 1",
-            [last_error],
+            "UPDATE connection_meta SET last_error = ?2 WHERE connection = ?1",
+            params![connection, last_error],
         )?;
         Ok(())
+    }
+
+    /// Records a look for two-way edits; the first one also starts the
+    /// connection's two-way life.
+    pub fn set_inbound_at(&self, connection: &str, at: DateTime<Utc>) -> anyhow::Result<()> {
+        let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT INTO connection_meta (connection, inbound_at, started_at) VALUES (?1, ?2, ?2)
+             ON CONFLICT (connection) DO UPDATE SET inbound_at = excluded.inbound_at,
+                 started_at = coalesce(connection_meta.started_at, excluded.started_at)",
+            [connection, &ts(at)],
+        )?;
+        Ok(())
+    }
+
+    /// Records the subscribe link just queued for the row (not seen yet).
+    pub fn set_link(&self, connection: &str, link: &str) -> anyhow::Result<()> {
+        let conn = self.db.conn()?;
+        conn.execute(
+            "INSERT INTO connection_meta (connection, link_hash, link_seen) VALUES (?1, ?2, 0)
+             ON CONFLICT (connection) DO UPDATE SET link_hash = excluded.link_hash, link_seen = 0",
+            [connection, &secret_hash(link)],
+        )?;
+        Ok(())
+    }
+
+    /// The row shows the link Atrium wrote.
+    pub fn set_link_seen(&self, connection: &str) -> anyhow::Result<()> {
+        self.db.conn()?.execute(
+            "UPDATE connection_meta SET link_seen = 1 WHERE connection = ?1",
+            [connection],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a connection that is gone, with its items and feed.
+    pub fn drop_connection(&self, connection: &str) -> anyhow::Result<()> {
+        let mut conn = self.db.conn()?;
+        let tx = conn.transaction()?;
+        for table in ["connection_items", "connection_meta", "connection_feeds"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE connection = ?1"),
+                [connection],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether a connection has a feed token.
+    pub fn has_feed(&self, connection: &str) -> anyhow::Result<bool> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT 1 FROM connection_feeds WHERE connection = ?1",
+                [connection],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Gives a connection a new feed token (the old one stops working).
+    /// Only its hash is kept.
+    pub fn set_feed_token(&self, connection: &str, token: &str) -> anyhow::Result<()> {
+        self.db.conn()?.execute(
+            "INSERT INTO connection_feeds (connection, token_hash, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (connection) DO UPDATE SET token_hash = excluded.token_hash,
+                 created_at = excluded.created_at",
+            [connection, &secret_hash(token), &ts(Utc::now())],
+        )?;
+        Ok(())
+    }
+
+    /// The connection a feed token belongs to.
+    pub fn feed_connection(&self, token: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .db
+            .conn()?
+            .query_row(
+                "SELECT connection FROM connection_feeds WHERE token_hash = ?1",
+                [secret_hash(token)],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 }
 
@@ -703,6 +932,7 @@ pub(crate) mod tests {
             location: None,
             url: None,
             updated_at: t("2026-11-01T00:00:00Z"),
+            series: None,
             extra: Map::new(),
         }
     }
@@ -838,44 +1068,102 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn projection_rows_follow_their_outbox_entries() {
+    fn connection_items_follow_their_outbox_entries() {
         let cache = cache();
-        assert!(!cache.set_projection_target("google:personal:cal").unwrap());
-        let row = ProjectionRow {
+        assert!(
+            !cache
+                .set_connection_target("config", "google:personal:cal")
+                .unwrap()
+        );
+        let row = ItemRow {
+            connection: "config".into(),
             source: "notion:work:cal:a".into(),
-            google_id: "atrium1".into(),
+            target_id: "atrium1".into(),
             hash: "h1".into(),
-            state: ProjectionState::Queued,
+            state: ItemState::Queued,
+            sent: Some(serde_json::json!({ "title": "A" })),
             outbox_id: Some(7),
             error: None,
         };
-        cache.put_projection(&row).unwrap();
-        cache.projection_sent(7, true, None).unwrap();
-        assert_eq!(
-            cache.projection_rows().unwrap()[0].state,
-            ProjectionState::Sent
-        );
+        cache.put_item(&row).unwrap();
+        cache.item_sent(7, true, None).unwrap();
+        let items = cache.items(Some("config")).unwrap();
+        assert_eq!(items[0].state, ItemState::Sent);
+        assert_eq!(items[0].sent, row.sent);
         cache
-            .put_projection(&ProjectionRow {
-                state: ProjectionState::Deleting,
+            .put_item(&ItemRow {
+                state: ItemState::Deleting,
                 outbox_id: Some(8),
                 ..row.clone()
             })
             .unwrap();
-        cache.projection_sent(7, false, Some("late")).unwrap();
+        cache.item_sent(7, false, Some("late")).unwrap();
         assert_eq!(
-            cache.projection_rows().unwrap()[0].state,
-            ProjectionState::Deleting,
+            cache.items(None).unwrap()[0].state,
+            ItemState::Deleting,
             "stale outcome ignored"
         );
-        cache.projection_sent(8, true, None).unwrap();
-        assert!(cache.projection_rows().unwrap().is_empty());
-        cache.put_projection(&row).unwrap();
+        cache.item_sent(8, true, None).unwrap();
+        assert!(cache.items(None).unwrap().is_empty());
+        // Another connection's items are its own.
+        cache.put_item(&row).unwrap();
+        cache
+            .put_item(&ItemRow {
+                connection: "row".into(),
+                outbox_id: None,
+                ..row.clone()
+            })
+            .unwrap();
+        cache.exclude_item("row", &row.source).unwrap();
+        assert_eq!(
+            cache.items(Some("row")).unwrap()[0].state,
+            ItemState::Excluded
+        );
         assert!(
             cache
-                .set_projection_target("google:personal:other")
+                .set_connection_target("config", "google:personal:other")
                 .unwrap()
         );
-        assert!(cache.projection_rows().unwrap().is_empty());
+        assert!(cache.items(Some("config")).unwrap().is_empty());
+        assert_eq!(cache.items(None).unwrap().len(), 1);
+        // Feeds: a token finds its connection until it is replaced.
+        cache.set_feed_token("row", "t1").unwrap();
+        assert_eq!(cache.feed_connection("t1").unwrap().as_deref(), Some("row"));
+        cache.set_feed_token("row", "t2").unwrap();
+        assert_eq!(cache.feed_connection("t1").unwrap(), None);
+        cache.drop_connection("row").unwrap();
+        assert_eq!(cache.feed_connection("t2").unwrap(), None);
+        assert!(cache.items(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_projection_moves_to_the_config_connection() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate(&MIGRATIONS[..2]).unwrap();
+        db.conn()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO projection (source, google_id, hash, state, updated_at)
+                 VALUES ('notion:work:cal:a', 'atrium1', 'h', 'sent', '2026-11-01T00:00:00Z');
+                 UPDATE projection_meta SET target = 'google:personal:cal';",
+            )
+            .unwrap();
+        db.migrate(MIGRATIONS).unwrap();
+        let cache = Cache::new(db);
+        let items = cache.items(Some("config")).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].target_id.as_str(), items[0].state),
+            ("atrium1", ItemState::Sent)
+        );
+        assert_eq!(
+            cache.connection_meta("config").unwrap().target.as_deref(),
+            Some("google:personal:cal")
+        );
+        assert!(
+            !cache
+                .set_connection_target("config", "google:personal:cal")
+                .unwrap()
+        );
     }
 }

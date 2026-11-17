@@ -54,10 +54,29 @@ pub fn runner(app: &AppHandle) -> Arc<Runner> {
     app.state::<Arc<Runner>>().inner().clone()
 }
 
-/// A command that opens no console window on Windows.
+/// Git variables that point git at another repository. A git hook (or
+/// anything git spawned) sets some of them; inherited, they would make our
+/// git calls, and the git that `t3` runs, act on that repository instead of
+/// the folder named.
+const GIT_REPO_VARS: [&str; 9] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+
+/// A command that opens no console window on Windows and drops
+/// [`GIT_REPO_VARS`].
 pub(crate) fn command(program: &str) -> Command {
-    #[allow(unused_mut)]
     let mut c = Command::new(program);
+    for var in GIT_REPO_VARS {
+        c.env_remove(var);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -845,16 +864,25 @@ mod tests {
         assert!(!same_path("/a/b", "/a/c"));
     }
 
+    #[test]
+    fn commands_drop_the_git_variables_a_hook_sets() {
+        let c = command("git");
+        let removed: Vec<_> = c
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for var in GIT_REPO_VARS {
+            assert!(removed.iter().any(|r| r == var), "{var} is kept");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_missing_base_branch_falls_back_to_origin() {
         let dir = std::env::temp_dir().join(format!("atrium-base-{}", uuid::Uuid::new_v4()));
         let run = |d: &Path, args: &[&str]| {
-            Command::new("git")
-                .args(args)
-                .current_dir(d)
-                .output()
-                .unwrap();
+            command("git").args(args).current_dir(d).output().unwrap();
         };
         let (origin, clone) = (dir.join("origin"), dir.join("clone"));
         std::fs::create_dir_all(&origin).unwrap();
@@ -891,12 +919,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("atrium-scan-{}", uuid::Uuid::new_v4()));
         let git = |p: &Path, remote: &str| {
             std::fs::create_dir_all(p).unwrap();
-            Command::new("git")
+            command("git")
                 .args(["init", "-q"])
                 .current_dir(p)
                 .status()
                 .unwrap();
-            Command::new("git")
+            command("git")
                 .args(["remote", "add", "origin", remote])
                 .current_dir(p)
                 .status()

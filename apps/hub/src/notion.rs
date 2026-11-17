@@ -337,6 +337,21 @@ pub struct Hub {
     events: Option<crate::events::Bus>,
 }
 
+/// Calendars link their entries to the series databases that fill them
+/// (ADR 0039).
+fn link_series(connector: &mut NotionConnector, config: &Config) {
+    for s in config.calendars.iter().flat_map(|c| &c.series) {
+        let (Some((account, cal)), Some((_, series))) = (
+            atrium_core::config::parse_notion_ref(&s.calendar),
+            atrium_core::config::parse_notion_ref(&s.database),
+        ) else {
+            continue;
+        };
+        let calendar = connector.container(account, cal);
+        connector.link_series(&calendar, series);
+    }
+}
+
 impl Hub {
     /// Builds the one connector instance for all accounts (the idempotency
     /// store requires a single instance per store).
@@ -355,6 +370,7 @@ impl Hub {
             let n = connector.load_mappings_dir(&mappings)?;
             tracing::info!(count = n, dir = %mappings.display(), "loaded mappings");
         }
+        link_series(&mut connector, &config);
         Ok(Self {
             config,
             connector,
@@ -374,8 +390,9 @@ impl Hub {
     ) -> anyhow::Result<Self> {
         db.migrate(atrium_store::outbox::MIGRATIONS)?;
         db.migrate(MIGRATIONS)?;
-        let connector =
+        let mut connector =
             connector.with_idempotency_store(Arc::new(SqliteIdempotencyStore::new(db.clone())));
+        link_series(&mut connector, &config);
         Ok(Self {
             config,
             connector,
