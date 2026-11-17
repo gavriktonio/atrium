@@ -46,7 +46,7 @@ export type UpdateMeetingRequest = Partial<S["UpdateMeetingRequest"]>;
 /** Where an inbox item came from. */
 export type Origin =
   | (CapturePayload & { kind: "capture" })
-  | { kind: "meeting"; note_id: string; event_id?: string | null }
+  | { kind: "meeting"; note_id: string; event_id?: string | null; excerpt?: string | null }
   | {
       kind: "email";
       message_id: string;

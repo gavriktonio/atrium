@@ -67,7 +67,9 @@ offer adding the meeting to Notion, choosing where.
 - The agent's first message carries the note's summary, people and
   meeting, and asks for one item per action with `--source-key
   note:<note>` (items with that key show under the note, as coming from
-  it), checking existing tasks first. It never writes to Notion.
+  it), each quoting the passage it comes from (`--quote`, kept as the
+  source's `excerpt`), checking existing tasks first. It never writes to
+  Notion.
 - The agent finishes with `inbox.complete` without an action: the note is
   ticked processed, with the number of items added since processing
   began. `inbox.return` stops the processing with a reason.

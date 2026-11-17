@@ -2889,6 +2889,13 @@
                   "null"
                 ]
               },
+              "excerpt": {
+                "description": "The passage of the note's summary the action comes from.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "kind": {
                 "const": "meeting",
                 "type": "string"

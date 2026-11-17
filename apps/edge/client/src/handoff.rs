@@ -403,7 +403,13 @@ fn item_source(source: &Origin) -> String {
             }
             out
         }
-        Origin::Meeting { .. } => "A meeting note.".into(),
+        Origin::Meeting { excerpt, .. } => {
+            let mut out = "A meeting note.".to_owned();
+            if let Some(e) = excerpt.as_ref().filter(|e| !e.trim().is_empty()) {
+                out.push_str(&format!("\n\n> {}", e.trim().replace('\n', "\n> ")));
+            }
+            out
+        }
         Origin::Agent { client } => format!("Proposed by {client}."),
     }
 }
@@ -488,7 +494,7 @@ fn note_message(item: &InboxItem, note: &MeetingNote, comment: &str) -> String {
     out.push_str(&format!(
         "\n## How to work\n\
          - Find what the meeting asks of me: things to do, changes to tasks I have, meetings to plan. Check what exists first (`atrium tasks list`, `atrium meetings list`), so a change to an existing task becomes a change, not a duplicate.\n\
-         - Add one inbox item per action with `--source-key {key}`, so they show under this note: `atrium inbox add task|change|event ... --source-key {key}`. One item, one action; leave out what is only information.\n\
+         - Add one inbox item per action with `--source-key {key}`, so they show under this note, and `--quote` with the passage of the summary it comes from, word for word, so I see why: `atrium inbox add task|change|event ... --source-key {key} --quote \"...\"`. One item, one action; leave out what is only information.\n\
          - Don't write anything to Notion or the calendar yourself: I decide on each item in the Inbox.\n\
          - The whole transcript is in OpenWhispr on my Mac (note `{}`), if the summary isn't enough; read it, never change it.\n\
          - If something is unclear, ask me here. If the note can't be processed, run `atrium inbox return {id} --reason \"...\"`.\n\
@@ -646,6 +652,7 @@ mod tests {
             source: Origin::Meeting {
                 note_id: "b5277eb5".into(),
                 event_id: None,
+                excerpt: None,
             },
             source_key: "note:b5277eb5".into(),
             guesses: vec![],

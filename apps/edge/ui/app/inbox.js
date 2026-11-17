@@ -54,14 +54,28 @@ export function kindOf(s) {
   }
 }
 
-/** Where an item came from: an icon and words. @param {InboxItem} s @returns {[unknown, string]} */
-export function originOf(s) {
+/**
+ * The meeting note an item came from, when the Inbox has it: ready, or
+ * done in the last two weeks.
+ * @param {InboxItem[]} items @param {InboxItem} s @returns {InboxItem|undefined}
+ */
+export function noteOf(items, s) {
+  if (s.kind === "meeting_note") return s;
+  if (s.source.kind !== "meeting") return undefined;
+  return items.find((x) => x.kind === "meeting_note" && x.source_key === s.source_key);
+}
+
+/** Where an item came from: an icon and words. @param {InboxItem} s @param {InboxItem} [note] its meeting note @returns {[unknown, string]} */
+export function originOf(s, note) {
   const o = s.source;
   if (o.kind === "capture") {
     const where = [o.app_name, o.window_title].filter(Boolean).join(" · ");
     return [ICON.capture, where ? `Captured from ${where}` : "Captured"];
   }
-  if (o.kind === "meeting") return [ICON.meeting, s.note ? `Meeting note · ${s.note.title}` : "From a meeting note"];
+  if (o.kind === "meeting") {
+    const n = s.note ?? note?.note;
+    return [ICON.meeting, n ? `Meeting note · ${n.title}` : "From a meeting note"];
+  }
   if (o.kind === "email") return [ICON.mail, `Email${o.subject ? ` · ${o.subject}` : ""}${o.from ? ` · ${o.from}` : ""}`];
   return [ICON.agent, `Proposed by ${o.client}`];
 }
@@ -153,10 +167,46 @@ function EmailSource({ s, ctx }) {
   </div>`;
 }
 
-/** The captured or emailed text, with what asks for the action marked. @param {{ s: InboxItem }} p */
+/** Marks the block of a rendered summary where `passage` starts (ignoring spacing, case and Markdown). @param {HTMLElement} el @param {string} passage */
+function markPassage(el, passage) {
+  const norm = (/** @type {string} */ t) => t.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const want = norm(passage).slice(0, 80);
+  if (!want) return;
+  const hit = [...el.querySelectorAll("p, .li, .mh, summary")].find((b) => norm(b.textContent ?? "").includes(want));
+  hit?.classList.add("hit");
+}
+
+/**
+ * The meeting note an item came from, under "Where it came from": its
+ * title, which opens the note, the passage the item comes from, and the
+ * whole summary folded, that passage marked in it. Without the note (done
+ * over two weeks ago) only the passage shows; without a passage (an older
+ * item), the task's text.
+ * @param {{ s: InboxItem, note: InboxItem|undefined, ctx: Ctx }} p
+ */
+function NoteSource({ s, note, ctx }) {
+  const o = /** @type {Extract<InboxItem["source"], { kind: "meeting" }>} */ (s.source);
+  const n = note?.note;
+  const a = s.action;
+  const body = a?.action === "create_task" ? a.body : null;
+  const url = note?.steps?.pushed_at ? n?.meeting_url : null;
+  return html`<div class="src">
+    <div class="origin">${ICON.meeting}${note
+      ? html`<button class="lnk" title="Open the note" onClick=${() => ctx.select({ kind: "suggestion", id: note.id })}><b>${n?.title ?? note.title}</b></button>`
+      : html`<b>A meeting note</b>`}${n?.started_at ? ` · ${timeWords(n.started_at)}` : ""}</div>
+    ${o.excerpt ? html`<${Quote} s=${s} />` : body ? html`<div class="quote">${short(body, 400)}</div>` : null}
+    ${n?.summary && html`<details class="nsum" onToggle=${(/** @type {any} */ e) => e.currentTarget.open && e.currentTarget.querySelector(".hit")?.scrollIntoView({ block: "nearest" })}>
+      <summary class="lnk">The whole summary</summary>
+      <div ref=${(/** @type {HTMLElement|null} */ el) => el && o.excerpt && !el.querySelector(".hit") && markPassage(el, o.excerpt)}><${Markdown} md=${n.summary} ctx=${ctx} /></div>
+    </details>`}
+    ${url && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (url))}>Open in Notion</button>`}
+  </div>`;
+}
+
+/** The captured, emailed or noted text, with what asks for the action marked. @param {{ s: InboxItem }} p */
 export function Quote({ s }) {
   const o = s.source;
-  if (o.kind === "email" && o.excerpt) return html`<div class="quote"><mark>${o.excerpt}</mark></div>`;
+  if ((o.kind === "email" || o.kind === "meeting") && o.excerpt) return html`<div class="quote"><mark>${o.excerpt}</mark></div>`;
   if (o.kind !== "capture" || !o.selection) return null;
   return html`<div class="quote">${o.context_before ? `…${o.context_before.slice(-160)}` : ""}<mark>${o.selection}</mark>${o.context_after ? `${o.context_after.slice(0, 160)}…` : ""}</div>`;
 }
@@ -455,7 +505,7 @@ export function Inbox({ data, waiting, ctx }) {
       )}
       ${groups.map((g) => {
         const first = g.items[0];
-        const [ic, text] = originOf(first);
+        const [ic, text] = originOf(first, noteOf([...(data?.items ?? []), ...(data?.done ?? [])], first));
         const closed = ctx.collapsed.has(foldId(g.key));
         const kinds = [...new Set(g.items.map(kindOf))].join(" · ");
         return html`<div class="igroup" key=${g.key}>
@@ -518,7 +568,8 @@ function Skipped({ ctx, list, onBack, onPromoted }) {
 /** One item in the pane: what Accept writes, editable, and where it came from. @param {{ s: InboxItem, items: InboxItem[], ctx: InboxCtx, onClose: () => void }} p */
 export function ItemPane({ s, items, ctx, onClose }) {
   const { m } = ctx;
-  const [ic, text] = originOf(s);
+  const note = noteOf(items, s);
+  const [ic, text] = originOf(s, note);
   const narrow = ctx.tier === "narrow";
   const edited = ctx.edited.get(s.id) ?? new Set();
   /** @param {string} field */
@@ -603,11 +654,13 @@ export function ItemPane({ s, items, ctx, onClose }) {
   const o = s.source;
   const src = o.kind === "email"
     ? html`<${EmailSource} key=${s.id} s=${s} ctx=${ctx} />`
-    : s.kind === "meeting_note" || o.kind === "meeting"
+    : s.kind === "meeting_note"
       ? html`<div class="src"><div class="origin">${ICON.meeting}<b>${s.note?.title ?? "A meeting note"}</b></div>${s.note?.summary && html`<${Markdown} md=${s.note.summary} ctx=${ctx} />`}</div>`
-      : o.kind === "capture"
-        ? html`<div class="src"><div class="origin">${ic}${text}</div><${Quote} s=${s} />${o.url && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.url))}>Open where it was captured</button>`}</div>`
-        : html`<div class="src"><div class="origin">${ic}${text}</div>${a?.action === "create_task" && a.body ? html`<div class="quote">${short(a.body, 400)}</div>` : null}</div>`;
+      : o.kind === "meeting"
+        ? html`<${NoteSource} key=${s.id} s=${s} note=${note} ctx=${ctx} />`
+        : o.kind === "capture"
+          ? html`<div class="src"><div class="origin">${ic}${text}</div><${Quote} s=${s} />${o.url && html`<button class="lnk" onClick=${() => ctx.open(/** @type {string} */ (o.url))}>Open where it was captured</button>`}</div>`
+          : html`<div class="src"><div class="origin">${ic}${text}</div>${a?.action === "create_task" && a.body ? html`<div class="quote">${short(a.body, 400)}</div>` : null}</div>`;
   const sibs = items.filter((x) => x.source_key === s.source_key);
   const where = o.kind === "email" ? "email" : o.kind === "meeting" ? "note" : o.kind === "capture" ? "capture" : "agent";
   return html`

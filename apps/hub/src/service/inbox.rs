@@ -302,6 +302,7 @@ pub fn add(api: &Api, p: &Principal, req: AddInboxItemRequest) -> Result<InboxIt
         None if kind == ItemKind::MeetingNote => Origin::Meeting {
             note_id: note.as_ref().map(|n| n.note_id.clone()).unwrap_or_default(),
             event_id: note.as_ref().and_then(|n| n.meeting.clone()),
+            excerpt: None,
         },
         // What an agent found processing a note shows under the note.
         None => match req
@@ -312,6 +313,7 @@ pub fn add(api: &Api, p: &Principal, req: AddInboxItemRequest) -> Result<InboxIt
             Some(n) if !n.trim().is_empty() => Origin::Meeting {
                 note_id: n.trim().to_owned(),
                 event_id: None,
+                excerpt: None,
             },
             _ => Origin::Agent {
                 client: p.name.clone(),

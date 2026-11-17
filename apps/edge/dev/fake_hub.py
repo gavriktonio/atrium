@@ -539,6 +539,15 @@ def extra_items():
                           "source_key": f"note:{note_id}", "guesses": [], "state": "ready",
                           "steps": {"pushed_at": None, "processing_since": None, "processed_at": None, "made": 0},
                           "added_by": "edge", "created_at": now()}
+        # What processing the standup found, quoting its summary.
+        prices = str(uuid.uuid4())
+        EXTRA[prices] = {"id": prices, "kind": "suggestion", "title": "Get the berth prices from Sam",
+                         "action": {"action": "create_task", "title": "Get the berth prices from Sam", "status": "todo",
+                                    "project": "northwind", "due": day(4), "assignees": []},
+                         "source": {"kind": "meeting", "note_id": "note-2", "event_id": None,
+                                    "excerpt": "Sam sends the berth prices by Friday"},
+                         "source_key": "note:note-2", "guesses": [], "state": "ready",
+                         "added_by": "pi", "created_at": now()}
         ref = list(TASKS)[0]
         ch = str(uuid.uuid4())
         EXTRA[ch] = {"id": ch, "kind": "suggestion", "title": TASKS[ref]["title"],
