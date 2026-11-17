@@ -17,6 +17,9 @@ pub enum Origin {
     Meeting {
         note_id: String,
         event_id: Option<String>,
+        /// The passage of the note's summary the action comes from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
     },
     Email {
         message_id: String,

@@ -336,8 +336,9 @@ sequenceDiagram
   page that already holds the summary is left alone. It needs
   `inbox:review` and `meetings:write:<account>`.
 - **Process** (`inbox.process_note`, or `inbox.handoff` on a note) records
-  the agent's thread; the agent adds items under the note's source key
-  and completes the note with `inbox.complete`. Pushed and processed, the
+  the agent's thread; the agent adds items under the note's source key,
+  each with the passage of the summary it comes from (the source's
+  `excerpt`), and completes the note with `inbox.complete`. Pushed and processed, the
   note is done.
 - **Process again** works on any note no agent is processing, a done one
   too ([ADR 0036](../adr/0036-process-a-note-again.md)): a done note is

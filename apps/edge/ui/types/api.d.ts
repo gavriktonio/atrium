@@ -2191,6 +2191,8 @@ export interface components {
         };
         Origin: components["schemas"]["CapturePayload"] | {
             event_id?: string | null;
+            /** @description The passage of the note's summary the action comes from. */
+            excerpt?: string | null;
             /** @constant */
             kind: "meeting";
             note_id: string;

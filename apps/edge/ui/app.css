@@ -344,6 +344,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); o
   .src { border: 1px solid var(--line2); border-radius: 5px; padding: 10px 12px; display: grid; gap: 6px; background: var(--bg); }
   .src .mailbody { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.5; color: var(--muted); max-height: 46vh; overflow-y: auto; border-left: 2px solid var(--line); padding-left: 10px; }
   .src .mailbody mark { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--fg); border-radius: 2px; padding: 0 2px; }
+  .src .nsum > summary { cursor: pointer; list-style: none; width: fit-content; font-size: 12.5px; }
+  .src .nsum > summary::-webkit-details-marker { display: none; }
+  .src .nsum[open] > summary { margin-bottom: 6px; }
+  .src .nsum .hit { background: color-mix(in srgb, var(--warn) 22%, transparent); border-radius: 2px; }
   .sibs { display: grid; gap: 2px; }
   .sib { display: flex; gap: 8px; align-items: center; border: 0; background: none; padding: 4px 6px; border-radius: 4px; font-size: 12.5px; text-align: left; min-width: 0; color: inherit; }
   .sib:hover { background: var(--hover); } .sib.on { background: var(--sel); }

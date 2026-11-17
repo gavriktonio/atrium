@@ -168,6 +168,7 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium inbox add event --title ... --calendar <ref> (--start \| --date) [...]` | `inbox.add`: a calendar entry |
 | `atrium inbox add json <file \| ->` | `inbox.add` with anything it takes (an email source, guesses, a meeting note) |
 | (each `add`: `--source-key <key> --item-title ... --idempotency-key`) | items with the same source key are grouped |
+| (each `add`: `--quote "..."`, with `--source-key note:<id>`) | the passage of the meeting note's summary the item comes from, shown with it |
 | `atrium inbox complete <id> [--set field=value ... \| --action-file]` | `inbox.complete`: apply an item handed off to you, with the changes asked for; a meeting note you processed, without changes |
 | `atrium inbox return <id> --reason "..."` | `inbox.return`: give it back |
 | `atrium inbox accept <id> [--action-file]`, `dismiss <id>`, `snooze <id> [--until]` | `inbox.accept`, `inbox.dismiss`, `inbox.snooze` (the user's; need `inbox:review`) |

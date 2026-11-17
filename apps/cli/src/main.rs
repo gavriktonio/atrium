@@ -45,7 +45,7 @@ use atrium_core::inbox::{
     ItemKind, ReturnItemRequest, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::model::{EventKind, Priority, TaskDraft, TaskSize, TaskStatus};
-use atrium_core::suggestion::{Action, SuggestionStatus};
+use atrium_core::suggestion::{Action, Origin, SuggestionStatus};
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
@@ -759,6 +759,36 @@ struct AddCommon {
     /// What the item is called in the Inbox; default the action's title.
     #[arg(long = "item-title")]
     item_title: Option<String>,
+    /// The passage of a meeting note's summary the item comes from, word
+    /// for word; with `--source-key note:<id>`.
+    #[arg(long)]
+    quote: Option<String>,
+}
+
+impl AddCommon {
+    /// The meeting note `--quote` quotes, from its `note:` source key.
+    fn source(&self) -> anyhow::Result<Option<Origin>> {
+        let Some(quote) = self
+            .quote
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        else {
+            return Ok(None);
+        };
+        match self
+            .source_key
+            .as_deref()
+            .and_then(|k| k.trim().strip_prefix("note:"))
+        {
+            Some(n) if !n.trim().is_empty() => Ok(Some(Origin::Meeting {
+                note_id: n.trim().to_owned(),
+                event_id: None,
+                excerpt: Some(quote.to_owned()),
+            })),
+            _ => bail!("--quote quotes a meeting note: give its --source-key note:<id> too"),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1308,6 +1338,7 @@ async fn inbox(hub: &HubClient, out: &Out, c: InboxCommand) -> anyhow::Result<()
             let req = match *a {
                 InboxAddCommand::Task { draft, common } => {
                     let body = draft.body()?;
+                    let source = common.source()?;
                     let target = match &draft.database {
                         Some(d) => Some(
                             atrium_core::api::parse_database_ref(d)
@@ -1330,6 +1361,7 @@ async fn inbox(hub: &HubClient, out: &Out, c: InboxCommand) -> anyhow::Result<()
                             source_link: draft.source_link,
                             ..TaskDraft::default()
                         })),
+                        source,
                         source_key: common.source_key,
                         idempotency_key: draft.idempotency_key,
                         ..AddInboxItemRequest::default()
@@ -1347,6 +1379,7 @@ async fn inbox(hub: &HubClient, out: &Out, c: InboxCommand) -> anyhow::Result<()
                     idempotency_key,
                     common,
                 } => AddInboxItemRequest {
+                    source: common.source()?,
                     title: common.item_title,
                     action: Some(Action::UpdateTask {
                         task: task_ref,
@@ -1368,6 +1401,7 @@ async fn inbox(hub: &HubClient, out: &Out, c: InboxCommand) -> anyhow::Result<()
                 InboxAddCommand::Event { meeting, common } => {
                     let key = meeting.idempotency_key.clone();
                     AddInboxItemRequest {
+                        source: common.source()?,
                         title: common.item_title,
                         action: Some(Action::CreateEvent(meeting_request(meeting)?)),
                         source_key: common.source_key,
@@ -2204,6 +2238,24 @@ mod tests {
         assert_eq!(d.title, "Reply to Lena about VAT");
         assert!(changed_action(&task, &["due=Monday".to_owned()]).is_err());
         assert!(changed_action(&task, &["no-equals".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_quote_comes_from_a_meeting_note() {
+        let common = |key: &str| AddCommon {
+            source_key: Some(key.into()),
+            item_title: None,
+            quote: Some(" Mara sends the budget by Friday ".into()),
+        };
+        let Some(Origin::Meeting {
+            note_id, excerpt, ..
+        }) = common("note:b5277eb5").source().unwrap()
+        else {
+            panic!("a meeting note");
+        };
+        assert_eq!(note_id, "b5277eb5");
+        assert_eq!(excerpt.as_deref(), Some("Mara sends the budget by Friday"));
+        assert!(common("email:personal:m1").source().is_err());
     }
 
     #[test]

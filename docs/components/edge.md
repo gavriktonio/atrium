@@ -207,7 +207,11 @@ Calendar merges the month views it shows.
   with *Anything to look out for*; the note stays, "Processing…", until
   the agent completes it. A processed note has Process again, to have an
   agent (another model, say) read it afresh
-  ([ADR 0036](../adr/0036-process-a-note-again.md)). Snoozed items sit in a folded section at the bottom and don't
+  ([ADR 0036](../adr/0036-process-a-note-again.md)). An item processing
+  made shows, under *Where it came from*, the note's title (which opens
+  the note), the passage of the summary it comes from (`excerpt`, which
+  the agent gives with `--quote`; the card shows it too), and the whole
+  summary folded, that passage marked. Snoozed items sit in a folded section at the bottom and don't
   count, and so do the meeting notes done in the last 14 days (Done),
   to process again. The Skipped log (`dash_skipped`, `dash_promote`) is reached from
   the bottom of the list. Keys: ↵ accept, H hand off, E dismiss, S

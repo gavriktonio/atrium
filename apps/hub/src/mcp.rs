@@ -369,7 +369,8 @@ struct InboxAddArgs {
     /// What the item is called in the Inbox; default the action's title.
     title: Option<String>,
     /// Where it came from; default you. For an email: `{"kind": "email", "message_id",
-    /// "account", "from", "subject", "excerpt"}`.
+    /// "account", "from", "subject", "excerpt"}`; for a meeting note you process:
+    /// `{"kind": "meeting", "note_id", "excerpt"}`, the excerpt the passage of its summary.
     source: Option<Origin>,
     /// Groups items from one source (an email, a conversation); default worked out from
     /// `source`.
