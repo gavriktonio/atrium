@@ -929,6 +929,14 @@ mod tests {
             "u0000000-0000-4000-8000-000000000001"
         );
         assert_eq!(props["Where"]["rich_text"][0]["text"]["content"], "Room 2");
+        // An option that reads as the project by its id is written as it.
+        let mut renamed = dir();
+        renamed.projects[0].name = "VOPUS HOME".into();
+        let props = m.draft_properties(&draft, &renamed).unwrap();
+        assert_eq!(
+            props["Project"],
+            json!({ "multi_select": [{ "name": "VOPUS" }] })
+        );
 
         let patch = EventPatch {
             time: Some(EventTime {

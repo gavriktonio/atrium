@@ -1381,12 +1381,15 @@ fn project_value(account: &str, b: &Bound, project: &str, dir: &Directory) -> Re
         .into_iter()
         .next()
         .or_else(|| {
+            // The option that reads as this project (see
+            // `Directory::project_by_name`): its name, an alias or its id.
             let p = dir.projects.iter().find(|p| p.id == project)?;
             let options = b.schema.kind.option_names();
             std::iter::once(&p.name)
                 .chain(&p.aliases)
-                .find(|n| options.contains(&n.as_str()))
-                .cloned()
+                .chain(std::iter::once(&p.id))
+                .find_map(|n| options.iter().find(|o| o.eq_ignore_ascii_case(n)))
+                .map(|o| (*o).to_owned())
         })
         .ok_or_else(|| b.err(format!("no source value for project {project:?}")))?;
     b.encode_option(&name)
