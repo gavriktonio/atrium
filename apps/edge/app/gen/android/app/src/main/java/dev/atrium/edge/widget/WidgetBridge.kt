@@ -2,9 +2,11 @@
 // widget.rs), both in this process:
 //
 // - wake(): the widget wrote a tap or a filter; Rust takes it at once.
-//   Rust's library is loaded only once the activity has started in this
-//   process. Without it there is no one to wake, and Rust takes the files
-//   when the app next starts.
+//   Rust's app starts only with the activity in this process. Without it
+//   there is no one to wake, and the widget asks for a background refresh
+//   (RefreshWorker), which takes the files.
+// - refresh(): the background refresh (ADR 0038). It loads Rust's library
+//   when the activity has not, and blocks until the snapshot is written.
 // - watch(): Rust writes `widget/reload` when what the widget shows has
 //   changed; every Today widget is drawn again.
 
@@ -12,17 +14,34 @@ package dev.atrium.edge.widget
 
 import android.content.Context
 import android.os.FileObserver
+import android.util.Log
 
 object WidgetBridge {
-  /** `Java_dev_atrium_edge_widget_WidgetBridge_wake` in Rust. */
+  private const val TAG = "AtriumWidget"
+
+  /** `Java_dev_atrium_edge_widget_WidgetBridge_wake` in Rust: false when
+   *  the app has not started in this process. */
   @JvmStatic
-  private external fun wake()
+  private external fun wake(): Boolean
+
+  /** `Java_dev_atrium_edge_widget_WidgetBridge_refresh` in Rust. */
+  @JvmStatic
+  private external fun refresh(dataDir: String): Boolean
 
   /** Wakes the app; false when its Rust side is not running. */
   fun tell(): Boolean = try {
     wake()
-    true
   } catch (e: UnsatisfiedLinkError) {
+    false
+  }
+
+  /** Brings the widget's snapshot up to date from the hub. Blocks, for up
+   *  to 45 seconds: call it from a worker thread. */
+  fun fetch(ctx: Context): Boolean = try {
+    System.loadLibrary("atrium_edge_lib")
+    refresh(ctx.dataDir.path).also { Log.i(TAG, "background refresh: " + if (it) "written" else "not written") }
+  } catch (e: UnsatisfiedLinkError) {
+    Log.w(TAG, "no Rust library for the widget's refresh", e)
     false
   }
 

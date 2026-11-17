@@ -42,6 +42,10 @@ tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
 # Work mail from Apple Mail, classified on the Mac.
 atrium-edge-client = { workspace = true, features = ["mail"] }
 
+# The Android widget's background refresh (JNI); the version tao uses.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
 

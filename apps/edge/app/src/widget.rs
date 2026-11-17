@@ -23,6 +23,12 @@
 //!   app the same way; the app saves it to the preferences, so the window
 //!   follows (`prefs:changed`), and the snapshot then names it. A change
 //!   of filter in the window reloads the widget at once.
+//! - On Android the widget also refreshes in the background (ADR 0038):
+//!   its job calls `WidgetBridge.refresh` every 15 minutes and after a tap
+//!   made while the app is not running. With the app running in the
+//!   process, its dashboard fetches and its loop writes; without it, a
+//!   dashboard over the same files takes the taps, sends them, fetches
+//!   what the widget shows and writes the snapshot, with no window.
 //!
 //! The macOS widget extension is sandboxed: it reaches only `widget/`, by
 //! a temporary exception in its entitlements (no App Group, since the app
@@ -34,7 +40,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use atrium_edge_client::widget::{self, Input, Scope, Widget, Written};
+use atrium_edge_client::widget::{Scope, Widget, Written};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 
@@ -52,6 +58,9 @@ const TICK: Duration = Duration::from_secs(60);
 pub struct State {
     widget: Widget,
     dirty: Notify,
+    /// A turn of the loop wrote the snapshot (and reloaded the widget if
+    /// it changed).
+    written: Notify,
 }
 
 /// Wakes the loop when the widget wrote an action (the Darwin notification,
@@ -68,8 +77,11 @@ pub fn setup(app: &AppHandle, data_dir: &Path) {
     let state = Arc::new(State {
         widget: Widget::new(data_dir.join("widget")),
         dirty: Notify::new(),
+        written: Notify::new(),
     });
     app.manage(state.clone());
+    #[cfg(target_os = "android")]
+    let _ = LIVE.set(app.clone());
     let actions = ACTIONS.get_or_init(|| Arc::new(Notify::new())).clone();
     let bridge = bridge::load(state.widget.dir());
     match &bridge {
@@ -79,6 +91,88 @@ pub fn setup(app: &AppHandle, data_dir: &Path) {
         }
     }
     tauri::async_runtime::spawn(run(app.clone(), state, actions, bridge));
+}
+
+/// The running app, for a background refresh in its process.
+#[cfg(target_os = "android")]
+static LIVE: OnceLock<AppHandle> = OnceLock::new();
+
+/// One background refresh at a time without the app.
+#[cfg(target_os = "android")]
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The longest a background refresh runs; the snapshot is written with the
+/// widget's taps before it fetches.
+#[cfg(target_os = "android")]
+const REFRESH_LIMIT: Duration = Duration::from_secs(45);
+/// How long a background refresh waits for each of the hub's answers.
+#[cfg(target_os = "android")]
+const ALONE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long it waits for the running app to write the snapshot.
+#[cfg(target_os = "android")]
+const WRITTEN_WAIT: Duration = Duration::from_secs(5);
+
+/// Android's background refresh (`WidgetBridge.refresh`, ADR 0038): with
+/// the app running in this process, its dashboard fetches and sends, and
+/// its loop writes the snapshot and takes the widget's taps; without it,
+/// the dashboard over the same files does it once, with no window.
+/// Answers whether the snapshot was written.
+#[cfg(target_os = "android")]
+async fn refresh(data_dir: &Path) -> bool {
+    if let Some(app) = LIVE.get() {
+        let dash = app.state::<dashboard::State>().dash.clone();
+        atrium_edge_client::widget::sync(&dash, Vec::new()).await;
+        let state = app.state::<Arc<State>>().inner().clone();
+        let written = state.written.notified();
+        tokio::pin!(written);
+        written.as_mut().enable();
+        on_action();
+        return tokio::time::timeout(WRITTEN_WAIT, written).await.is_ok();
+    }
+    let _one = ALONE.lock().await;
+    let url = std::fs::read_to_string(data_dir.join("edge.yaml"))
+        .ok()
+        .and_then(|t| atrium_edge_client::Settings::from_yaml(&t).ok())
+        .and_then(|s| s.hub_url);
+    let (Some(url), Some(token)) = (url, crate::token::load(data_dir)) else {
+        tracing::info!("widget refresh: not paired");
+        return false;
+    };
+    let client =
+        atrium_edge_client::HubClient::with_agent(&url, &token, ALONE_TIMEOUT, crate::AGENT);
+    let hub = Arc::new(atrium_edge_client::SharedClient::new(
+        Some(url),
+        Some(client),
+    ));
+    let dash = match crate::open_dashboard(data_dir, hub, Arc::new(Quiet)) {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot open the dashboard for the widget");
+            return false;
+        }
+    };
+    let prefs = atrium_edge_client::FilePrefs::new(data_dir.join("prefs.json"));
+    let widget = Widget::new(data_dir.join("widget"));
+    let update = atrium_edge_client::widget::refresh(&widget, &dash, &prefs).await;
+    match &update.written {
+        Ok(_) => tracing::info!(
+            reachable = ?dash.connection().reachable,
+            "widget refresh without the app: snapshot written"
+        ),
+        Err(e) => tracing::warn!(error = %e, "cannot write the widget's snapshot"),
+    }
+    update.written.is_ok()
+}
+
+/// No window to tell: a background refresh's dashboard changes only files.
+#[cfg(target_os = "android")]
+struct Quiet;
+
+#[cfg(target_os = "android")]
+impl atrium_edge_client::Sink for Quiet {
+    fn views_changed(&self, _: &[atrium_edge_client::ViewKey]) {}
+    fn write_settled(&self, _: &atrium_edge_client::Settled) {}
+    fn connection_changed(&self, _: &atrium_edge_client::Connection) {}
 }
 
 /// Something the widget shows may have changed.
@@ -110,42 +204,26 @@ async fn run(
     let mut tapped = true;
     loop {
         let dash = app.state::<dashboard::State>().dash.clone();
-        if tapped {
-            let taken = state.widget.take_actions();
-            if !taken.is_empty() {
-                let ids = widget::apply_actions(&state.widget, &dash, &taken);
-                let d = dash.clone();
-                tauri::async_runtime::spawn(async move {
-                    for id in ids {
-                        d.send(id).await;
-                    }
-                });
-            }
-        }
         let store = app.state::<dashboard::State>().prefs.clone();
-        let mut input = Input::from_dashboard(&dash, store.load(), &dash.connection());
-        let choice = state.widget.choice();
-        let mut prefs = input.prefs.clone();
-        if let Some((c, _)) = &choice
-            && widget::apply_choice(&input, &mut prefs, c)
-        {
-            match store.save(prefs) {
-                Ok(saved) => {
-                    let _ = app.emit("prefs:changed", &saved);
-                    input.prefs = saved;
+        let update = state
+            .widget
+            .update(&dash, store.as_ref(), tapped, chrono::Utc::now());
+        if !update.sends.is_empty() {
+            let d = dash.clone();
+            tauri::async_runtime::spawn(async move {
+                for id in update.sends {
+                    d.send(id).await;
                 }
-                Err(e) => tracing::warn!(error = %e, "cannot save the widget's filter"),
-            }
+            });
         }
-        let snapshot = state.widget.snapshot(&input, chrono::Utc::now());
-        let written = state.widget.write(&snapshot);
-        match &written {
+        if let Some(saved) = &update.saved {
+            let _ = app.emit("prefs:changed", saved);
+        }
+        let snapshot = update.snapshot;
+        match &update.written {
             Ok(Written::Changed) => owed = true,
             Ok(Written::Quiet | Written::Unchanged) => {}
             Err(e) => tracing::warn!(error = %e, "cannot write the widget's snapshot"),
-        }
-        if let (Some((_, read)), Ok(_)) = (&choice, &written) {
-            state.widget.settle_choice(read);
         }
         let now_shown = Some((snapshot.filter.clone(), snapshot.scope));
         let refiltered = shown.is_some() && shown != now_shown;
@@ -157,6 +235,7 @@ async fn run(
             last_reload = Some(Instant::now());
             owed = false;
         }
+        state.written.notify_waiters();
         let wait = if owed {
             MIN_RELOAD.saturating_sub(last_reload.map_or(Duration::ZERO, |t| t.elapsed()))
         } else {
@@ -266,6 +345,10 @@ mod bridge {
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
 
+    use jni::JNIEnv;
+    use jni::objects::{JClass, JString};
+    use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean};
+
     pub struct Bridge {
         file: PathBuf,
     }
@@ -297,13 +380,107 @@ mod bridge {
 
     /// `WidgetBridge.wake()` (a `@JvmStatic external fun`): the widget
     /// wrote a tap or a filter. Called on the widget's thread; it only
-    /// wakes the loop.
+    /// wakes the loop. False when the app has not started in this process
+    /// (a background refresh may have loaded the library without it).
     #[allow(unsafe_code)] // an exported symbol the JVM looks up by name; it takes no arguments it reads
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_atrium_edge_widget_WidgetBridge_wake(
         _env: *mut c_void,
         _class: *mut c_void,
-    ) {
+    ) -> jboolean {
+        if super::ACTIONS.get().is_none() {
+            return JNI_FALSE;
+        }
         super::on_action();
+        JNI_TRUE
+    }
+
+    /// `WidgetBridge.refresh(dataDir)` (ADR 0038), from the widget's
+    /// background job, on its worker thread: blocks until the snapshot is
+    /// written (true) or the refresh gave up.
+    #[allow(unsafe_code)] // an exported symbol the JVM looks up by name
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_atrium_edge_widget_WidgetBridge_refresh(
+        mut env: JNIEnv,
+        _class: JClass,
+        data_dir: JString,
+    ) -> jboolean {
+        logcat::init();
+        let Ok(dir) = env.get_string(&data_dir).map(String::from) else {
+            tracing::warn!("widget refresh: no data folder");
+            return JNI_FALSE;
+        };
+        // A panic must not unwind into the JVM.
+        let done = std::panic::catch_unwind(|| {
+            // The timer is made inside the runtime.
+            tauri::async_runtime::block_on(async {
+                tokio::time::timeout(super::REFRESH_LIMIT, super::refresh(Path::new(&dir)))
+                    .await
+                    .unwrap_or(false)
+            })
+        });
+        match done {
+            Ok(true) => JNI_TRUE,
+            Ok(false) => JNI_FALSE,
+            Err(_) => {
+                tracing::error!("the widget's background refresh panicked");
+                JNI_FALSE
+            }
+        }
+    }
+
+    /// Rust's log in logcat (tag `Atrium`) for a background refresh: the
+    /// activity, which sends stdout there, may not have started.
+    mod logcat {
+        use std::ffi::{CString, c_char, c_int};
+        use std::io::Write;
+
+        #[allow(unsafe_code)] // liblog's C function, called once in Line::drop
+        #[link(name = "log")]
+        unsafe extern "C" {
+            fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+        }
+        const INFO: c_int = 4;
+
+        /// One event, written to logcat when it is complete.
+        struct Line(Vec<u8>);
+
+        impl Write for Line {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Drop for Line {
+            #[allow(unsafe_code)] // one call into liblog with two NUL-terminated strings
+            fn drop(&mut self) {
+                self.0.retain(|&b| b != 0);
+                let Ok(text) = CString::new(std::mem::take(&mut self.0)) else {
+                    return;
+                };
+                // SAFETY: both pointers are NUL-terminated strings that
+                // outlive the call; liblog copies them.
+                unsafe { __android_log_write(INFO, c"Atrium".as_ptr(), text.as_ptr()) };
+            }
+        }
+
+        /// Sends `tracing`, and panics, to logcat unless the app already
+        /// set it up.
+        pub fn init() {
+            let set = tracing_subscriber::fmt()
+                .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
+                .with_ansi(false)
+                .without_time()
+                .with_writer(|| Line(Vec::new()))
+                .try_init();
+            if set.is_ok() {
+                std::panic::set_hook(Box::new(|p| tracing::error!("{p}")));
+            }
+        }
     }
 }

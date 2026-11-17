@@ -129,6 +129,22 @@ fn adopt_legacy_dir(dir: &std::path::Path) {
     }
 }
 
+/// The dashboard over the views cached and the writes queued in the app's
+/// data folder.
+pub(crate) fn open_dashboard(
+    data_dir: &std::path::Path,
+    hub: Arc<SharedClient>,
+    sink: Arc<dyn atrium_edge_client::Sink>,
+) -> std::io::Result<Dashboard> {
+    Ok(Dashboard::new(
+        hub,
+        Store::open(&data_dir.join("cache"))?,
+        WriteQueue::open(&data_dir.join("queue").join("writes"))?,
+        std::env::consts::OS,
+        sink,
+    ))
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let config_dir = app.path().app_config_dir()?;
     let data_dir = app.path().app_data_dir()?;
@@ -169,13 +185,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         client,
     ));
 
-    let dash = Arc::new(Dashboard::new(
+    let dash = Arc::new(open_dashboard(
+        &data_dir,
         hub.clone(),
-        Store::open(&data_dir.join("cache"))?,
-        WriteQueue::open(&data_dir.join("queue").join("writes"))?,
-        std::env::consts::OS,
         Arc::new(dashboard::EventSink(app.handle().clone())),
-    ));
+    )?);
     let prefs: Arc<dyn PrefsStore> = Arc::new(FilePrefs::new(data_dir.join("prefs.json")));
     // Projects archived on this device before the hub kept archiving: each
     // is queued on disk for the hub before it is cleared here.

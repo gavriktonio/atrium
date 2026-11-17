@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Today widget (ADR 0027): 4×2 by default, resizable. It is drawn
-     when the app writes a new snapshot; the 30-minute update only catches
-     entries that ended and "as of" while the app is not running. -->
+     when the app or its background refresh (every 15 minutes, ADR 0038)
+     writes a new snapshot; the 30-minute update draws it again and keeps
+     that refresh scheduled. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_today_description"
     android:initialLayout="@layout/widget_unpaired"

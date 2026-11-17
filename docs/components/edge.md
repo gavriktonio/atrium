@@ -15,7 +15,7 @@ the whole app. Only one small crate depends on the OS.
 |---|---|
 | Code | [`apps/edge`](../../apps/edge/) ([setup and development](../../apps/edge/README.md)) |
 | Track | D (M3 capture, M6 dashboard) |
-| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0033](../adr/0033-email-classification.md) email classification, [0037](../adr/0037-every-task-has-a-status.md) every task has a status |
+| Decisions | [0005](../adr/0005-mac-capture.md) capture on the Mac, [0009](../adr/0009-cross-platform-edge-app.md) cross-platform split and capture API, [0013](../adr/0013-dashboard-in-the-app.md) the dashboard in the app, [0014](../adr/0014-start-chat-from-a-capture.md) start chat from a capture, [0018](../adr/0018-dashboard-redesign.md) the dashboard redesign, [0027](../adr/0027-today-widget.md) the Today widget, [0029](../adr/0029-task-order-and-finished-tasks.md) task order and finished tasks, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0033](../adr/0033-email-classification.md) email classification, [0037](../adr/0037-every-task-has-a-status.md) every task has a status, [0038](../adr/0038-android-widget-background-refresh.md) the Android widget's background refresh |
 | Talks to | the hub's `/v1` API and its event stream, with a per-device token |
 | Status | macOS capture, form, offline queue, links, the redesigned dashboard, Start chat (T3), the OpenWhispr watcher and work mail done; project settings on the hub, Android build to verify, Windows backend and Hermes chats open |
 
@@ -448,7 +448,7 @@ and the wiring differ:
 - No countdown: entries say "10:30 – 11:00" (the next one's start in
   the accent), or "now · until 11:00" while they run. The widget is drawn again when an entry starts or ends
   (an inexact alarm, so while the phone is awake), when the snapshot gets
-  old, and every 30 minutes.
+  old, after each background refresh, and every 30 minutes.
 - The widget (Kotlin, in `app/gen/android/app/src/main/java/dev/atrium/edge/widget/`) runs in the
   app's process and reads `widget/` in the app's data folder directly.
   Rust asks for a redraw by writing `widget/reload`, which a
@@ -458,9 +458,22 @@ and the wiring differ:
   place of the Darwin notification); the widget then keeps the process
   awake for six seconds, so the write can reach the hub before Android
   freezes the app in the background.
+- **It refreshes in the background** ([ADR 0038](../adr/0038-android-widget-background-refresh.md)),
+  so it keeps up without opening the app. A WorkManager job
+  (`RefreshWorker`) runs every 15 minutes while a widget is on the home
+  screen and there is a network. It calls `WidgetBridge.refresh(dataDir)`,
+  a JNI function that loads the Rust library if the activity has not.
+  With the app running in the process, its dashboard sends the queued
+  writes and fetches Today, Tasks and Projects, and its loop writes the
+  snapshot. Without it, a dashboard over the same cache, queue, token and
+  preferences does that once, with no window (`widget::refresh`). A run
+  stops after 45 seconds. The job then draws every widget.
 - When Android has stopped the app, there is no Rust in the process to
-  wake: the widget draws taps and filter changes over its last snapshot,
-  and the app takes them when it next starts. A row tapped then still
+  wake (`WidgetBridge.wake()` answers false): the widget draws taps and
+  filter changes over its last snapshot and asks for a background run at
+  once, which takes them, sends them through the write queue and fetches.
+  A task finished from the widget keeps its place across runs: the holds
+  are kept in `widget/held.json`. A row tapped then still
   opens its task: the link arrives before the page listens for `route`,
   so Rust keeps it for 20 seconds and the page takes it when it starts
   (`dash_take_route`).
@@ -483,6 +496,22 @@ sequenceDiagram
   A->>F: takes the tap
   A->>H: PATCH /v1/tasks/{ref} (queued write, idempotency key)
   A->>F: today.json again, then reload
+```
+
+Without the app running, the background job does the app's part:
+
+```mermaid
+sequenceDiagram
+  participant J as RefreshWorker (every 15 min, or after a tap)
+  participant R as Rust (WidgetBridge.refresh)
+  participant F as widget/ and the app's cache
+  participant H as Hub
+  J->>R: refresh(dataDir), loading the library
+  R->>F: takes actions/ and state.json, writes today.json
+  R->>H: queued writes, then GET today, tasks, projects
+  R->>F: today.json again
+  R-->>J: written
+  J->>J: draws every Today widget
 ```
 
 ## A capture, end to end
