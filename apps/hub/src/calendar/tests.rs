@@ -1722,22 +1722,44 @@ async fn connections_from_notion_fill_calendars_feeds_and_take_edits_back() {
         .find(|p| p["properties"]["Name"]["title"][0]["text"]["content"] == "Design chat")
         .unwrap();
     assert_eq!(new_entry["parent"]["data_source_id"], CAL);
-    // The new entry is sent back to Zak's own event, not as a copy.
+    // The new entry is sent back to Zak's own event, not as a copy: as a
+    // patch, which keeps what Atrium does not send, and without `source`,
+    // which only the event's creator may set.
+    Mock::given(method("PATCH"))
+        .and(path(format!(
+            "/calendar/v3/calendars/{ZAK}/events/zaks-own"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "zaks-own" })))
+        .mount(&s.google)
+        .await;
     cals.project(false, false).await.unwrap();
     cals.flush_all().await;
-    let puts: Vec<String> = s
-        .google
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.method.as_str() == "PUT")
-        .map(|r| r.url.path().to_owned())
-        .collect();
+    let own = s
+        .google_calls(
+            "PATCH",
+            &format!("/calendar/v3/calendars/{ZAK}/events/zaks-own"),
+        )
+        .await;
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0]["summary"], "Design chat");
+    assert!(own[0].get("source").is_none(), "{}", own[0]);
     assert!(
-        puts.iter().any(|p| p.ends_with("/events/zaks-own")),
-        "{puts:?}"
+        s.google_calls(
+            "PUT",
+            &format!("/calendar/v3/calendars/{ZAK}/events/zaks-own")
+        )
+        .await
+        .is_empty(),
+        "never replaced whole"
     );
+    let adopted = cals
+        .cache()
+        .items(Some(ROW_GOOGLE))
+        .unwrap()
+        .into_iter()
+        .find(|r| r.target_id == "zaks-own")
+        .unwrap();
+    assert_eq!(adopted.state, crate::meetings::ItemState::Sent);
 
     // Zak deletes the standup in his calendar: it leaves his calendar only.
     Mock::given(method("GET"))

@@ -40,6 +40,12 @@ pub fn created_id(idempotency_key: &str) -> String {
     format!("atrium{}", &sha(&format!("create:{idempotency_key}"))[..40])
 }
 
+/// Whether Atrium chose the event id `id` ([`created_id`],
+/// [`projected_id`], [`connection_id`]), rather than Google.
+pub fn is_created_here(id: &str) -> bool {
+    id.starts_with("atrium")
+}
+
 /// The id of the projected copy of the entry with ref `source`.
 pub fn projected_id(source: &str) -> String {
     format!("atrium{}", &sha(&format!("projection:{source}"))[..40])
