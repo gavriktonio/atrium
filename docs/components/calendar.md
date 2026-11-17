@@ -204,7 +204,7 @@ app ([ADR 0039](../adr/0039-shared-calendars.md)).
 | `Kinds` | multi-select | `Meeting` (the default), `Time off`, `Deadline`, `Other` |
 | `Access` | select | `Read only` (the default) or `Read and write` (Google only) |
 | `Link` | URL | written by Atrium: the subscribe link |
-| `Atrium` | text | written by Atrium: what the connection does, or what is wrong |
+| `Atrium` | text | written by Atrium: what the connection does, or what is wrong (a calendar not shared for changes, or an event Google refused, with its title and Google's reason) |
 
 - **Filters**: an entry goes when it matches every filter that is set,
   and any value within one. The window is 7 days back to 120 ahead; an
