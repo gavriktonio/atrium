@@ -1081,7 +1081,7 @@ button.ico-b:disabled { cursor: default; opacity: 0.75; }
    Dependencies as one line of links. */
 .dbar .mini { white-space: nowrap; flex: none; }
 .dbar .pcrumb { flex: 1 1 auto; }
-.dbar > .grow { flex: 0; }
+.dbar > .grow:empty { flex: 0; }
 .dbar .pcrumb .lnk { flex: 0 1 auto; }
 .dbar .cdn { border: 0; background: none; padding: 0; width: 18px; height: 22px; display: grid; place-items: center; border-radius: 4px; color: var(--faint); flex: none; margin-left: -4px; }
 .dbar .cdn svg { width: 10px; height: 10px; }
@@ -1218,3 +1218,17 @@ button.pv:hover, label.pv:hover, .pv.inl:hover { background: var(--hover); }
 .toast.bad button.tx:hover { color: #fff; }
 .narrow .toast button.tx { min-width: 36px; padding: 0; margin: 0 -6px 0 -2px; }
 
+/* The status menu with sizes: a line's icons in each size, then its name.
+   Only the hovered and the current line show them at full strength. */
+.mgrid { display: flex; align-items: center; border-radius: 4px; }
+.mgrid:hover { background: var(--hover); }
+.mgrid.on { background: var(--sel); }
+.mgrid .cells { display: flex; gap: 1px; padding: 0 2px; flex: none; }
+.mgrid .cell { width: 24px; height: 24px; border: 0; background: none; padding: 0; border-radius: 5px; display: grid; place-items: center; opacity: 0.4; }
+.mgrid:hover .cell, .mgrid.on .cell, .mgrid:focus-within .cell { opacity: 1; }
+.mgrid .cell:hover, .mgrid .cell:focus-visible { background: var(--surface); box-shadow: 0 0 0 1px var(--line); outline: 0; }
+.mgrid .cell.on { background: var(--surface); box-shadow: 0 0 0 1.5px var(--accent); }
+.mgrid .mi { flex: 1; min-width: 0; padding-left: 4px; }
+.mgrid .mi:hover, .mgrid.on .mi { background: none; }
+.mgrid .mi .tick { order: 2; margin-left: auto; }
+.narrow .mgrid .cell { width: 36px; height: 44px; }

@@ -130,7 +130,12 @@ Calendar merges the month views it shows.
   (`dash_update_task` with `subtasks`), add one inline, add an existing
   task, turn the notes' to-dos into subtasks. Finishing a parent's last
   open subtask offers to finish the parent. The row menu has "Make a
-  subtask of…", "Add subtasks" and "Move out of its parent".
+  subtask of…", "Add subtasks" and "Move out of its parent". When the
+  task's database has a size field, the status menu (from the Status or
+  the Size chip, or S) is a grid: each status line shows its icon in every
+  size, Quick, Session, Feature and none, then its name. A click on an icon
+  sets the status and the size together; one on the name changes only the
+  status. ←/→ walk a line's icons, ↑/↓ keep to the column.
 - **Dependencies** ([ADR 0028](../adr/0028-task-dependencies.md),
   [ADR 0032](../adr/0032-blocked-tasks-in-the-app.md),
   `ui/app/blockers.js`): a task an open task blocks has the blocked
