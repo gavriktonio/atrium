@@ -122,7 +122,7 @@ export function TaskPane({ task: t, ctx, onClose }) {
           <button class=${`chip${blocked ? " bad" : ""}`} id="task-status" disabled=${ro} onClick=${menu("t-status")} title="Status">
             <${StatusIcon} t=${t} sm />${t.status_option ?? STATUS[t.status ?? "todo"]}</button>
           ${t.priority && html`<button class=${`chip${t.priority === "urgent" ? " bad" : ""}`} id="task-priority" disabled=${ro} onClick=${menu("t-pri")} title="Priority (P)"><${PriBars} p=${t.priority} />${PRIORITY[t.priority]}</button>`}
-          ${t.size && html`<button class="chip" id="task-size" disabled=${ro || !db?.size_field} onClick=${menu("t-size")} title="Size: the task's own effort"><${StatusIcon} t=${{ size: t.size }} sm plain />${sizeName(t.size)}</button>`}
+          ${t.size && html`<button class="chip" id="task-size" disabled=${ro || !db?.size_field} onClick=${menu("t-status")} title="Size: the task's own effort"><${StatusIcon} t=${{ size: t.size }} sm plain />${sizeName(t.size)}</button>`}
           ${t.due && html`<button class="chip" id="task-due" disabled=${ro} onClick=${menu("t-due")} title="Due date (D)">${ICON.calendar}
             <span class=${`due ${dueCls(t, m.today)}`}>${dueLabel(t.due, m.today)}</span>${near && html`<span class="sub">${dom(t.due)} ${MO[mon(t.due)]}</span>`}</button>`}
           ${who.length > 0 && html`<button class="chip" id="task-people" disabled=${ro || !P.people.length} onClick=${menu("t-who")} title="People (A)">

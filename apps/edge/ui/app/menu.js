@@ -4,14 +4,16 @@
 // what is in each (a task's row menu, its status, date, priority and
 // people, size and parent task, the pane's + and other properties, the
 // list's Filter and Display, the project filter, a project's icon and
-// group, where a meeting note goes, and plain choices). The arrows walk a
-// menu, Enter picks, Esc closes it and gives the focus back to what opened it.
+// group, where a meeting note goes, and plain choices). A line can carry a
+// row of cells before its name (a status in each size). The arrows walk a
+// menu, and across a line's cells; Enter picks, Esc closes it and gives the
+// focus back to what opened it.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { addDays, clock, dow, isOpen, parseDate, PRIORITY, propLabel, short, shortDate, snoozeTimes, STATUS } from "./format.js";
 import { DUE, focusLabel, idsOf } from "./model.js";
 import { Avatars, chainOf, flagOk, HELD, ICON, PMark, PriBars, PROJECT_ICONS, subtasksOf, TOUCH } from "./parts.js";
-import { isParent, SIZES, StatusIcon } from "./sizes.js";
+import { isParent, sizeName, SIZES, StatusIcon } from "./sizes.js";
 import { addSubtasksTo } from "./subtasks.js";
 import { addBlocker, clearBlockers, downstream } from "./blockers.js";
 
@@ -21,7 +23,11 @@ import { addBlocker, clearBlockers, downstream } from "./blockers.js";
  * @typedef {import("../types/views").TaskItem} TaskItem
  * @typedef {import("../types/views").Priority} Priority
  * @typedef {import("../types/views").PropertyInfo} PropertyInfo
- * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string, off?: string|null, find?: string }} Item
+ * @typedef {import("../types/views").TaskSize} TaskSize
+ * @typedef {import("../types/views").TaskStatus} TaskStatus
+ * @typedef {import("../types/views").UpdateTaskRequest} UpdateTaskRequest
+ * @typedef {{ v: string, ic: unknown, on?: boolean, title: string, run: () => void }} Cell
+ * @typedef {{ head: string } | { v: string, l: unknown, ic?: unknown, n?: unknown, on?: boolean|"mixed", run: () => void, only?: () => void, ind?: number, cls?: string, title?: string, off?: string|null, find?: string, cells?: Cell[] }} Item
  * @typedef {{ items: Item[], single?: boolean, cols?: boolean, note?: unknown, title?: string, date?: (d: string) => void, custom?: unknown, find?: string, more?: (q: string) => Item[] }} Built
  * @typedef {{ project: string|null, due: string|null, priority: Priority|null, assignees: string[] }} Draft
  */
@@ -134,14 +140,32 @@ export function build(req, ctx) {
     case "t-status": {
       if (!t) return { items: [] };
       const st = m.project(t.project).statuses;
+      // With a size field, each status carries the task's icon in every size:
+      // one click sets both, and the name keeps the size.
+      const sized = !!m.dbOf(t)?.size_field;
+      /** @param {string} name @param {TaskStatus} s @param {UpdateTaskRequest} set @param {boolean} cur @returns {Item} */
+      const line = (name, s, set, cur) => {
+        /** @param {TaskSize|null} [z] */
+        const run = (z) => () => {
+          const resize = z !== undefined && z !== (t.size ?? null);
+          if (cur && !resize) return;
+          const msg = [!cur && `Status: ${name}`, resize && (z ? `Size: ${sizeName(z)}` : "Size removed")].filter(Boolean).join(" · ");
+          ctx.change(t, { ...(cur ? {} : set), ...(resize ? { size: z } : {}) }, msg);
+        };
+        if (!sized) return { v: name, l: name, ic: html`<${StatusIcon} t=${{ size: t.size, status: s }} sm />`, on: cur, run: run() };
+        /** @type {(TaskSize|null)[]} */
+        const zs = [...SIZES.map(([v]) => v), null];
+        const cells = zs.map((z) => ({
+          v: z ?? "", ic: html`<${StatusIcon} t=${{ size: z, status: s }} sm />`, on: cur && (t.size ?? null) === z,
+          title: `${name} · ${sizeName(z)}`, run: run(z),
+        }));
+        return { v: name, l: name, on: cur, title: `${name} · keep ${sizeName(t.size).toLowerCase()}`, run: run(), cells };
+      };
       if (!st.length) {
         return {
           single: true,
           title: t.title,
-          items: /** @type {import("../types/views").TaskStatus[]} */ (["todo", "in_progress", "blocked", "done", "cancelled"]).map((s) => ({
-            v: s, l: STATUS[s], ic: html`<${StatusIcon} t=${{ size: t.size, status: s }} sm />`, on: t.status === s,
-            run: () => t.status !== s && ctx.change(t, { status: s }, `Status: ${STATUS[s]}`),
-          })),
+          items: /** @type {TaskStatus[]} */ (["todo", "in_progress", "blocked", "done", "cancelled"]).map((s) => line(STATUS[s], s, { status: s }, t.status === s)),
         };
       }
       /** @type {Item[]} */
@@ -152,11 +176,7 @@ export function build(req, ctx) {
           g = s.group;
           if (g) items.push({ head: g });
         }
-        items.push({
-          v: s.name, l: s.name, ic: html`<${StatusIcon} t=${{ size: t.size, status: s.status ?? "todo" }} sm />`,
-          on: t.status_option ? t.status_option === s.name : false,
-          run: () => t.status_option !== s.name && ctx.change(t, { status_option: s.name }, `Status: ${s.name}`),
-        });
+        items.push(line(s.name, s.status ?? "todo", { status_option: s.name }, t.status_option ? t.status_option === s.name : false));
       }
       return { items, single: true, title: t.title, note: "This database's own statuses, from Notion" };
     }
@@ -633,7 +653,7 @@ export function Menu({ req, ctx, onClose }) {
   const more = built.more && q.trim() ? built.more(q.trim()) : [];
   /** @param {Item} it */
   const hidden = (it) => !!needle && "v" in it && it.find !== undefined && !it.find.toLowerCase().includes(needle);
-  /** @param {Item} it */
+  /** @param {Item|Cell} it */
   const pick = (it) => {
     if (!("run" in it)) return;
     // Closed first, so a line that opens another menu (Status…) keeps it open.
@@ -642,6 +662,23 @@ export function Menu({ req, ctx, onClose }) {
   };
   /** @param {KeyboardEvent} e */
   const keys = (e) => {
+    const on = /** @type {HTMLElement|null} */ (document.activeElement);
+    const grid = on?.closest(".mgrid");
+    if (grid && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      const all = [...grid.querySelectorAll("button")];
+      /** @type {HTMLElement|undefined} */ (all[Math.max(0, Math.min(all.length - 1, all.indexOf(/** @type {HTMLButtonElement} */ (on)) + (e.key === "ArrowRight" ? 1 : -1)))])?.focus();
+      return;
+    }
+    // From a cell, up and down keep to its column.
+    if (grid && on?.classList.contains("cell") && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const rows = [...(ref.current?.querySelectorAll(".mgrid") ?? [])];
+      const col = [...grid.querySelectorAll("button.cell")].indexOf(/** @type {HTMLButtonElement} */ (on));
+      const next = rows[(rows.indexOf(grid) + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length];
+      /** @type {HTMLElement|undefined} */ (next?.querySelectorAll("button.cell")[col])?.focus();
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const all = [...(ref.current?.querySelectorAll("input, button.mi, button.only") ?? [])];
@@ -669,10 +706,16 @@ export function Menu({ req, ctx, onClose }) {
     const tick = it.on === true ? "✓" : it.on === "mixed" ? "–" : "";
     const line = html`<button key=${it.v} class=${`mi${it.cls ? ` ${it.cls}` : ""}${it.off ? " off" : ""}`} role=${built.single ? "menuitemradio" : "menuitemcheckbox"}
         aria-checked=${it.on === "mixed" ? "mixed" : !!it.on} style=${it.ind ? `padding-left:${8 + it.ind * 14}px` : undefined}
-        aria-disabled=${it.off ? "true" : undefined} title=${it.off ?? undefined}
+        aria-disabled=${it.off ? "true" : undefined} title=${it.off ?? (it.cells ? it.title : undefined)}
         onClick=${() => (it.off ? ctx.toast(it.off) : pick(it))}>
       <span class="tick">${tick}</span>${it.ic}<span class="l">${it.l}</span>${it.n !== undefined && it.n !== "" && !(narrow && req.kind === "ctx") ? html`<em>${it.n}</em>` : null}
     </button>`;
+    if (it.cells) {
+      cur.push(html`<div class=${`mgrid${it.on ? " on" : ""}`} key=${`g${it.v}`}>
+        <span class="cells">${it.cells.map((c) => html`<button key=${c.v} class=${`cell${c.on ? " on" : ""}`} role="menuitemradio" aria-checked=${!!c.on}
+          aria-label=${c.title} title=${c.title} onClick=${() => pick(c)}>${c.ic}</button>`)}</span>${line}</div>`);
+      continue;
+    }
     cur.push(it.only ? html`<div class="mrow" key=${`r${it.v}`}>${line}<button class="only" onClick=${it.only} aria-label=${`Show only ${it.title ?? ""}`}>Only</button></div>` : line);
   }
   flush();
