@@ -716,10 +716,7 @@ impl Calendars {
             else {
                 continue;
             };
-            let failed = items
-                .iter()
-                .find(|r| r.state == ItemState::Failed)
-                .and_then(|r| r.error.clone());
+            let failed = items.iter().find(|r| r.state == ItemState::Failed);
             let text = match (&c.problem, &c.target) {
                 (Some(p), _) => format!("⚠ {p}"),
                 (None, Some(Target::Link)) if row.link_property.is_none() => {
@@ -727,19 +724,29 @@ impl Calendars {
                 }
                 (None, Some(Target::Link)) => link_status(c, &reg),
                 (None, Some(Target::Google { account, calendar })) => {
-                    match meta.last_error.or(failed) {
-                        Some(e)
-                            if e.contains("404")
-                                || e.contains("403")
-                                || e.contains("Not Found") =>
-                        {
-                            format!(
-                                "⚠ Atrium cannot write to {calendar}. Share it with {} and give it \"Make changes to events\".",
-                                email(account).unwrap_or_else(|| "Atrium's service account".into())
-                            )
+                    let share = || {
+                        format!(
+                            "⚠ Atrium cannot write to {calendar}. Share it with {} and give it \"Make changes to events\".",
+                            email(account).unwrap_or_else(|| "Atrium's service account".into())
+                        )
+                    };
+                    let error = failed.map(|r| r.error.as_deref().unwrap_or("the write failed"));
+                    match (meta.last_error, failed, error) {
+                        (Some(e), ..) if no_access(&e) => share(),
+                        (Some(e), ..) => format!("⚠ {}", clip(&e)),
+                        (None, _, Some(e)) if no_access(e) => share(),
+                        // One event: which, and Google's reason.
+                        (None, Some(r), Some(e)) => {
+                            match r.sent.as_ref().and_then(Fields::from_json) {
+                                Some(f) => format!(
+                                    "⚠ Could not update \"{}\" in this calendar: {}",
+                                    f.title,
+                                    clip(google_reason(e))
+                                ),
+                                None => format!("⚠ {}", clip(e)),
+                            }
                         }
-                        Some(e) => format!("⚠ {}", e.chars().take(300).collect::<String>()),
-                        None => google_status(c, &reg, email(account).as_deref()),
+                        _ => google_status(c, &reg, email(account).as_deref()),
                     }
                 }
                 (None, None) => continue,
@@ -1117,6 +1124,24 @@ fn scope(c: &Connection, reg: &Registry) -> String {
         s.push_str(&format!(" with {}", names.join(", ")));
     }
     s
+}
+
+/// Whether Google's answer means the calendar is not shared with Atrium,
+/// or not for making changes (not that one event was refused).
+fn no_access(error: &str) -> bool {
+    error.contains("404") || error.contains("Not Found") || error.contains("writer access")
+}
+
+/// Google's own message in a write's error ("google API 403: …").
+fn google_reason(error: &str) -> &str {
+    error
+        .strip_prefix("google API ")
+        .and_then(|e| e.split_once(": "))
+        .map_or(error, |(_, m)| m)
+}
+
+fn clip(s: &str) -> String {
+    s.chars().take(300).collect()
 }
 
 fn google_status(c: &Connection, reg: &Registry, email: Option<&str>) -> String {

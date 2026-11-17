@@ -1805,6 +1805,7 @@ async fn connections_from_notion_fill_calendars_feeds_and_take_edits_back() {
             .filter_map(|p| text(p, "Atrium"))
             .collect::<Vec<_>>()
     };
+    let before = statuses().await.len();
     let ok = statuses().await.last().unwrap().clone();
     assert!(ok.starts_with('✓'), "{ok}");
     let mut own = cals
@@ -1814,9 +1815,18 @@ async fn connections_from_notion_fill_calendars_feeds_and_take_edits_back() {
         .into_iter()
         .find(|r| r.target_id == "zaks-own")
         .unwrap();
-    own.state = crate::meetings::ItemState::Failed;
-    own.error = Some("google API 500: boom".into());
-    cals.cache().put_item(&own).unwrap();
+    // An event Google refuses is named with Google's reason; a calendar
+    // Atrium may not change asks for sharing.
+    let fail = |error: &str| {
+        let mut r = own.clone();
+        r.state = crate::meetings::ItemState::Failed;
+        r.error = Some(error.into());
+        cals.cache().put_item(&r).unwrap();
+    };
+    fail("google API 403: The operation can only be performed by the creator of the event.");
+    cals.project(false, false).await.unwrap();
+    cals.flush_all().await;
+    fail("google API 403: You need to have writer access to this calendar.");
     cals.project(false, false).await.unwrap();
     cals.flush_all().await;
     own.state = crate::meetings::ItemState::Sent;
@@ -1827,8 +1837,16 @@ async fn connections_from_notion_fill_calendars_feeds_and_take_edits_back() {
         cals.flush_all().await;
     }
     let after = statuses().await;
+    assert_eq!(after.len(), before + 3, "{after:#?}");
     assert_eq!(
-        after[after.len() - 2..],
-        ["⚠ google API 500: boom".to_owned(), ok]
+        after[before],
+        "⚠ Could not update \"Design chat\" in this calendar: The operation can only be performed by the creator of the event."
     );
+    assert_eq!(
+        after[before + 1],
+        format!(
+            "⚠ Atrium cannot write to {ZAK}. Share it with atrium@p.iam.gserviceaccount.com and give it \"Make changes to events\"."
+        )
+    );
+    assert_eq!(after[before + 2], ok);
 }
