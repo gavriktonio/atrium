@@ -32,7 +32,7 @@ use atrium_core::model::{
 use atrium_google::client::EventQuery;
 use atrium_google::convert;
 use atrium_notion::connections::{self as rows, ConnectionRow, Provider};
-use atrium_store::outbox::{NewEntry, Outbox};
+use atrium_store::outbox::{NewEntry, Outbox, Status};
 use base64::Engine;
 use chrono::{DateTime, TimeDelta, Utc};
 use chrono_tz::Tz;
@@ -747,14 +747,45 @@ impl Calendars {
             if &text == current {
                 continue;
             }
+            let row_id = &row.source.external_id;
+            // The rows may be older than the last status written: that one
+            // counts unless it failed.
+            let last = self
+                .row_status_writes
+                .lock()
+                .expect("row status lock")
+                .get(row_id)
+                .filter(|(t, _)| *t == text)
+                .map(|(_, id)| *id);
+            if let Some(id) = last
+                && self
+                    .outbox
+                    .get(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|e| e.status != Status::Failed)
+            {
+                continue;
+            }
             let write = CalendarWrite::RowStatus {
                 row: row.source.clone(),
                 status: (property.clone(), text.clone()),
             };
+            // A text the row had before (a problem that went away) is
+            // written again, so the key is new each time.
             let digest = convert::projected_id(&text);
-            let key = format!("row-status:{}:{digest}", row.source.external_id);
-            if let Err(e) = self.queue(&write, &key, "connections") {
-                tracing::warn!(error = %e, "cannot queue a connection's status");
+            let key = format!(
+                "row-status:{row_id}:{digest}:{}",
+                Utc::now().timestamp_millis()
+            );
+            match self.queue(&write, &key, "connections") {
+                Ok(q) => {
+                    self.row_status_writes
+                        .lock()
+                        .expect("row status lock")
+                        .insert(row_id.clone(), (text, q.id()));
+                }
+                Err(e) => tracing::warn!(error = %e, "cannot queue a connection's status"),
             }
         }
     }

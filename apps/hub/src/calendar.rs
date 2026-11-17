@@ -106,6 +106,9 @@ pub struct Calendars {
     /// Whether the last read of the connections databases worked (None
     /// before the first).
     connections_read: RwLock<Option<bool>>,
+    /// Each connection row's last queued `Atrium` text and its write, by
+    /// row id.
+    row_status_writes: std::sync::Mutex<HashMap<String, (String, i64)>>,
     /// The series, as last planned.
     series_infos: RwLock<Vec<SeriesInfo>>,
     info: RwLock<HashMap<ContainerRef, CalInfo>>,
@@ -181,6 +184,7 @@ impl Calendars {
             calendars: None,
             connections: RwLock::new(Vec::new()),
             connections_read: RwLock::new(None),
+            row_status_writes: std::sync::Mutex::new(HashMap::new()),
             series_infos: RwLock::new(Vec::new()),
             info: RwLock::new(HashMap::new()),
             flushing: tokio::sync::Mutex::new(()),
