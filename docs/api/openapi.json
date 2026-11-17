@@ -319,6 +319,13 @@
             },
             "type": "array"
           },
+          "connections": {
+            "description": "Outgoing connections of the accounts the caller may read.",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionInfo"
+            },
+            "type": "array"
+          },
           "projection": {
             "anyOf": [
               {
@@ -329,6 +336,13 @@
               }
             ],
             "description": "Shown to callers that may read every account it projects."
+          },
+          "series": {
+            "description": "Recurring series of the accounts the caller may read.",
+            "items": {
+              "$ref": "#/components/schemas/SeriesInfo"
+            },
+            "type": "array"
           },
           "timezone": {
             "description": "The hub's IANA time zone.",
@@ -486,6 +500,85 @@
             "description": "The action with the changes the user asked for, of the same kind;\nabsent: the item's own."
           }
         },
+        "type": "object"
+      },
+      "ConnectionInfo": {
+        "description": "One outgoing calendar connection in [`CalendarStatus`] (ADR 0039): a\nrow of a Calendar connections database, or the config's projection.",
+        "properties": {
+          "account": {
+            "description": "The Notion account whose calendars it sends.",
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "excluded": {
+            "description": "Entries removed from this calendar only, by its owner.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "`config` for the hub config's projection, else the row's ref.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "problem": {
+            "description": "What is wrong with the row or the calendar, if anything.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "description": "`google` or `link` (a subscribe link).",
+            "type": "string"
+          },
+          "queued": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sent": {
+            "description": "Entries in the calendar now (sent, for Google).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "description": "The target calendar's ref (Google), or the subscribe link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "two_way": {
+            "description": "Edits made in the calendar are written back to Notion.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "account",
+          "provider",
+          "two_way",
+          "sent",
+          "queued",
+          "failed",
+          "excluded"
+        ],
         "type": "object"
       },
       "ContainerRef": {
@@ -2518,6 +2611,13 @@
             "description": "One occurrence of a repeating entry: a change or delete applies to\nthis occurrence only.",
             "type": "boolean"
           },
+          "series": {
+            "description": "The recurring series (a row of a Recurring events database) this\nentry is an occurrence of. Changing the entry changes this\noccurrence only; the series is edited in Notion (ADR 0039).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "start": {
             "format": "date-time",
             "type": "string"
@@ -3595,6 +3695,59 @@
         },
         "required": [
           "hits"
+        ],
+        "type": "object"
+      },
+      "SeriesInfo": {
+        "description": "One recurring series in [`CalendarStatus`] (ADR 0039).",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "calendar": {
+            "description": "The calendar its occurrences go to.",
+            "type": "string"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "description": "The series row's ref.",
+            "type": "string"
+          },
+          "removed": {
+            "description": "Occurrences someone removed (never made again).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rule": {
+            "description": "The rule in RFC 5545 form, e.g. `FREQ=WEEKLY;BYDAY=MO`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "upcoming": {
+            "description": "Future occurrences in Notion.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "account",
+          "calendar",
+          "upcoming",
+          "removed"
         ],
         "type": "object"
       },

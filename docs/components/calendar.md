@@ -7,15 +7,21 @@ Project meetings live in Notion calendar databases, personal appointments
 in Google Calendar. The apps show both: a Schedule on Today and a Calendar
 view where entries can be created, changed and deleted.
 
+People who never open the app get the same features from two Notion
+databases ([ADR 0039](../adr/0039-shared-calendars.md)): **Recurring
+events** (a row is a series; Atrium makes its occurrences in the
+calendar) and **Calendar connections** (a row sends entries to someone's
+Google calendar, two-way if they like, or as a subscribe link).
+
 ## At a glance
 
 | | |
 |---|---|
-| Code | [`connectors/google`](../../connectors/google/) (`atrium-google`), [`connectors/notion/src/engine/events.rs`](../../connectors/notion/src/engine/events.rs), [`apps/hub/src/calendar.rs`](../../apps/hub/src/calendar.rs), [`apps/hub/src/meetings.rs`](../../apps/hub/src/meetings.rs), [`apps/hub/src/service/meetings.rs`](../../apps/hub/src/service/meetings.rs) |
+| Code | [`connectors/google`](../../connectors/google/) (`atrium-google`), [`connectors/notion/src/engine/events.rs`](../../connectors/notion/src/engine/events.rs), [`series.rs`](../../connectors/notion/src/series.rs), [`recurrence.rs`](../../connectors/notion/src/recurrence.rs) and [`connections.rs`](../../connectors/notion/src/connections.rs) in the Notion connector, [`apps/hub/src/calendar.rs`](../../apps/hub/src/calendar.rs) with [`writes`](../../apps/hub/src/calendar/writes.rs), [`series`](../../apps/hub/src/calendar/series.rs), [`connections`](../../apps/hub/src/calendar/connections.rs) and [`feeds`](../../apps/hub/src/calendar/feeds.rs), [`apps/hub/src/meetings.rs`](../../apps/hub/src/meetings.rs), [`apps/hub/src/service/meetings.rs`](../../apps/hub/src/service/meetings.rs) |
 | Track | M5 (meetings) |
-| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again |
+| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0039](../adr/0039-shared-calendars.md) recurring series and calendar connections |
 | Operations | `meetings.list`, `meetings.get`, `meetings.create`, `meetings.update`, `meetings.delete`, `calendar.status` |
-| Status | Reads, writes, projection, CLI, MCP, the app's Calendar and the OpenWhispr meeting notes done |
+| Status | Reads, writes, projection, CLI, MCP, the app's Calendar and the OpenWhispr meeting notes done; series, connections (Google, two-way, subscribe links) built, to be set up on the VPS |
 
 ## How it fits together
 
@@ -25,24 +31,35 @@ flowchart LR
     nc["Notion calendar databases<br/>(TRL Calendar, ...)"]
     gs["Google calendars under `show`<br/>(e.g. your own)"]
   end
+  subgraph control["Notion control databases"]
+    rs["Recurring events"]
+    cc["Calendar connections"]
+  end
   subgraph hub["Hub"]
     sync["calendar.rs: sync<br/>Notion 60 s, Google 5 min"]
     cache[("meeting cache<br/>meetings.rs")]
     svc["service/meetings.rs<br/>scopes, validation"]
-    plan["projection planner<br/>(projection table, hashes)"]
+    series["series planner<br/>(series_occurrences)"]
+    plan["connection planner<br/>(connection_items, hashes)"]
     outbox["outbox + audit log<br/>notion-calendar:&lt;acct&gt;, google:&lt;acct&gt;"]
+    feeds["feed listener<br/>/ics/&lt;token&gt;.ics"]
   end
-  target["Google projection calendar<br/>(e.g. &quot;Atrium&quot;)"]
+  target["Google calendars Atrium fills<br/>(the projection, people's own)"]
+  subs["calendar apps that subscribe"]
   apps["Atrium app, CLI, MCP, agents"]
   nc --> sync
   gs --> sync
   sync --> cache
+  rs --> series --> outbox
+  cc --> plan
   apps -- "meetings.*" --> svc
   svc --> cache
   svc --> outbox
   outbox --> nc & gs
   cache --> plan --> outbox
   outbox --> target
+  target -- "two-way edits" --> plan
+  cache --> feeds --> subs
 ```
 
 - **Reads never wait for a source.** The background loop syncs Notion
@@ -53,9 +70,13 @@ flowchart LR
   a Google entry to Google, both through the outbox and the audit log. The
   Notion writes use their own queue (`notion-calendar:<account>`), because
   `notion:<account>` is the task queue.
-- **The projection is one way.** Notion entries of the configured kinds are
-  copied into one Google calendar that Atrium owns. Edits made there are
-  overwritten by the next check.
+- **Connections send Notion entries out.** The config's projection copies
+  them one way into a Google calendar Atrium owns; rows of a Calendar
+  connections database do the same for other people's calendars, two-way
+  when they ask for it, or as a subscribe link.
+- **Series make entries.** A row of a Recurring events database becomes
+  real pages in its calendar, some weeks ahead; from there they are
+  entries like any other.
 
 ## Notion calendars
 
@@ -123,7 +144,136 @@ google:
 - Events created from Atrium keep the device's time zone; their id comes
   from the write's idempotency key, so a retry never makes a second event.
 
+## Recurring series
+
+Notion has no repeating entries, so a **Recurring events** database holds
+the series and Atrium makes each occurrence a page in the series' calendar
+([ADR 0039](../adr/0039-shared-calendars.md)). The occurrences are ordinary
+entries: Notion's views show them, notes go on them, and connections send
+them.
+
+| Property | Type | What |
+|---|---|---|
+| (title) | title | the occurrences' title |
+| `When` | date | the first occurrence: its start and end time (the length), or a date (range) for an all-day series |
+| `Repeat` | select or text | `Daily`, `Weekdays`, `Weekly`, `Every 2 weeks`, `Monthly`, `Monthly on the weekday` (e.g. the 2nd Tuesday), `Yearly`; "every N weeks" works too |
+| `Every` | number | optional: the interval, e.g. 3 for every 3 weeks |
+| `On` | multi-select | optional: week days (`Mon`, `Tuesday`, ...) for a daily or weekly series |
+| `Until` | date | optional: the last date |
+| `Rule` | text | optional: an RFC 5545 `RRULE` (`FREQ=MONTHLY;BYDAY=-1FR`) that replaces the above |
+| `Atrium` | text | written by Atrium: the series in words, or what is wrong |
+| anything else | any | copied to each occurrence when the calendar has a property with the same name and type (`Type`, `Project`, people, a meeting link) |
+
+- The config names the database and its calendar (`calendars.series`).
+  Give the calendar a relation to the Recurring events database (e.g.
+  `Series`): each occurrence then links to its series, and the apps show
+  it as one (`series` on the entry).
+- **8 weeks ahead** (`calendars.horizon_weeks`), extended every pass. Times
+  are kept in the calendar's zone, so a 13:30 meeting stays at 13:30 across
+  daylight saving.
+- **Changing the series** changes every future occurrence, part by part
+  (title, time, each copied property). A part someone changed on one
+  occurrence keeps the change: if one week was moved to 14:00, a new title
+  still reaches it, but a new time does not. Past occurrences never change.
+- **Removing an occurrence** (trashing its page) is remembered: it is never
+  made again.
+- **Dates that leave the series** (another day, an earlier `Until`, the
+  series row trashed) lose their future occurrences to Notion's trash,
+  unless someone changed them by hand. If more than half of a database's
+  series vanish at once, nothing is removed and the hub logs why.
+- A row Atrium cannot use (no `When`, an unknown `Repeat`, a bad `Rule`)
+  says why in `Atrium` and leaves its occurrences alone.
+- Writes go through the outbox (`series.create`, `series.update`,
+  `series.drop`, as `series`). A change compares with the page as it is
+  when it is sent, so an edit made meanwhile is not overwritten.
+
+## Calendar connections
+
+A row of a **Calendar connections** database sends Notion entries to one
+calendar: someone's Google calendar, or a subscribe link for any calendar
+app ([ADR 0039](../adr/0039-shared-calendars.md)).
+
+| Property | Type | What |
+|---|---|---|
+| (title) | title | the connection's name |
+| `Person` | people | whom it is for (new events made in a two-way calendar get them as attendee) |
+| `Provider` | select | `Google` or `Link` |
+| `Calendar` | text | the Google calendar's id (its settings, *Integrate calendar*) |
+| `Projects` | multi-select, relation or text | only entries of these projects |
+| `People` | people | only entries any of them attends |
+| `Kinds` | multi-select | `Meeting` (the default), `Time off`, `Deadline`, `Other` |
+| `Access` | select | `Read only` (the default) or `Read and write` (Google only) |
+| `Link` | URL | written by Atrium: the subscribe link |
+| `Atrium` | text | written by Atrium: what the connection does, or what is wrong |
+
+- **Filters**: an entry goes when it matches every filter that is set,
+  and any value within one. The window is 7 days back to 120 ahead; an
+  entry already sent that moves further ahead stays as it is until it
+  comes back into the window.
+- **Its own workspace only**: a connection sends the calendars the config
+  lists for its database (`calendars.connections[].calendars`, default
+  every calendar of that account), never personal calendars.
+- **Google**: make a calendar for it (e.g. "TRL"), share it with the hub's
+  service account with *Make changes to events*, and put its id in
+  `Calendar`. Atrium plans it like the projection (hashes, deterministic
+  ids, the 6-hourly check, the mass-delete guard) and marks its events
+  with the row (`atrium_connection`), so two connections never touch each
+  other's events. Until the calendar is shared, `Atrium` says so, with the
+  address to share it with.
+- **Link**: Atrium fills in `Link` (`https://…/ics/<token>.ics`). Any
+  calendar app can subscribe to it; it refreshes every 15 minutes or so
+  and is read-only. Clearing `Link` gets a new link (the old one stops
+  working), and deleting the row revokes it.
+- **The feed listener** is the hub's only public port: HTTPS on 443 with
+  a Let's Encrypt certificate the hub renews itself (or one from files),
+  serving nothing but `GET /ics/<token>.ics`. Tokens are 192 random bits,
+  made when the link is written and kept only as hashes. Before TLS,
+  connections are limited in number (256), handshake time (10 s) and
+  life (60 s); then requests per address (`rate_per_minute`, default 30,
+  an IPv6 /64 counting as one), at once, and in time. Anything unknown is
+  a plain 404.
+- **Removing a row** deletes the events Atrium put in its Google calendar.
+  If most rows vanish at once, nothing is deleted until
+  `atrium-hub calendar project --allow-deletes`.
+
+### Two-way
+
+```mermaid
+sequenceDiagram
+  participant P as Their Google calendar
+  participant H as Hub (every 5 min)
+  participant N as Notion entry
+  participant O as Other connections
+  H->>P: events changed since the last look
+  alt an edit to Atrium's event
+    H->>N: title, time, place (outbox, as connection:<row>)
+    N-->>O: the next plan sends the change everywhere
+  else Atrium's event deleted
+    H->>H: excluded: never sent to this calendar again
+  else a new event
+    H->>N: a new entry in the home calendar (their project, them as attendee)
+    H->>P: Atrium's copy written over the same event
+  end
+```
+
+- Only with `Access: Read and write`, and only for entries the connection
+  sends in a writable account; otherwise the edit is overwritten, as in
+  one-way.
+- **Edits** are compared field by field with what Atrium last sent. When
+  Notion and the calendar both changed a field, the later edit wins.
+- **Deleting** an event removes it from that calendar only. Notion and
+  everyone else keep it.
+- **New events** become entries in the connection's home calendar (the
+  first calendar the config lists), with the row's project when it names
+  exactly one, the person as attendee and the kind Meeting. Repeating
+  events made there are not taken (make a series instead), and neither
+  are events from before the connection started.
+
 ## The projection
+
+The config's projection is the connection named `config`: one way, set up
+in `hub.yaml` rather than in Notion.
+
 
 ```mermaid
 sequenceDiagram
@@ -203,6 +353,13 @@ sequenceDiagram
 | `meetings:read[:<account>]` | `meetings.list`, `meetings.get`, `calendar.status`, `meetings.changed` events |
 | `meetings:write:<account>` | `meetings.create`, `meetings.update`, `meetings.delete` |
 
+Series and connections are not API callers: whoever can edit the two Notion
+databases controls them, within the limits above (their own workspace,
+calendars shared with the service account, writable accounts). Every write
+they cause is audited with the row as actor (`series`, `connection:<row>`).
+`calendar.status` lists the connections and series of the accounts a token
+may read.
+
 The account is a Notion or a Google account id; when both use the same id
 (`personal`), one scope covers both. `writable: false` in the hub config
 keeps an account read-only whatever a token says. Existing tokens get the
@@ -214,10 +371,10 @@ On the hub ([how to run them](../deploy.md#running-hub-commands-on-the-vps)):
 
 | Command | What |
 |---|---|
-| `atrium-hub calendar sync` | sync every calendar once |
-| `atrium-hub calendar status` | calendars, sync state, writability, the projection |
+| `atrium-hub calendar sync` | sync every calendar once, then plan the series and read the connections |
+| `atrium-hub calendar status` | calendars, sync state, writability, the projection, connections and series |
 | `atrium-hub calendar list [--days 7]` | cached entries |
-| `atrium-hub calendar project [--check] [--allow-deletes]` | plan and send the projection |
+| `atrium-hub calendar project [--check] [--allow-deletes]` | plan and send every connection |
 | `atrium-hub calendar flush` | send queued calendar writes |
 
 Clients: `atrium meetings list|get|create|update|delete` and
@@ -230,7 +387,9 @@ Clients: `atrium meetings list|get|create|update|delete` and
 | Migrations | What |
 |---|---|
 | `meetings/0001_cache` | the meeting cache and each calendar's sync state |
-| `meetings/0002_projection` | what was projected, with hashes, and the projection's last check |
+| `meetings/0002_projection` | what was projected, with hashes, and the projection's last check (unused since 0003) |
+| `meetings/0003_connections` | what each connection sent (`connection_items`, with the fields last sent and `excluded` entries), each connection's state, and feed tokens; the projection's rows move to `config` |
+| `meetings/0004_series` | the occurrences each series made, with the parts Atrium last wrote |
 
 ## Related
 

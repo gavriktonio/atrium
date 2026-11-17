@@ -74,6 +74,7 @@ in a queue, depending on their privacy class.
 | Any write to an external system | [Hub: write path](components/hub.md#write-path) |
 | Reads (`today`, `list_tasks`) | [Hub: read path](components/hub.md#read-path) |
 | Calendars: sync, writes, the Google projection | [Calendars and meetings](components/calendar.md) |
+| Recurring series, calendar connections, two-way edits, subscribe links | [Calendars and meetings](components/calendar.md#recurring-series) |
 | AI jobs and fallback | [AI router](components/ai-kb.md#ai-router) |
 | Knowledge ingest and search | [Knowledge base](components/ai-kb.md#knowledge-base) |
 
@@ -144,8 +145,11 @@ schema and let the AI draft the mapping for you to review.
 - Gmail ([email](components/email.md)): `history.list` from a stored
   `historyId`, woken by a Pub/Sub *pull* subscription: near-real-time
   without a public endpoint.
-- No two-way calendar sync: entries are written where they live, and the
-  projection overwrites edits made to its own calendar (ADR 0016).
+- Calendar connections send Notion entries to other people's Google
+  calendars or as subscribe links; a two-way connection takes edits made
+  there back to Notion, and recurring series in Notion become occurrence
+  pages ([ADR 0039](adr/0039-shared-calendars.md)). The projection
+  overwrites edits made to its own calendar (ADR 0016).
 
 ### Event bus and rules
 Connectors emit domain events (`task.created`, `event.ended`,
@@ -218,8 +222,10 @@ the front end. The hub's operation catalog is the contract
 - Later: Discord, widgets, voice (OpenWhispr dictation → command).
 
 ### Security model
-- The hub is reachable only over Tailscale. No public ports, unless webhooks
-  are added later, and then only a narrow ingress path.
+- The hub's API and MCP are reachable only over Tailscale. The one public
+  port is the subscribe-link listener ([ADR 0039](adr/0039-shared-calendars.md)):
+  port 443 with TLS, serving nothing but `GET /ics/<token>.ics`, rate
+  limited, tokens kept as hashes.
 - Secrets are encrypted at rest (sops+age or a systemd credential store),
   never in the repo.
 - API/MCP clients get tokens with scopes split by domain and workspace

@@ -70,6 +70,7 @@
   - [0035 CI on runners on the Mac](adr/0035-self-hosted-runners.md)
   - [0036 Processing a meeting note again](adr/0036-process-a-note-again.md)
   - [0037 Every task has a status](adr/0037-every-task-has-a-status.md)
+  - [0039 Shared calendars: series and connections](adr/0039-shared-calendars.md)
 - [Open questions](open-questions.md)
 
 # Background

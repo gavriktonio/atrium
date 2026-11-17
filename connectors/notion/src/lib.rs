@@ -15,13 +15,16 @@
 pub mod api;
 pub mod body;
 pub mod client;
+pub mod connections;
 pub mod connector;
 pub mod content;
 pub mod discovery;
 pub mod draft;
 pub mod engine;
 pub mod idempotency;
+pub mod recurrence;
 pub mod schema;
+pub mod series;
 
 pub use client::{NotionClient, NotionError};
 pub use connector::{NotionConnector, NotionOptions};

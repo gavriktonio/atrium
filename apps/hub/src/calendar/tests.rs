@@ -33,6 +33,13 @@ const STANDUP: &str = "a0000000-0000-4000-8000-0000000000a1";
 const HOLIDAY: &str = "a0000000-0000-4000-8000-0000000000a2";
 const NEW: &str = "a0000000-0000-4000-8000-0000000000a3";
 const SHOWN: &str = "you@example.org";
+const SERIES: &str = "e0000000-0000-4000-8000-000000000003";
+const SERIES_ROW: &str = "f0000000-0000-4000-8000-0000000000f1";
+const CONN: &str = "e0000000-0000-4000-8000-000000000004";
+const ROW_GOOGLE: &str = "f0000000-0000-4000-8000-0000000000f2";
+const ROW_LINK: &str = "f0000000-0000-4000-8000-0000000000f3";
+const ZAK: &str = "zak@example.org";
+const ANTON_USER: &str = "b0000000-0000-4000-8000-000000000001";
 const TARGET: &str = "atrium@group.calendar.google.com";
 
 fn key_pem() -> String {
@@ -54,6 +61,7 @@ fn data_source() -> Value {
             "Type": { "id": "t", "name": "Type", "type": "select", "select": { "options": [
                 { "name": "Meeting" }, { "name": "Holiday" } ] } },
             "Where": { "id": "w", "name": "Where", "type": "rich_text", "rich_text": {} },
+            "Series": { "id": "s", "name": "Series", "type": "relation", "relation": { "data_source_id": SERIES } },
             "atrium_id": { "id": "k", "name": "atrium_id", "type": "rich_text", "rich_text": {} }
         }
     })
@@ -161,6 +169,11 @@ impl Setup {
 }
 
 async fn setup() -> Setup {
+    setup_with("").await
+}
+
+/// [`setup`] with more hub config (a `calendars:` section).
+async fn setup_with(extra: &str) -> Setup {
     let notion = MockServer::start().await;
     let google = MockServer::start().await;
     let tomorrow = day(1);
@@ -315,7 +328,7 @@ async fn setup() -> Setup {
     let config = Config::from_yaml(&format!(
         "hub: {{ bind: '127.0.0.1:7410', data_dir: /nonexistent, timezone: Europe/Amsterdam }}\n\
          notion: [{{ id: work, token_env: PATH, writable: true }}]\n\
-         google:\n  - id: personal\n    credentials_env: PATH\n    writable: true\n    show: [{{ calendar: {SHOWN}, name: Personal, writable: true }}]\n    projection: {{ calendar: {TARGET} }}\n"
+         google:\n  - id: personal\n    credentials_env: PATH\n    writable: true\n    show: [{{ calendar: {SHOWN}, name: Personal, writable: true }}]\n    projection: {{ calendar: {TARGET} }}\n{extra}"
     ))
     .unwrap();
     let db = Db::open_in_memory().unwrap();
@@ -371,6 +384,7 @@ async fn setup() -> Setup {
             registry.clone(),
             Tz::Europe__Amsterdam,
         )
+        .with_config(config.calendars.clone())
         .with_events(events.clone()),
     );
     let api = Arc::new(Api {
@@ -786,9 +800,35 @@ async fn the_projection_queues_only_changes_and_keeps_google_in_step() {
         .iter()
         .any(|r| r.method.as_str() == "DELETE" && r.url.path().ends_with(&id));
     assert!(deleted);
-    assert!(cals.cache().projection_rows().unwrap().is_empty());
+    assert!(cals.cache().items(Some("config")).unwrap().is_empty());
     let status = cals.projection_status().unwrap().unwrap();
     assert_eq!((status.sent, status.queued, status.failed), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn entries_further_ahead_than_the_window_are_kept_not_deleted() {
+    let s = setup().await;
+    s.sync().await;
+    let cals = &s.api.calendars;
+    cals.project(false, false).await.unwrap();
+    cals.flush_all().await;
+    let standup = SourceRef {
+        container: s.cal.clone(),
+        external_id: STANDUP.into(),
+    };
+    // Moved 200 days ahead (past the 120-day window): left where it is.
+    let mut far = cals.cache().get(&standup).unwrap().unwrap();
+    far.start += TimeDelta::days(200);
+    far.end += TimeDelta::days(200);
+    far.updated_at = Utc::now();
+    cals.cache().upsert(&far).unwrap();
+    let r = cals.project(false, false).await.unwrap();
+    assert_eq!((r.upserts, r.deletes), (0, 0));
+    assert_eq!(cals.cache().items(Some("config")).unwrap().len(), 1);
+    // No longer a meeting: it goes, however far ahead.
+    far.kind = Some(atrium_core::model::EventKind::TimeOff);
+    cals.cache().upsert(&far).unwrap();
+    assert_eq!(cals.project(false, false).await.unwrap().deletes, 1);
 }
 
 #[tokio::test]
@@ -796,15 +836,17 @@ async fn a_pass_that_would_empty_the_calendar_is_refused() {
     let s = setup().await;
     let cache = s.api.calendars.cache();
     cache
-        .set_projection_target(&format!("google:personal:{TARGET}"))
+        .set_connection_target("config", &format!("google:personal:{TARGET}"))
         .unwrap();
     for n in 0..12 {
         cache
-            .put_projection(&ProjectionRow {
+            .put_item(&crate::meetings::ItemRow {
+                connection: "config".into(),
                 source: format!("notion:work:{CAL}:gone-{n}"),
-                google_id: format!("atrium{n}"),
+                target_id: format!("atrium{n}"),
                 hash: "h".into(),
-                state: ProjectionState::Sent,
+                state: crate::meetings::ItemState::Sent,
+                sent: None,
                 outbox_id: None,
                 error: None,
             })
@@ -1120,5 +1162,615 @@ async fn meeting_notes_find_their_notion_entry_and_push_under_ai_summary() {
     assert_eq!(
         sent["properties"]["Date"]["date"]["start"],
         format!("{}T07:00:00", day(2))
+    );
+}
+
+// ---- Series and connections (ADR 0039) ----
+
+/// A small stateful Notion pages API: pages created, read, changed and
+/// trashed, as Notion answers them.
+#[derive(Clone, Default)]
+struct FakePages {
+    pages: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Value>>>,
+    next: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// A property value as written, as Notion reads it back.
+fn readback(name: &str, v: &Value) -> Value {
+    let (kind, body) = v.as_object().unwrap().iter().next().unwrap();
+    let body = match kind.as_str() {
+        "title" | "rich_text" => Value::Array(
+            body.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    let text = t["text"]["content"].as_str().unwrap_or_default();
+                    json!({ "type": "text", "plain_text": text, "text": { "content": text } })
+                })
+                .collect(),
+        ),
+        _ => body.clone(),
+    };
+    json!({ "id": name, "type": kind, kind: body })
+}
+
+impl FakePages {
+    fn page(&self, id: &str) -> Value {
+        self.pages.lock().unwrap()[id].clone()
+    }
+
+    fn put(&self, id: &str, page: Value) {
+        self.pages.lock().unwrap().insert(id.to_owned(), page);
+    }
+
+    fn set(&self, id: &str, name: &str, written: Value) {
+        let mut pages = self.pages.lock().unwrap();
+        let p = pages.get_mut(id).unwrap();
+        p["properties"][name] = readback(name, &written);
+        p["last_edited_time"] = json!(utc_text(Utc::now()));
+    }
+}
+
+impl wiremock::Respond for FakePages {
+    fn respond(&self, req: &wiremock::Request) -> ResponseTemplate {
+        let path = req.url.path().to_owned();
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let mut pages = self.pages.lock().unwrap();
+        let now = utc_text(Utc::now());
+        if req.method.as_str() == "POST" {
+            let n = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let id = format!("c0000000-0000-4000-8000-{n:012}");
+            let props: serde_json::Map<String, Value> = body["properties"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), readback(k, v)))
+                .collect();
+            let page = json!({
+                "object": "page", "id": id, "created_time": now, "last_edited_time": now,
+                "in_trash": false, "url": format!("https://www.notion.so/{}", id.replace('-', "")),
+                "parent": { "type": "data_source_id", "data_source_id": body["parent"]["data_source_id"] },
+                "properties": props,
+            });
+            pages.insert(id, page.clone());
+            return ResponseTemplate::new(200).set_body_json(page);
+        }
+        let id = path.trim_start_matches("/v1/pages/").to_owned();
+        let page = pages.entry(id.clone()).or_insert_with(|| {
+            json!({
+                "object": "page", "id": id, "created_time": now, "last_edited_time": now,
+                "in_trash": false, "url": null,
+                "parent": { "type": "data_source_id", "data_source_id": CAL }, "properties": {}
+            })
+        });
+        if req.method.as_str() == "PATCH" {
+            if let Some(t) = body.get("in_trash") {
+                page["in_trash"] = t.clone();
+            }
+            for (k, v) in body["properties"].as_object().into_iter().flatten() {
+                page["properties"][k] = readback(k, v);
+            }
+            page["last_edited_time"] = json!(now);
+        }
+        if page["in_trash"] == json!(true) && req.method.as_str() == "GET" {
+            return ResponseTemplate::new(404)
+                .set_body_json(json!({ "object": "error", "status": 404, "message": "gone" }));
+        }
+        ResponseTemplate::new(200).set_body_json(page.clone())
+    }
+}
+
+async fn fake_pages(notion: &MockServer) -> FakePages {
+    let fake = FakePages::default();
+    Mock::given(path_regex(r"^/v1/pages(/[^/]+)?$"))
+        .respond_with(fake.clone())
+        .with_priority(1)
+        .mount(notion)
+        .await;
+    fake
+}
+
+fn series_source() -> Value {
+    json!({
+        "object": "data_source", "id": SERIES, "title": [{ "plain_text": "Recurring events" }],
+        "parent": { "type": "database_id", "database_id": "db000000-0000-4000-8000-000000000005" },
+        "properties": {
+            "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+            "When": { "id": "w", "name": "When", "type": "date", "date": {} },
+            "Repeat": { "id": "r", "name": "Repeat", "type": "select", "select": { "options": [{ "name": "Weekly" }] } },
+            "Until": { "id": "u", "name": "Until", "type": "date", "date": {} },
+            "Type": { "id": "t", "name": "Type", "type": "select", "select": { "options": [{ "name": "Meeting" }] } },
+            "Where": { "id": "x", "name": "Where", "type": "rich_text", "rich_text": {} },
+            "Atrium": { "id": "a", "name": "Atrium", "type": "rich_text", "rich_text": {} }
+        }
+    })
+}
+
+fn series_row(title: &str) -> Value {
+    series_row_at(title, "13:30", "14:30")
+}
+
+fn series_row_at(title: &str, start: &str, end: &str) -> Value {
+    let text = |s: &str| json!([{ "plain_text": s, "text": { "content": s } }]);
+    json!({
+        "object": "page", "id": SERIES_ROW,
+        "created_time": "2026-11-01T10:00:00.000Z", "last_edited_time": "2026-11-02T10:00:00.000Z",
+        "in_trash": false, "url": null,
+        "parent": { "type": "data_source_id", "data_source_id": SERIES },
+        "properties": {
+            "Name": { "id": "title", "type": "title", "title": text(title) },
+            "When": { "id": "w", "type": "date", "date": {
+                "start": format!("{}T{start}:00.000", day(1)), "end": format!("{}T{end}:00.000", day(1)),
+                "time_zone": "Europe/Amsterdam" } },
+            "Repeat": { "id": "r", "type": "select", "select": { "name": "Weekly" } },
+            "Until": { "id": "u", "type": "date", "date": { "start": day(15) } },
+            "Type": { "id": "t", "type": "select", "select": { "name": "Meeting" } },
+            "Where": { "id": "x", "type": "rich_text", "rich_text": text("Room 1") },
+            "Atrium": { "id": "a", "type": "rich_text", "rich_text": [] }
+        }
+    })
+}
+
+async fn serve_rows(notion: &MockServer, ds: &str, rows: Vec<Value>, priority: u8) {
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/data_sources/{ds}/query")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "results": rows, "next_cursor": null, "has_more": false
+        })))
+        .with_priority(priority)
+        .mount(notion)
+        .await;
+}
+
+fn calendars_yaml() -> String {
+    format!(
+        "calendars:\n  series: [{{ database: notion:work/{SERIES}, calendar: notion:work/{CAL} }}]\n  \
+         connections: [{{ database: notion:work/{CONN}, calendars: [notion:work/{CAL}], google: personal }}]\n  \
+         feeds: {{ bind: '127.0.0.1:7499', public_url: 'https://hub.example.ts.net' }}\n"
+    )
+}
+
+/// Every page created in the calendar, oldest first.
+async fn created(s: &Setup) -> Vec<Value> {
+    s.notion
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/v1/pages")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+async fn patches(s: &Setup, page: &str) -> Vec<Value> {
+    s.notion
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "PATCH" && r.url.path() == format!("/v1/pages/{page}"))
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_series_makes_its_occurrences_and_keeps_hand_changes() {
+    let s = setup_with(&calendars_yaml()).await;
+    let fake = fake_pages(&s.notion).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/data_sources/{SERIES}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(series_source()))
+        .mount(&s.notion)
+        .await;
+    serve_rows(&s.notion, SERIES, vec![series_row("Tech sync")], 9).await;
+    s.sync().await;
+    let cals = &s.api.calendars;
+
+    // Weekly from tomorrow until two weeks later: three occurrences.
+    let r = cals.plan_series(Utc::now()).await;
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!((r.series, r.creates, r.updates, r.drops), (1, 3, 0, 0));
+    cals.flush_all().await;
+    let made = created(&s).await;
+    assert_eq!(made.len(), 3);
+    let first = &made[0]["properties"];
+    assert_eq!(first["Name"]["title"][0]["text"]["content"], "Tech sync");
+    assert_eq!(
+        first["Date"]["date"]["start"],
+        format!("{}T13:30:00", day(1))
+    );
+    assert_eq!(first["Date"]["date"]["time_zone"], "Europe/Amsterdam");
+    assert_eq!(first["Type"]["select"]["name"], "Meeting");
+    assert_eq!(first["Where"]["rich_text"][0]["text"]["content"], "Room 1");
+    assert_eq!(first["Series"]["relation"][0]["id"], SERIES_ROW);
+    assert_eq!(
+        made[2]["properties"]["Date"]["date"]["start"],
+        format!("{}T13:30:00", day(15))
+    );
+    // The entries are cached and know their series.
+    let (list, _) = cals
+        .cache()
+        .query(&MeetingFilter {
+            accounts: vec!["work".into()],
+            text: Some("tech sync".into()),
+            ..MeetingFilter::default()
+        })
+        .unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(
+        list[0].series.as_deref(),
+        Some(format!("notion:work:{SERIES}:{SERIES_ROW}").as_str())
+    );
+    let status = &patches(&s, SERIES_ROW).await[0]["properties"]["Atrium"]["rich_text"][0]["text"]
+        ["content"];
+    assert!(
+        status
+            .as_str()
+            .unwrap()
+            .starts_with("✓ Repeats every week on"),
+        "{status}"
+    );
+
+    // Nothing changed: nothing queued.
+    let r = cals.plan_series(Utc::now()).await;
+    assert_eq!(r.queued(), 0, "{r:?}");
+
+    // Someone moves the second one by hand; the series is renamed.
+    let ids: Vec<String> = list.iter().map(|e| e.source.external_id.clone()).collect();
+    fake.set(
+        &ids[1],
+        "Date",
+        json!({ "date": { "start": format!("{}T14:00:00", day(8)), "end": format!("{}T15:00:00", day(8)), "time_zone": "Europe/Amsterdam" } }),
+    );
+    serve_rows(&s.notion, SERIES, vec![series_row("Tech weekly")], 8).await;
+    let r = cals.plan_series(Utc::now()).await;
+    assert_eq!(r.updates, 3);
+    cals.flush_all().await;
+    let moved = fake.page(&ids[1]);
+    assert_eq!(
+        moved["properties"]["Name"]["title"][0]["plain_text"],
+        "Tech weekly"
+    );
+    assert_eq!(
+        moved["properties"]["Date"]["date"]["start"],
+        format!("{}T14:00:00", day(8)),
+        "the hand change stays"
+    );
+    for p in patches(&s, &ids[1]).await {
+        assert!(p["properties"].get("Date").is_none(), "{p}");
+    }
+    assert_eq!(cals.plan_series(Utc::now()).await.queued(), 0);
+
+    // The series moves to 13:00: the moved one keeps 14:00, and is not
+    // planned again on every pass.
+    let at = |title: &str| vec![series_row_at(title, "13:00", "14:00")];
+    serve_rows(&s.notion, SERIES, at("Tech weekly"), 7).await;
+    assert_eq!(cals.plan_series(Utc::now()).await.updates, 3);
+    cals.flush_all().await;
+    let start = |id: &str| fake.page(id)["properties"]["Date"]["date"]["start"].clone();
+    assert_eq!(start(&ids[0]), format!("{}T13:00:00", day(1)));
+    assert_eq!(start(&ids[1]), format!("{}T14:00:00", day(8)));
+    assert_eq!(cals.plan_series(Utc::now()).await.queued(), 0);
+    // A title changed back and forth: every change is written, none waits.
+    let title = |id: &str| fake.page(id)["properties"]["Name"]["title"][0]["plain_text"].clone();
+    serve_rows(&s.notion, SERIES, at("Tech sync"), 6).await;
+    assert_eq!(cals.plan_series(Utc::now()).await.updates, 3);
+    cals.flush_all().await;
+    assert_eq!(title(&ids[0]), "Tech sync");
+    serve_rows(&s.notion, SERIES, at("Tech weekly"), 5).await;
+    assert_eq!(cals.plan_series(Utc::now()).await.updates, 3);
+    cals.flush_all().await;
+    assert_eq!(title(&ids[0]), "Tech weekly");
+    assert_eq!(cals.plan_series(Utc::now()).await.queued(), 0);
+
+    // Someone trashes the third: it stays removed.
+    let mut gone = fake.page(&ids[2]);
+    gone["in_trash"] = true.into();
+    fake.put(&ids[2], gone);
+    cals.cache()
+        .remove(&SourceRef {
+            container: s.cal.clone(),
+            external_id: ids[2].clone(),
+        })
+        .unwrap();
+    let r = cals.plan_series(Utc::now()).await;
+    assert_eq!((r.removed, r.creates), (1, 0));
+    assert_eq!(cals.plan_series(Utc::now()).await.queued(), 0);
+    let info = &cals.series_infos()[0];
+    assert_eq!((info.upcoming, info.removed), (2, 1));
+    assert_eq!(
+        info.rule.as_deref(),
+        Some(format!("FREQ=WEEKLY;UNTIL={}", day(15).replace('-', "")).as_str())
+    );
+
+    // The series row is deleted: the untouched occurrence goes to the
+    // trash, the one moved by hand stays.
+    serve_rows(&s.notion, SERIES, vec![], 1).await;
+    let r = cals.plan_series(Utc::now()).await;
+    assert_eq!(r.drops, 2);
+    cals.flush_all().await;
+    assert_eq!(fake.page(&ids[0])["in_trash"], true);
+    assert_eq!(fake.page(&ids[1])["in_trash"], false);
+    assert_eq!(cals.plan_series(Utc::now()).await.queued(), 0);
+}
+
+fn connections_source() -> Value {
+    json!({
+        "object": "data_source", "id": CONN, "title": [{ "plain_text": "Calendar connections" }],
+        "parent": { "type": "database_id", "database_id": "db000000-0000-4000-8000-000000000006" },
+        "properties": {
+            "Name": { "id": "title", "name": "Name", "type": "title", "title": {} },
+            "Person": { "id": "p", "name": "Person", "type": "people", "people": {} },
+            "Provider": { "id": "v", "name": "Provider", "type": "select", "select": { "options": [{ "name": "Google" }, { "name": "Link" }] } },
+            "Calendar": { "id": "c", "name": "Calendar", "type": "rich_text", "rich_text": {} },
+            "Projects": { "id": "j", "name": "Projects", "type": "multi_select", "multi_select": { "options": [{ "name": "VOPUS" }] } },
+            "Access": { "id": "x", "name": "Access", "type": "select", "select": { "options": [{ "name": "Read only" }, { "name": "Read and write" }] } },
+            "Link": { "id": "l", "name": "Link", "type": "url", "url": {} },
+            "Atrium": { "id": "a", "name": "Atrium", "type": "rich_text", "rich_text": {} }
+        }
+    })
+}
+
+fn connection_row(id: &str, name: &str, provider: &str, calendar: &str, access: &str) -> Value {
+    let text = |s: &str| json!([{ "plain_text": s, "text": { "content": s } }]);
+    json!({
+        "object": "page", "id": id,
+        "created_time": "2026-11-01T10:00:00.000Z", "last_edited_time": "2026-11-02T10:00:00.000Z",
+        "in_trash": false, "url": null,
+        "parent": { "type": "data_source_id", "data_source_id": CONN },
+        "properties": {
+            "Name": { "id": "title", "type": "title", "title": text(name) },
+            "Person": { "id": "p", "type": "people", "people": [{ "object": "user", "id": ANTON_USER }] },
+            "Provider": { "id": "v", "type": "select", "select": { "name": provider } },
+            "Calendar": { "id": "c", "type": "rich_text", "rich_text": text(calendar) },
+            "Projects": { "id": "j", "type": "multi_select", "multi_select": [{ "name": "VOPUS" }] },
+            "Access": { "id": "x", "type": "select", "select": { "name": access } },
+            "Link": { "id": "l", "type": "url", "url": null },
+            "Atrium": { "id": "a", "type": "rich_text", "rich_text": [] }
+        }
+    })
+}
+
+#[tokio::test]
+async fn connections_from_notion_fill_calendars_feeds_and_take_edits_back() {
+    let s = setup_with(&calendars_yaml()).await;
+    let fake = fake_pages(&s.notion).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/data_sources/{CONN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(connections_source()))
+        .mount(&s.notion)
+        .await;
+    serve_rows(
+        &s.notion,
+        CONN,
+        vec![
+            connection_row(ROW_GOOGLE, "Zak's TRL", "Google", ZAK, "Read and write"),
+            connection_row(ROW_LINK, "Outlook", "Link", "", "Read only"),
+        ],
+        3,
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/data_sources/{SERIES}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(series_source()))
+        .mount(&s.notion)
+        .await;
+    serve_rows(&s.notion, SERIES, vec![], 3).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{ZAK}/events")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "accessRole": "writer", "items": [] })),
+        )
+        .mount(&s.google)
+        .await;
+    s.sync().await;
+    let cals = &s.api.calendars;
+    assert!(cals.refresh_connections().await.is_empty());
+    assert_eq!(cals.connections().len(), 3, "config, Google and link");
+
+    // The standup (a VOPUS meeting) goes to the projection and to Zak.
+    let r = cals.project(true, false).await.unwrap();
+    assert_eq!((r.upserts, r.deletes), (2, 0));
+    cals.flush_all().await;
+    let sent = s
+        .google_calls("POST", &format!("/calendar/v3/calendars/{ZAK}/events"))
+        .await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["summary"], "Standup");
+    assert_eq!(
+        sent[0]["extendedProperties"]["private"]["atrium_connection"],
+        ROW_GOOGLE
+    );
+    assert!(
+        sent[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("reach Notion")
+    );
+    let zak_id = sent[0]["id"].as_str().unwrap().to_owned();
+    assert_ne!(
+        zak_id,
+        s.google_calls("POST", &format!("/calendar/v3/calendars/{TARGET}/events"))
+            .await[0]["id"]
+    );
+
+    // Each row says what it does; the link row gets its link.
+    let text = |p: &Value, k: &str| {
+        p["properties"][k]["rich_text"][0]["text"]["content"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let google_status = text(&patches(&s, ROW_GOOGLE).await[0], "Atrium").unwrap();
+    assert!(
+        google_status.starts_with("✓ Sends meetings of VOPUS"),
+        "{google_status}"
+    );
+    assert!(google_status.contains("atrium@p.iam.gserviceaccount.com"));
+    let link_patch = patches(&s, ROW_LINK).await[0].clone();
+    let link = link_patch["properties"]["Link"]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        link.starts_with("https://hub.example.ts.net/ics/") && link.ends_with(".ics"),
+        "{link}"
+    );
+    let _ = fake;
+    // Only the token's hash is kept.
+    let token = link
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .trim_end_matches(".ics")
+        .to_owned();
+    assert!(token.len() >= 32);
+    let kept: Vec<String> =
+        s.db.conn()
+            .unwrap()
+            .prepare("SELECT token_hash FROM connection_feeds")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+    assert_eq!(kept, [crate::meetings::secret_hash(&token)]);
+    let outbox = s.db.conn().unwrap().query_row(
+        "SELECT count(*) FROM outbox WHERE payload LIKE ?1",
+        [format!("%{token}%")],
+        |r| r.get::<_, i64>(0),
+    );
+    assert_eq!(outbox.unwrap(), 0, "the token never reaches the outbox");
+
+    // The feed serves the meeting, not the holiday; other tokens are 404.
+    let router = feeds::router(s.api.calendars.clone(), 3, true);
+    let feed =
+        |uri: String| {
+            let router = router.clone();
+            async move {
+                let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+                req.extensions_mut().insert(axum::extract::ConnectInfo(
+                    std::net::SocketAddr::from(([203, 0, 113, 7], 5555)),
+                ));
+                let res = router.oneshot(req).await.unwrap();
+                assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+                assert!(res.headers().contains_key("strict-transport-security"));
+                let status = res.status();
+                let bytes = res.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8(bytes.to_vec()).unwrap())
+            }
+        };
+    let token_path = link
+        .trim_start_matches("https://hub.example.ts.net")
+        .to_owned();
+    let (status, ics) = feed(token_path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        ics.contains("SUMMARY:Standup\r\n") && !ics.contains("Holiday"),
+        "{ics}"
+    );
+    assert_eq!(
+        feed("/ics/nopenopenopenopenopenope.ics".into()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // Nothing else is served; the fourth request in a minute from one
+    // address is refused.
+    assert_eq!(feed("/v1/meetings".into()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        feed("/v1/meetings".into()).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // Two-way: the first look marks the start; then Zak moves the standup
+    // and makes a new event.
+    assert_eq!(cals.inbound(Utc::now()).await.unwrap(), 0);
+    let tomorrow = day(1);
+    let now = utc_text(Utc::now() + TimeDelta::seconds(5));
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{ZAK}/events")))
+        .and(wiremock::matchers::query_param_contains("updatedMin", "T"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [
+            { "id": zak_id, "summary": "Standup (moved)", "updated": now, "created": "2026-01-01T00:00:00Z",
+              "start": { "dateTime": utc_text(amsterdam(1, 11, 0)) }, "end": { "dateTime": utc_text(amsterdam(1, 11, 15)) },
+              "extendedProperties": { "private": { "atrium": "1", "atrium_connection": ROW_GOOGLE } } },
+            { "id": "zaks-own", "summary": "Design chat", "updated": now, "created": now,
+              "start": { "dateTime": format!("{tomorrow}T15:00:00Z") }, "end": { "dateTime": format!("{tomorrow}T15:30:00Z") } }
+        ] })))
+        .with_priority(2)
+        .mount(&s.google)
+        .await;
+    assert_eq!(cals.inbound(Utc::now()).await.unwrap(), 2);
+    cals.flush_all().await;
+    let edit = patches(&s, STANDUP).await;
+    assert_eq!(
+        edit[0]["properties"]["Name"]["title"][0]["text"]["content"],
+        "Standup (moved)"
+    );
+    assert_eq!(
+        edit[0]["properties"]["Date"]["date"]["start"],
+        format!("{tomorrow}T11:00:00")
+    );
+    let audit = s.db.recent_audit(5).unwrap();
+    assert!(audit.iter().any(|a| {
+        a.detail
+            .as_ref()
+            .is_some_and(|d| d["actor"] == format!("connection:{ROW_GOOGLE}"))
+    }));
+    let new_entry = created(&s)
+        .await
+        .into_iter()
+        .find(|p| p["properties"]["Name"]["title"][0]["text"]["content"] == "Design chat")
+        .unwrap();
+    assert_eq!(new_entry["parent"]["data_source_id"], CAL);
+    // The new entry is sent back to Zak's own event, not as a copy.
+    cals.project(false, false).await.unwrap();
+    cals.flush_all().await;
+    let puts: Vec<String> = s
+        .google
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .map(|r| r.url.path().to_owned())
+        .collect();
+    assert!(
+        puts.iter().any(|p| p.ends_with("/events/zaks-own")),
+        "{puts:?}"
+    );
+
+    // Zak deletes the standup in his calendar: it leaves his calendar only.
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{ZAK}/events")))
+        .and(wiremock::matchers::query_param_contains("updatedMin", "T"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [
+            { "id": zak_id, "status": "cancelled", "updated": utc_text(Utc::now() + TimeDelta::seconds(9)) }
+        ] })))
+        .with_priority(1)
+        .mount(&s.google)
+        .await;
+    // The standup's edit landed (the item was sent again) before the delete.
+    for r in cals.cache().items(Some(ROW_GOOGLE)).unwrap() {
+        let mut r = r;
+        r.state = crate::meetings::ItemState::Sent;
+        cals.cache().put_item(&r).unwrap();
+    }
+    cals.inbound(Utc::now()).await.unwrap();
+    let standup = format!("notion:work:{CAL}:{STANDUP}");
+    let item = cals
+        .cache()
+        .items(Some(ROW_GOOGLE))
+        .unwrap()
+        .into_iter()
+        .find(|r| r.source == standup)
+        .unwrap();
+    assert_eq!(item.state, crate::meetings::ItemState::Excluded);
+    let r = cals.project(false, false).await.unwrap();
+    assert_eq!(r.upserts, 0, "never sent to Zak again");
+    let infos = cals.connection_infos().unwrap();
+    let zak = infos.iter().find(|c| c.name == "Zak's TRL").unwrap();
+    assert_eq!(
+        (zak.excluded, zak.two_way, zak.provider.as_str()),
+        (1, true, "google")
     );
 }

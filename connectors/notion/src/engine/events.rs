@@ -143,6 +143,8 @@ pub struct EventMapper {
     project: Option<Bound>,
     attendees: Option<Bound>,
     location: Option<Bound>,
+    /// The relation to a series database and that database's id.
+    series: Option<(String, String)>,
     passthrough: Vec<String>,
     warnings: Vec<String>,
 }
@@ -252,6 +254,7 @@ impl EventMapper {
             project,
             attendees,
             location,
+            series: None,
             passthrough: mapping.passthrough.clone(),
             warnings,
             schema,
@@ -449,8 +452,53 @@ impl EventMapper {
             location,
             url: page.url.clone(),
             updated_at: page.last_edited_time,
+            series: self.series_of(page),
             extra,
         }))
+    }
+
+    /// Links entries to the series database `data_source_id` (ADR 0039)
+    /// through the calendar's relation to it, if it has one.
+    pub fn link_series(&mut self, data_source_id: &str) {
+        self.series = self
+            .schema
+            .properties
+            .iter()
+            .find(|p| match &p.kind {
+                PropertyKind::Relation {
+                    data_source_id: Some(ds),
+                    ..
+                } => same_id(ds, data_source_id),
+                _ => false,
+            })
+            .map(|p| (p.name.clone(), normalize_id(data_source_id)));
+    }
+
+    /// The date properties the entry's time is written to.
+    pub fn date_properties(&self) -> Vec<&str> {
+        let mut out = vec![self.when.name()];
+        out.extend(self.end.as_ref().map(|b| b.name()));
+        out
+    }
+
+    /// The relation property that links an entry to its series, if any.
+    pub fn series_property(&self) -> Option<&str> {
+        self.series.as_ref().map(|(name, _)| name.as_str())
+    }
+
+    /// The ref of the series `page` is an occurrence of.
+    fn series_of(&self, page: &Page) -> Option<String> {
+        let (name, ds) = self.series.as_ref()?;
+        match page.properties.get(name)? {
+            PropertyValue::Relation { ids, .. } => ids.first().map(|id| {
+                format!(
+                    "{CONNECTOR_ID}:{}:{ds}:{}",
+                    self.container.account,
+                    normalize_id(id)
+                )
+            }),
+            _ => None,
+        }
     }
 
     // ---- write ----

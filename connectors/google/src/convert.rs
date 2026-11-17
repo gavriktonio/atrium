@@ -158,6 +158,7 @@ pub fn to_event(
         location: s("location").filter(|l| !l.is_empty()).map(str::to_owned),
         url: s("htmlLink").map(str::to_owned),
         updated_at: updated,
+        series: None,
         extra,
     })
 }
@@ -253,15 +254,44 @@ pub struct Projected {
     pub hash: String,
 }
 
+/// The private extended property naming the connection that wrote an
+/// event (ADR 0039); events of the config's projection have none.
+pub const CONNECTION: &str = "atrium_connection";
+
+/// The id of a connection's copy of the entry with ref `source`. The
+/// config's projection keeps [`projected_id`].
+pub fn connection_id(connection: &str, source: &str) -> String {
+    projected_id(&format!("{connection}|{source}"))
+}
+
+/// The footer of a one-way copy.
+pub const ONE_WAY: &str = "Kept in sync by Atrium: edit this entry in Notion or in Atrium.";
+/// The footer of a two-way copy.
+pub const TWO_WAY: &str =
+    "Kept in sync by Atrium: changes to the title, time or place here reach Notion.";
+
 /// The projected copy of `e` (ref `source`), timed events in `tz`.
 /// `details` are extra description lines (project, attendees' names).
 pub fn project(e: &Event, source: &str, tz: Tz, details: &[String]) -> Projected {
+    project_for(e, source, tz, details, None, ONE_WAY)
+}
+
+/// [`project`] for a connection (`connection`, None for the config's
+/// projection), ending the description with `footer`.
+pub fn project_for(
+    e: &Event,
+    source: &str,
+    tz: Tz,
+    details: &[String],
+    connection: Option<&str>,
+    footer: &str,
+) -> Projected {
     let (start, end) = time_json(e.start, e.end, e.all_day, tz);
     let mut lines: Vec<String> = details.to_vec();
     if let Some(u) = &e.url {
         lines.push(format!("Notion: {u}"));
     }
-    lines.push("Kept in sync by Atrium: edit this entry in Notion or in Atrium.".into());
+    lines.push(footer.into());
     let mut body = json!({
         "summary": e.title,
         "start": start,
@@ -277,10 +307,16 @@ pub fn project(e: &Event, source: &str, tz: Tz, details: &[String]) -> Projected
     if let Some(u) = e.url.as_deref().filter(|u| u.starts_with("https://")) {
         body["source"] = json!({ "title": "Notion", "url": u });
     }
+    if let Some(c) = connection {
+        body["extendedProperties"]["private"][CONNECTION] = c.into();
+    }
     let hash = sha(&body.to_string())[..16].to_owned();
     body["extendedProperties"]["private"]["atrium_hash"] = hash.as_str().into();
     Projected {
-        id: projected_id(source),
+        id: match connection {
+            Some(c) => connection_id(c, source),
+            None => projected_id(source),
+        },
         body,
         hash,
     }
@@ -462,6 +498,7 @@ mod tests {
             location: None,
             url: Some("https://www.notion.so/p1".into()),
             updated_at: t("2026-11-01T00:00:00Z"),
+            series: None,
             extra: Map::new(),
         };
         let a = project(

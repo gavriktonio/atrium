@@ -113,6 +113,8 @@ pub struct EventQuery {
     pub single_events: bool,
     /// Include cancelled (deleted) events.
     pub show_deleted: bool,
+    /// Only events changed since then.
+    pub updated_min: Option<DateTime<Utc>>,
 }
 
 pub struct CalendarClient {
@@ -233,6 +235,9 @@ impl CalendarClient {
         }
         if q.show_deleted {
             query.push(("showDeleted", "true".into()));
+        }
+        if let Some(t) = q.updated_min {
+            query.push(("updatedMin", t.to_rfc3339()));
         }
         let mut out = Vec::new();
         let mut role = None;
