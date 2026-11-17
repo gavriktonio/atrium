@@ -1795,4 +1795,40 @@ async fn connections_from_notion_fill_calendars_feeds_and_take_edits_back() {
         (zak.excluded, zak.two_way, zak.provider.as_str()),
         (1, true, "google")
     );
+
+    // A failed write shows on the row; once it goes through, the row says
+    // again what it said before, once.
+    let statuses = || async {
+        patches(&s, ROW_GOOGLE)
+            .await
+            .iter()
+            .filter_map(|p| text(p, "Atrium"))
+            .collect::<Vec<_>>()
+    };
+    let ok = statuses().await.last().unwrap().clone();
+    assert!(ok.starts_with('✓'), "{ok}");
+    let mut own = cals
+        .cache()
+        .items(Some(ROW_GOOGLE))
+        .unwrap()
+        .into_iter()
+        .find(|r| r.target_id == "zaks-own")
+        .unwrap();
+    own.state = crate::meetings::ItemState::Failed;
+    own.error = Some("google API 500: boom".into());
+    cals.cache().put_item(&own).unwrap();
+    cals.project(false, false).await.unwrap();
+    cals.flush_all().await;
+    own.state = crate::meetings::ItemState::Sent;
+    own.error = None;
+    cals.cache().put_item(&own).unwrap();
+    for _ in 0..2 {
+        cals.project(false, false).await.unwrap();
+        cals.flush_all().await;
+    }
+    let after = statuses().await;
+    assert_eq!(
+        after[after.len() - 2..],
+        ["⚠ google API 500: boom".to_owned(), ok]
+    );
 }
