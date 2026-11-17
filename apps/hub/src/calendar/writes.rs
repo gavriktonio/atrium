@@ -684,8 +684,19 @@ impl Calendars {
                 g.client.delete_event(cal, &event.external_id).await?;
                 None
             }
-            CalendarWrite::Project { id, body, .. } => {
+            CalendarWrite::Project { id, body, .. } if convert::is_created_here(id) => {
                 g.client.put_event(cal, id, body).await?;
+                None
+            }
+            CalendarWrite::Project { id, body, .. } => {
+                // An adopted event (made in a two-way calendar) is patched:
+                // a PUT would drop what Atrium does not send (guests, a
+                // call link), and only its creator may set `source`.
+                let mut body = body.clone();
+                if let Some(o) = body.as_object_mut() {
+                    o.remove("source");
+                }
+                g.client.patch_event(cal, id, &body).await?;
                 None
             }
             CalendarWrite::Unproject { id, .. } => {

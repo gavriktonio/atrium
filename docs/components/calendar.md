@@ -267,7 +267,10 @@ sequenceDiagram
   first calendar the config lists), with the row's project when it names
   exactly one, the person as attendee and the kind Meeting. Repeating
   events made there are not taken (make a series instead), and neither
-  are events from before the connection started.
+  are events from before the connection started. The event itself stays
+  and Atrium patches it from then on, so its guests and call link are
+  kept; it gets no link back to Notion in Google's `source` field, which
+  only the person who made the event may set.
 
 ## The projection
 
