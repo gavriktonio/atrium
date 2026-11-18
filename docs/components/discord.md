@@ -16,7 +16,7 @@ CLI with a hub token that reaches only the work account
 | Decisions | [0004](../adr/0004-hermes-and-external-surfaces.md) outside-facing surfaces, [0008](../adr/0008-subscription-fallback-and-portable-embeddings.md) Codex on the subscription, [0012](../adr/0012-connection-layer-and-code-mode.md) agents use the CLI, [0040](../adr/0040-work-discord-bot.md) the work Discord bot |
 | Runs at | the VPS, `atrium-discord.service`, as the user `atrium-discord`; outbound only |
 | Reaches | the work account: `tasks:read:work`, `tasks:write:work`, `meetings:read:work`, `meetings:write:work`, `search` (token `discord-work`) |
-| Status | Built; not deployed yet ([runbook](../deploy.md#discord-bot)) |
+| Status | Live on the VPS since 2026-11-18 ([runbook](../deploy.md#discord-bot)) |
 
 ## Using it
 

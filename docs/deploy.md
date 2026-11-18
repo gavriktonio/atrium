@@ -639,6 +639,10 @@ through Codex, and to the hub on the tailnet IP.
    sudo -u atrium-discord env HOME=/var/lib/atrium-discord \
      /opt/atrium-discord/codex/codex login --device-auth
    ```
+   The app-server also reads the bot user's own
+   `/var/lib/atrium-discord/.codex/config.toml`: leave it empty (no MCP
+   servers, profiles or features), so the flags the bot passes are all
+   there is.
    Before moving to a new Codex version, compare its `codex features list`
    with `DISABLED_FEATURES` in
    [`apps/discord/src/codex.rs`](../apps/discord/src/codex.rs) (a new tool

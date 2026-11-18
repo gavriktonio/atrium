@@ -399,7 +399,6 @@ impl Codex {
         set("web_search=\"disabled\"".into());
         set("skills.bundled.enabled=false".into());
         set("skills.include_instructions=false".into());
-        set("mcp_servers.node_repl.enabled=false".into());
         set("notify=[]".into());
         for f in DISABLED_FEATURES {
             set(format!("features.{f}=false"));
@@ -430,7 +429,13 @@ impl Codex {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(l)) = lines.next_line().await {
-                    if l.contains("ERROR") || l.contains("WARN") {
+                    let lower = l.to_lowercase();
+                    // Errors and warnings, and why Codex refused to start
+                    // ("Error: invalid transport"), but not the bundled
+                    // bubblewrap notice it prints on every start.
+                    if (lower.contains("error") || lower.contains("warn"))
+                        && !lower.contains("bubblewrap")
+                    {
                         tracing::warn!(line = %l.chars().take(500).collect::<String>(), "codex");
                     }
                 }
