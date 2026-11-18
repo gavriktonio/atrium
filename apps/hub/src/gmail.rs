@@ -210,7 +210,15 @@ impl Mailbox {
         let Some(raw) = self.client.message(id).await? else {
             return Ok(false);
         };
-        let message = Message::parse(&raw).context("unreadable gmail message")?;
+        // One message that can't be read (or trips a parser bug) is left
+        // out, so it can't hold the cursor back for every message after it.
+        let Some(message) = std::panic::catch_unwind(|| Message::parse(&raw))
+            .ok()
+            .flatten()
+        else {
+            tracing::warn!(account = %self.config.id, message = %id, "gmail: unreadable message left out");
+            return Ok(false);
+        };
         let (store, jobs, account) = (
             self.store.clone(),
             self.jobs.clone(),
@@ -600,6 +608,42 @@ mod tests {
             "one classify job per message, waiting for the Mac"
         );
         assert_eq!(s.kinds[0].kind, CLASSIFY);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_message_does_not_hold_the_cursor_back() {
+        let server = MockServer::start().await;
+        let db = db();
+        let (m, _) = mailbox(&server, &db).await;
+        Store::new(db.clone())
+            .synced("personal", None, 100)
+            .unwrap();
+        Mock::given(method("GET"))
+            .and(path("/users/me/history"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "history": [{"messagesAdded": [
+                    {"message": {"id": "bad", "labelIds": ["INBOX"]}},
+                    {"message": {"id": "m2", "labelIds": ["INBOX"]}}
+                ]}],
+                "historyId": "110"
+            })))
+            .mount(&server)
+            .await;
+        // No id: Message::parse can't read it.
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/bad"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"payload": {}})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/users/me/messages/m2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(raw("m2")))
+            .mount(&server)
+            .await;
+        assert_eq!(m.sync().await.unwrap().new, 1);
+        let store = Store::new(db);
+        assert_eq!(store.cursor("personal").unwrap().history_id, Some(110));
+        assert!(store.get("personal", "m2").unwrap().is_some());
     }
 
     #[tokio::test]

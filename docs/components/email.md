@@ -186,9 +186,14 @@ body, headers, labels) and answers the decision: skipped with a label and
 reason, or the items. Nothing is stored.
 
 - On the hub: operation `email.classify`, scope `inbox:add`; 503 while
-  the Mac is away.
+  the Mac is away. The models see only what the token may read, since
+  they can be asked to repeat their prompt: projects and open tasks of
+  its `tasks:read` accounts (people only with one), and the mailbox's
+  lessons and scorer only with `messages:read` for that mailbox.
 - In the Atrium app on the Mac: `http://127.0.0.1:7412/v1/email/classify`,
-  without a token, like Ollama.
+  without a token, like Ollama. It answers 403 to web pages: a request
+  with an `Origin`, or with a `Host` that is a name rather than an address
+  (DNS rebinding).
 
 ```sh
 curl -s localhost:7412/v1/email/classify -H 'content-type: application/json' \

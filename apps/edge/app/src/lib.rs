@@ -234,6 +234,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         settings_path.clone(),
         data_dir.clone(),
     );
+    // Other machines reach this machine's Ollama only through the gate.
+    #[cfg(desktop)]
+    tauri::async_runtime::spawn(atrium_edge_client::ollama_gate::run(
+        settings.ollama_gate.clone(),
+    ));
 
     #[cfg(desktop)]
     {

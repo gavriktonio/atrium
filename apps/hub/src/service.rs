@@ -1952,10 +1952,15 @@ pub async fn classify_email(
     let classifier = api.classifier.clone().ok_or_else(|| {
         Error::Unavailable("the hub has no ai section: nothing to classify with".into())
     })?;
-    classifier.classify(api, &email).await.map_err(|e| match e {
-        atrium_core::Error::Unavailable(m) => Error::Unavailable(format!("the Mac's models: {m}")),
-        other => Error::Internal(anyhow::anyhow!(other.to_string())),
-    })
+    classifier
+        .classify(api, &email, Some(p))
+        .await
+        .map_err(|e| match e {
+            atrium_core::Error::Unavailable(m) => {
+                Error::Unavailable(format!("the Mac's models: {m}"))
+            }
+            other => Error::Internal(anyhow::anyhow!(other.to_string())),
+        })
 }
 
 /// How many local-only jobs wait for the Mac. Counts only, so anyone who

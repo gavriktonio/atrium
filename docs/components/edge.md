@@ -600,8 +600,8 @@ the Mac reads it from Apple Mail's store and classifies it here
   logged as skipped.
 - The same classifier answers other tools at
   `POST http://127.0.0.1:7412/v1/email/classify` (an email as JSON in, the
-  decision out; nothing stored; no token, like Ollama). `work_mail.endpoint`
-  moves or turns it off.
+  decision out; nothing stored; no token, like Ollama, and 403 to web
+  pages). `work_mail.endpoint` moves or turns it off.
 - Settings → Capture and keys → Work mail turns it on, picks the account
   (`dash_work_mail` lists Mail's accounts with their names from macOS),
   shows the watcher's state, and asks for **Full Disk Access**
@@ -610,6 +610,19 @@ the Mac reads it from Apple Mail's store and classifies it here
 - `cargo run -p atrium-edge-client --features mail --example workmail -- <account> [days]`
   classifies recent mail the same way and prints the labels only, without
   sending anything.
+
+## The Ollama gate
+The hub reaches the Mac's Ollama (AI guesses, Gmail classification)
+through a gate in the app, never Ollama's own port: Ollama takes no token,
+and whoever reaches it could also create, copy, delete or pull models.
+The gate ([`ollama_gate.rs`](../../apps/edge/client/src/ollama_gate.rs))
+listens on `127.0.0.1:11435` and passes on only `GET /api/tags`,
+`GET /api/ps`, `POST /api/chat` and `POST /api/embed`. It answers 403 to
+everything else and to web pages (an `Origin`, or a `Host` that is a
+name). `tailscale serve` publishes it on the tailnet
+([deploy](../deploy.md#ai-on-the-mac)). `ollama_gate` in `edge.yaml`
+(`listen`, `ollama_url`) moves it or turns it off with an empty `listen`;
+it is read when the app starts.
 
 ## What capture can read
 

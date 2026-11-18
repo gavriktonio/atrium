@@ -353,13 +353,27 @@ restart, registry); by hand:
 While it runs, the hub refreshes the registry every 30 minutes and sends
 queued outbox writes every minute.
 
-For AI guesses the hub needs an `ai:` section pointing at Qwen on the Mac.
-The Mac's Ollama listens on localhost only; publish it on the tailnet with
-`tailscale serve --bg --tcp 11434 tcp://localhost:11434`, and use the Mac's
-tailnet IP (`http://100.64.102.74:11434`) as `ollama_url`, because Ollama
-answers 403 to a Host header like `antons-macbook-pro`. The tailnet policy
-has a grant from `tag:hermes-server` to the Mac on `tcp:11434` only. While
-the Mac sleeps, captures arrive without guesses.
+### AI on the Mac
+For AI guesses and email classification the hub needs an `ai:` section
+pointing at Qwen on the Mac. The Mac's Ollama listens on localhost only,
+and it is never published itself: Ollama takes no token, and whoever
+reaches its port could also create, copy, delete or pull models, for
+example replace the Qwen that local chats with shell tools run. The Atrium
+app instead runs a gate on `127.0.0.1:11435` (`ollama_gate` in
+`edge.yaml`) that passes on only `GET /api/tags`, `GET /api/ps`, `POST
+/api/chat` and `POST /api/embed`, and refuses anything from a web page.
+Publish the gate on the tailnet (this replaces a mapping that published
+Ollama itself):
+
+```sh
+tailscale serve --bg --tcp 11434 tcp://localhost:11435
+```
+
+Use the Mac's tailnet IP (`http://100.64.102.74:11434`) as `ollama_url`:
+the gate, like Ollama, answers 403 to a Host header that is a name, such
+as `antons-macbook-pro`. The tailnet policy has a grant from
+`tag:hermes-server` to the Mac on `tcp:11434` only. While the Mac sleeps
+or the app is closed, captures arrive without guesses and email waits.
 
 ## Clients, tokens and background jobs (M4)
 

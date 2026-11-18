@@ -31,6 +31,29 @@ pub struct Settings {
     pub meeting_notes: MeetingNoteSettings,
     /// Work mail from Apple Mail, classified on the Mac (M8).
     pub work_mail: WorkMailSettings,
+    /// The gate other machines reach this machine's Ollama through.
+    pub ollama_gate: OllamaGateSettings,
+}
+
+/// `ollama_gate` in `edge.yaml`: the hub reaches this machine's Ollama
+/// through the gate (`ollama_gate.rs`), which passes on only inference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OllamaGateSettings {
+    /// Where the gate listens; empty turns it off. Loopback: `tailscale
+    /// serve` publishes it on the tailnet.
+    pub listen: String,
+    /// This machine's Ollama.
+    pub ollama_url: String,
+}
+
+impl Default for OllamaGateSettings {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:11435".into(),
+            ollama_url: "http://127.0.0.1:11434".into(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -44,6 +67,7 @@ impl Default for Settings {
             handoff: HandoffSettings::default(),
             meeting_notes: MeetingNoteSettings::default(),
             work_mail: WorkMailSettings::default(),
+            ollama_gate: OllamaGateSettings::default(),
         }
     }
 }
@@ -67,6 +91,9 @@ selection_chars: 10000
 #   Defaults: { enabled: true, db: ~/Library/Application Support/open-whispr/transcriptions.db }
 # work_mail: work email from Apple Mail, classified on this Mac; bodies stay
 #   here (Settings → Capture and keys → Work mail). Off until an account is chosen.
+# ollama_gate: other machines reach this machine's Ollama only through it,
+#   for inference (docs/deploy.md). Defaults:
+#   { listen: 127.0.0.1:11435, ollama_url: http://127.0.0.1:11434 }
 chat:
   hotkey: Ctrl+Alt+C
 ";
@@ -106,6 +133,12 @@ impl Settings {
             && !(url.starts_with("http://") || url.starts_with("https://"))
         {
             return Err(format!("hub_url {url:?} is not an http(s) address"));
+        }
+        let ollama = &self.ollama_gate.ollama_url;
+        if !(ollama.starts_with("http://") || ollama.starts_with("https://")) {
+            return Err(format!(
+                "ollama_gate.ollama_url {ollama:?} is not an http(s) address"
+            ));
         }
         Ok(())
     }

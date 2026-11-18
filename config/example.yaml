@@ -90,9 +90,10 @@ gmail:
     # calendar: google:personal:you@gmail.com   # proposed meetings go here
 
 ai:
-  # The Mac's tailnet IP, not its name: Ollama answers 403 to Host headers
-  # that are not local names or its own IPs. The Mac publishes its
-  # localhost-only Ollama with `tailscale serve --bg --tcp 11434 tcp://localhost:11434`.
+  # The Mac's tailnet IP, not its name: the Atrium app's Ollama gate answers
+  # 403 to Host headers that are names. The Mac publishes the gate, which
+  # passes on only inference, with
+  # `tailscale serve --bg --tcp 11434 tcp://localhost:11435` (docs/deploy.md).
   ollama_url: http://100.64.102.74:11434
   ollama_model: qwen3.8:27b-dflash2-nvfp4
   # Fallback after Ollama: codex (ChatGPT subscription via the Codex CLI),

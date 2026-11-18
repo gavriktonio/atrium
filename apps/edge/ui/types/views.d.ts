@@ -238,6 +238,8 @@ export type EdgeSettings = {
   meeting_notes?: { enabled: boolean; db: string };
   /** Work mail from Apple Mail, classified on this Mac (M8). */
   work_mail?: WorkMailSettings;
+  /** The gate other machines reach this machine's Ollama through. */
+  ollama_gate?: { listen: string; ollama_url: string };
 };
 
 /** `work_mail` in edge.yaml (apps/edge/client/src/applemail.rs). */

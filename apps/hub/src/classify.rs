@@ -86,11 +86,14 @@ impl MailClassifier {
         }
     }
 
-    /// The recipient's world: projects, people, the user, open tasks.
-    pub fn context(api: &Api) -> anyhow::Result<Context> {
+    /// The recipient's world: projects, people, the user, open tasks. All
+    /// of it for the hub's own jobs; for a `reader` (a caller of
+    /// `email.classify`) only what its token may read, since the model can
+    /// be asked to repeat its prompt in the answer.
+    pub fn context(api: &Api, reader: Option<&Principal>) -> anyhow::Result<Context> {
         let reg = api.registry();
         let me = api.me.as_deref().and_then(|m| reg.resolve_me(m));
-        let people: Vec<PersonHint> = reg
+        let mut people: Vec<PersonHint> = reg
             .people
             .iter()
             .map(|p| PersonHint {
@@ -100,6 +103,12 @@ impl MailClassifier {
             })
             .collect();
         let me = me.and_then(|m| people.iter().find(|p| p.id == m).cloned());
+        let accounts =
+            reader.map(|p| p.readable_accounts(api.hub.accounts().iter().map(|a| a.id.as_str())));
+        let can_read = |a: &str| accounts.as_ref().is_none_or(|x| x.iter().any(|x| x == a));
+        if accounts.as_ref().is_some_and(Vec::is_empty) {
+            people.clear();
+        }
         let archived = api.archive.ids()?;
         let names: HashMap<&str, &str> = reg
             .people
@@ -110,6 +119,10 @@ impl MailClassifier {
             .projects
             .iter()
             .filter(|p| !archived.contains(&p.id))
+            .filter(|p| match &p.page {
+                Some(page) => can_read(&page.container.account),
+                None => p.task_containers.iter().any(|c| can_read(&c.account)),
+            })
             .map(|p| ProjectHint {
                 id: p.id.clone(),
                 name: p.name.clone(),
@@ -122,10 +135,16 @@ impl MailClassifier {
                     .collect(),
             })
             .collect();
-        let mut open = api.tasks.query(&TaskFilter {
-            exclude_projects: archived.into_iter().collect(),
-            ..TaskFilter::default()
-        })?;
+        // An empty filter means every account: a reader without any gets none.
+        let mut open = if accounts.as_ref().is_some_and(Vec::is_empty) {
+            Vec::new()
+        } else {
+            api.tasks.query(&TaskFilter {
+                accounts: accounts.clone().unwrap_or_default(),
+                exclude_projects: archived.into_iter().collect(),
+                ..TaskFilter::default()
+            })?
+        };
         open.truncate(OPEN_TASKS);
         let keys = api.tasks.keys_of(open.iter().map(|t| &t.source))?;
         let tasks = open
@@ -188,14 +207,28 @@ impl MailClassifier {
         if offline {
             return Classifier::classify_offline(email);
         }
-        self.classify(api, email).await
+        self.classify(api, email, None).await
     }
 
-    /// Classifies `email` with its mailbox's scorer, storing nothing.
-    pub async fn classify(&self, api: &Api, email: &Email) -> Result<Decision> {
-        let mut ctx = db::in_place(|| Self::context(api)).map_err(internal)?;
-        ctx.lessons = db::in_place(|| self.lessons(api, &email.mailbox)).map_err(internal)?;
-        let head = db::in_place(|| self.head(&email.mailbox)).map_err(internal)?;
+    /// Classifies `email` with its mailbox's scorer, storing nothing. A
+    /// `reader` gets the context its token may read, and the mailbox's
+    /// lessons (earlier emails' subjects and the user's comments) and
+    /// scorer only with `messages:read` for that mailbox.
+    pub async fn classify(
+        &self,
+        api: &Api,
+        email: &Email,
+        reader: Option<&Principal>,
+    ) -> Result<Decision> {
+        let mut ctx = db::in_place(|| Self::context(api, reader)).map_err(internal)?;
+        let mailbox =
+            reader.is_none_or(|p| p.allows(&Scope::MessagesRead(Some(email.mailbox.clone()))));
+        let head = if mailbox {
+            ctx.lessons = db::in_place(|| self.lessons(api, &email.mailbox)).map_err(internal)?;
+            db::in_place(|| self.head(&email.mailbox)).map_err(internal)?
+        } else {
+            None
+        };
         self.classifier.classify(email, &ctx, head.as_ref()).await
     }
 
