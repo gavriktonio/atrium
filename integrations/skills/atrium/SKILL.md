@@ -1,6 +1,6 @@
 ---
 name: atrium
-description: Use the `atrium` CLI for the user's own tasks, deadlines, calendar and meetings, projects and project context (Atrium, their personal hub over Notion and Google Calendar). Trigger when the user mentions a task or to-do, a deadline, a meeting or appointment, their schedule or calendar, "what's on today", adding or updating something in Notion, a project's status or notes, checking tasks against meeting notes, or asks you to remember to do something later.
+description: Use the `atrium` CLI for the user's own tasks, deadlines, calendar and meetings, projects, project context and knowledge base (Atrium, their personal hub over Notion and Google Calendar). Trigger when the user mentions a task or to-do, a deadline, a meeting or appointment, their schedule or calendar, "what's on today", adding or updating something in Notion, a project's status or notes, past decisions, plans or notes, checking tasks against meeting notes, before designing or deciding something in one of their projects, or asks you to remember to do something later.
 ---
 
 # Atrium
@@ -8,7 +8,8 @@ description: Use the `atrium` CLI for the user's own tasks, deadlines, calendar 
 Atrium is the user's personal hub. Notion is where tasks, projects and
 project meetings live, across a `personal` and a `work` account; personal
 appointments are in Google Calendar. Atrium caches them, writes to
-Notion through an audited outbox, and searches project pages. Reach it with
+Notion through an audited outbox, and keeps a searchable knowledge base of
+the Notion pages and databases the user chose. Reach it with
 the `atrium` command, run with your shell (bash) tool; don't guess, and don't ask the user to
 look things up. It finds its token by itself; don't print or echo it.
 
@@ -60,7 +61,8 @@ atrium inbox list --format table               # what already waits for the user
 atrium inbox get <id>                          # an item, with handoff.comment once it is handed off to you
 atrium inbox complete <id> --set due=2026-11-24 --set priority=high   # apply an item handed off to you, changed as asked
 atrium inbox return <id> --reason "..."        # give it back when you cannot apply it as asked
-atrium search <words> [--project <id>]         # background from project pages
+atrium search <words> [--project <id>]         # background (same as `kb search` without filters)
+atrium kb ...                                  # the knowledge base: see below
 atrium meetings list [--from YYYY-MM-DD --to YYYY-MM-DD | --days N] [--kind meeting --project <id> --text ...]
 atrium calendars                               # calendar refs, writable or not, which fields they take
 atrium meetings create --title "..." --calendar <ref> (--start 2026-11-12T14:00:00+01:00 [--end ...] | --date YYYY-MM-DD [--end-date ...]) [--kind meeting --project <id> --location "..." --attendee <person>]
@@ -112,6 +114,45 @@ Everything else the hub can do: `atrium ops` lists every operation,
 operation you have not used), and `atrium call <id> key=value ...
 [--body '<json>']` calls it.
 
+## Knowledge base
+
+The knowledge base holds what the user decided, plans and knows: decisions
+(ADRs), high-level plans and ambitions, working notes, runbooks and project
+pages, in freeform Notion pages and databases the user chose as **knowledge
+sources** (a page with all its sub-pages, or a database's rows). Each source
+has a **Purpose**: what lives there, and what belongs there.
+
+Consult it before you design or decide something in one of the user's
+projects (an earlier decision may settle it, or rule it out), and whenever
+they ask for background, history or "what did we decide about ...".
+
+```sh
+atrium kb sources --format table               # what lives where: each source's id, state and purpose
+atrium kb search <words> [--source <name> --under "Wiki > Infra" --where Status=Accepted --kind row --project <id>] [--format table]
+atrium kb get <id> [--section "Costs"] [--markdown]   # one document whole: Markdown, properties, path, children
+atrium kb list --source <name> [--under <path or id> --parent <id> --where Name=Value --database <id> --top-level] [--offset N --limit N] [--format table]
+atrium kb refresh [--document <id> | --source <name>]  # read it from Notion again now, after the user changed it
+```
+
+1. Start with `atrium kb sources` to see which sources exist and read their
+   Purpose: it tells you where decisions, plans or notes live.
+2. Search with filters that fit (`--source`, `--under`, `--where`), or list a
+   source or a database's rows (`atrium kb list --source Decisions --where
+   Status=Accepted`) when you need all of them, not the best matches.
+3. A hit is one section. Read the whole document with `atrium kb get <id>`
+   before you rely on it, and follow `children` and `parent` for context.
+   `--section` reads one heading; `headings` lists them.
+4. Ids (`notion:<account>:<page id>`) go straight back into `kb get`,
+   `--under` and `--parent`; Notion URLs and page ids work too.
+5. Cite documents to the user by title, linked to their `url`, and say when
+   what you found is old (`updated_at`) or contradicts what they now say.
+6. If the user just edited a page and you see the old text, run
+   `atrium kb refresh --document <id>`; changes otherwise arrive within
+   about 5 minutes.
+
+<!-- Part 3 of ADR 0040: the knowledge base's write rules (creating and
+appending pages, edits with the user's go-ahead, deletes) go here. -->
+
 ## Checking tasks against notes
 
 When the user shares meeting notes, a summary or a plan and asks which tasks
@@ -146,7 +187,8 @@ need updating or are out of date:
 | didn't ask, but you noticed a follow-up, a TODO, an action item, a task to change or a meeting to set up | `atrium inbox add task`, `change` or `event`: one item each |
 | handed an inbox item off to you | `atrium inbox get <id>`, then `atrium inbox complete <id>` with the changes in its comment, or `atrium inbox return` |
 | asks you to process a meeting note | one `atrium inbox add ... --source-key note:<note_id> --quote "..."` per action, then `atrium inbox complete <id>` with no changes |
-| wants background on a project | `atrium search` |
+| wants background on a project, or what was decided | `atrium kb sources`, `atrium kb search`, then `atrium kb get <id>` |
+| is about to design or decide something in a project | `atrium kb search` for earlier decisions and plans first |
 | asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
 | asks you to schedule, move or cancel something | `atrium calendars` for the calendar, then `atrium meetings create`, `update` or `delete` |
 

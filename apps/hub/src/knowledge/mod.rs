@@ -47,7 +47,7 @@ pub mod status;
 mod tests;
 
 pub use crawl::{CrawlReport, MAX_DEPTH, MAX_PAGES, SourceSpec};
-pub use read::{DocumentQuery, ReadScope, RefreshScope, SearchFilter};
+pub use read::{DocumentQuery, NoSuchSection, ReadScope, RefreshScope};
 pub use source::{NotionKnowledge, NotionPages};
 
 pub const MIGRATIONS: &[Migration] = state::MIGRATIONS;
@@ -191,7 +191,7 @@ impl Knowledge {
     }
 
     #[cfg(test)]
-    fn with_sources(mut self, sources: Vec<KbSource>) -> Self {
+    pub(crate) fn with_sources(mut self, sources: Vec<KbSource>) -> Self {
         self.skip_refs
             .extend(sources.iter().filter_map(|s| s.database.clone()));
         self.sources = sources;
@@ -203,6 +203,11 @@ impl Knowledge {
     /// Only the first call counts.
     pub fn attach(&self, notion: Arc<dyn NotionPages>, registry: Arc<RwLock<Registry>>) {
         let _ = self.runtime.set(Runtime { notion, registry });
+    }
+
+    /// Whether [`Self::attach`] was called, so refresh can reach Notion.
+    pub fn is_attached(&self) -> bool {
+        self.runtime.get().is_some()
     }
 
     fn runtime(&self) -> anyhow::Result<(Arc<dyn NotionPages>, Registry)> {
@@ -467,6 +472,7 @@ impl Knowledge {
         match what {
             RefreshScope::All => self.crawl(registry, notion).await,
             RefreshScope::Source(id) => self.crawl_sources(registry, notion, &[id]).await,
+            RefreshScope::Sources(ids) => self.crawl_sources(registry, notion, &ids).await,
             RefreshScope::Document(id) => {
                 let d = self
                     .ingest_kb

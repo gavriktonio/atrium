@@ -223,12 +223,41 @@ pub struct SourceView {
     pub row_url: Option<String>,
 }
 
+/// [`Knowledge::get_document`] was asked for a section the document does
+/// not have (bad input, not a failure).
+#[derive(Debug, Clone)]
+pub struct NoSuchSection {
+    pub section: String,
+    pub title: String,
+    pub headings: Vec<String>,
+}
+
+impl std::fmt::Display for NoSuchSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no section {:?} in {:?}; its headings are: {}",
+            self.section,
+            self.title,
+            if self.headings.is_empty() {
+                "(none)".to_owned()
+            } else {
+                self.headings.join(", ")
+            }
+        )
+    }
+}
+
+impl std::error::Error for NoSuchSection {}
+
 /// What [`Knowledge::refresh`] refreshes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshScope {
     All,
     /// A source, by [`SourceView::id`].
     Source(String),
+    /// Several sources, by id (those of the accounts a caller may read).
+    Sources(Vec<String>),
     /// A document, by id.
     Document(String),
 }
@@ -319,15 +348,14 @@ impl Knowledge {
             None => (body, None),
             Some(h) => match atrium_kb::meta::section(&body, h) {
                 Some(s) => (s, Some(h.to_owned())),
-                None => anyhow::bail!(
-                    "no section {h:?} in {:?}; its headings are: {}",
-                    d.title,
-                    if heads.is_empty() {
-                        "(none)".to_owned()
-                    } else {
-                        heads.join(", ")
+                None => {
+                    return Err(NoSuchSection {
+                        section: h.to_owned(),
+                        title: d.title,
+                        headings: heads,
                     }
-                ),
+                    .into());
+                }
             },
         };
         let parent = match &d.meta.parent_id {
@@ -453,58 +481,4 @@ impl Knowledge {
             .map(|n| n.title.clone())
             .filter(|t| !t.is_empty())
     }
-
-    /// Compatibility search for `knowledge.search`: as before ADR 0040.
-    pub async fn search(
-        &self,
-        query: &str,
-        limit: usize,
-        filter: SearchFilter,
-    ) -> anyhow::Result<Vec<Hit>> {
-        let scope = ReadScope {
-            accounts: filter.accounts,
-            exclude_projects: filter.exclude_projects,
-        };
-        let mut f = scope.filter();
-        f.project = filter.project;
-        f.sources = filter.sources;
-        let hits = self
-            .kb
-            .search_filtered(query, limit.clamp(1, MAX_HITS), &f)
-            .await?;
-        Ok(hits
-            .into_iter()
-            .map(|h| Hit {
-                document_id: h.hit.document_id,
-                title: h.hit.title,
-                url: h.hit.url,
-                project: h.hit.project,
-                source: h.source,
-                account: h.account,
-                heading: h.heading,
-                snippet: h.hit.snippet,
-                text: h.text,
-                score: h.hit.score,
-                source_id: h.meta.source_id,
-                source_name: h.meta.source_name,
-                path: h.meta.path,
-                kind: h.meta.kind,
-                properties: h.meta.properties,
-            })
-            .collect())
-    }
-}
-
-/// Narrows a [`Knowledge::search`]. Empty fields do not filter.
-#[derive(Debug, Clone, Default)]
-pub struct SearchFilter {
-    pub project: Option<String>,
-    /// Leave out documents of these projects (archived ones).
-    pub exclude_projects: Vec<String>,
-    /// Only documents from these accounts (a token's account scopes).
-    /// `Some(vec![])` matches nothing; documents without an account match
-    /// only when this is `None`.
-    pub accounts: Option<Vec<String>>,
-    /// Only these document sources, e.g. [`super::NOTION_SOURCE`].
-    pub sources: Vec<String>,
 }

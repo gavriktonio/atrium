@@ -660,26 +660,6 @@ async fn reads_honour_accounts_and_archived_projects() {
             .is_none()
     );
     assert_eq!(k.list_sources(&not_harbor).await.unwrap().len(), 1);
-
-    // The compatibility search keeps its filters.
-    let hits = k
-        .search(
-            "launch",
-            5,
-            SearchFilter {
-                project: Some("harbor".into()),
-                ..SearchFilter::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].account.as_deref(), Some("work"));
-    let other = SearchFilter {
-        sources: vec!["email".into()],
-        ..SearchFilter::default()
-    };
-    assert!(k.search("launch", 5, other).await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -20,10 +20,10 @@ use std::fmt;
 use atrium_core::api::{
     CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HubEvent,
     LocalJobsStatus, PersonLoad, PersonOption, ProjectInfo, ProjectRepo, ProjectsQuery,
-    ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem,
-    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse,
-    UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus, database_ref,
-    parse_database_ref, parse_task_ref, task_ref,
+    ProjectsResponse, ReviewCounts, ReviewedTask, TaskBody, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TaskWarning, TodayResponse, UpdateProjectRequest,
+    UpdateTaskRequest, WriteResult, WriteStatus, database_ref, parse_database_ref, parse_task_ref,
+    task_ref,
 };
 use atrium_core::connector::{BodyEdit, TaskSink};
 use atrium_core::model::{
@@ -41,7 +41,6 @@ use uuid::Uuid;
 
 use crate::api::Api;
 use crate::db;
-use crate::knowledge::SearchFilter;
 use crate::notion::Write;
 use crate::registry::{Registry, Target};
 use crate::tasks::{Cache, KeyPrefix, SyncStatus, TaskFilter, valid_prefix};
@@ -51,6 +50,7 @@ pub mod dependencies;
 pub mod family;
 pub mod handoff;
 pub mod inbox;
+pub mod knowledge;
 pub mod meetings;
 pub mod messages;
 
@@ -72,7 +72,7 @@ pub const MAX_TITLE: usize = 2_000;
 const MAX_BODY: usize = 50_000;
 pub(crate) const MAX_LINK: usize = 2_000;
 pub(crate) const MAX_KEY: usize = 200;
-const MAX_QUERY: usize = 500;
+pub(crate) const MAX_QUERY: usize = 500;
 
 /// Why an operation was refused. REST maps these to 400, 403, 404, 409,
 /// 503 and 500; MCP returns them as tool errors.
@@ -1890,56 +1890,6 @@ pub async fn knowledge_scope(
     Ok(crate::knowledge::ReadScope {
         accounts: Some(p.readable_accounts(api.hub.accounts().iter().map(|a| a.id.as_str()))),
         exclude_projects,
-    })
-}
-
-/// Searches the knowledge base, limited to documents of accounts the caller
-/// may read. Pages of archived projects are left out unless
-/// `include_archived` or `project` names one.
-pub async fn search(
-    api: &Api,
-    p: &Principal,
-    query: &str,
-    project: Option<String>,
-    include_archived: bool,
-    limit: Option<usize>,
-) -> Result<SearchResponse> {
-    p.require(&Scope::Search)?;
-    let query = query.trim();
-    if query.is_empty() {
-        return bad("the query is empty");
-    }
-    if query.chars().count() > MAX_QUERY {
-        return bad(format!("the query is over {MAX_QUERY} characters"));
-    }
-    let Some(kb) = &api.knowledge else {
-        return Err(Error::Unavailable(
-            "the knowledge base is not available".into(),
-        ));
-    };
-    let project = project.filter(|p| !p.trim().is_empty());
-    let scope = knowledge_scope(api, p, include_archived || project.is_some()).await?;
-    let filter = SearchFilter {
-        project,
-        exclude_projects: scope.exclude_projects,
-        accounts: scope.accounts,
-        sources: Vec::new(),
-    };
-    let limit = limit.unwrap_or(DEFAULT_HITS).clamp(1, MAX_HITS);
-    let hits = kb.search(query, limit, filter).await?;
-    Ok(SearchResponse {
-        hits: hits
-            .into_iter()
-            .map(|h| SearchHit {
-                title: h.title,
-                url: h.url,
-                project: h.project,
-                account: h.account,
-                heading: h.heading,
-                snippet: h.snippet,
-                text: h.text,
-            })
-            .collect(),
     })
 }
 

@@ -193,7 +193,9 @@ with config/UI later.
   scan). A guest is offered only in the projects they were assigned in.
 - **Index**: SQLite FTS5 + `sqlite-vec` over Notion pages, meeting notes,
   email summaries, repo docs and a atrium-owned Markdown notes folder.
-  Exposed as a `search_context` tool to the AI router and over MCP.
+  Exposed as a `search_context` tool to the AI router and, with
+  `knowledge.get|list|sources|refresh`, over REST, the CLI (`atrium kb`)
+  and MCP ([ADR 0040](adr/0040-knowledge-sources.md)).
 
 ### Surfaces
 Atrium's core is a connection layer: agents and non-agents read and write

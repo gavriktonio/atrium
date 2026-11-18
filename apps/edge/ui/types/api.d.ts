@@ -552,6 +552,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/knowledge/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browse knowledge documents in path order, paged, with the search filters: everything under a source, path or document, the children of one, or a database's rows with a property value
+         * @description Scope: `search`. Effect: read.
+         */
+        get: operations["knowledge.list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge/documents/{document}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings
+         * @description Scope: `search`. Effect: read.
+         */
+        get: operations["knowledge.get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read a document, a source, or everything the token may read from Notion again now, instead of waiting for the next crawl (changes only the hub's index; waits up to about 40 s)
+         * @description Scope: `search`. Effect: local.
+         */
+        post: operations["knowledge.refresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The knowledge sources: what each holds and what to write there (purpose), its state, document count and last crawl
+         * @description Scope: `search`. Effect: read.
+         */
+        get: operations["knowledge.sources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/local-jobs": {
         parameters: {
             query?: never;
@@ -732,7 +812,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search the knowledge base (Notion project pages) for background
+         * Search the knowledge base (Notion pages and databases of every knowledge source: decisions, plans, notes) for background; the best section of each document, with its id, path, source and properties. Filter by project, source, path or document (`under`), property (`where=Name=Value`, repeatable), parent, kind or database
          * @description Scope: `search`. Effect: read.
          */
         get: operations["knowledge.search"];
@@ -1930,6 +2010,205 @@ export interface components {
          */
         ItemKind2: "task" | "reply" | "meeting" | "task_change";
         ItemState: "dismissed" | "ready" | "processing" | "done";
+        /** @description A database a row belongs to. */
+        KnowledgeDatabase: {
+            id: string;
+            name: string;
+        };
+        /** @description A related document (parent or child), briefly. */
+        KnowledgeDocRef: {
+            /** @description Pass it to knowledge.get. */
+            id: string;
+            kind?: components["schemas"]["KnowledgeKind"] | null;
+            title: string;
+            url?: string | null;
+        };
+        /** @description One document, whole (`knowledge.get`). */
+        KnowledgeDocument: {
+            account?: string | null;
+            /**
+             * @description Sub-pages, and rows of databases on the page, in path order (at
+             *     most 200; knowledge.list with `parent` pages through more).
+             */
+            children: components["schemas"]["KnowledgeDocRef"][];
+            /** @description The database of a row. */
+            database?: components["schemas"]["KnowledgeDatabase"] | null;
+            /** @description The body's headings, in order: pass one as `section`. */
+            headings: string[];
+            /** @description `notion:<account>:<page id>`. Pass it to knowledge.get. */
+            id: string;
+            kind?: components["schemas"]["KnowledgeKind"] | null;
+            /** @description The body as Markdown, or only the asked-for section. */
+            markdown: string;
+            page_id?: string | null;
+            parent?: components["schemas"]["KnowledgeDocRef"] | null;
+            /** @description The document it sits under, if any. */
+            parent_id?: string | null;
+            /** @description Breadcrumb: titles from the source's root down to the document. */
+            path: string[];
+            project?: string | null;
+            /**
+             * @description A row's properties as readable values: names of selects, people
+             *     and relations, dates, numbers, `Yes`/`No`.
+             */
+            properties: {
+                [key: string]: string[];
+            };
+            /** @description The heading asked for, when only its section is returned. */
+            section?: string | null;
+            /** @description The knowledge source it was found in (knowledge.sources). */
+            source_id?: string | null;
+            source_name?: string | null;
+            title: string;
+            /**
+             * Format: date-time
+             * @description Last edited in Notion.
+             */
+            updated_at?: string | null;
+            /** @description The Notion page: link the title to it when you cite the document. */
+            url?: string | null;
+        };
+        /** @description `knowledge.list`. */
+        KnowledgeDocumentList: {
+            /** @description By source, then path: a parent before its children. */
+            documents: components["schemas"]["KnowledgeDocumentSummary"][];
+            /**
+             * Format: uint
+             * @description Pass it as `offset` for the next page; absent on the last.
+             */
+            next_offset?: number | null;
+            /**
+             * Format: uint
+             * @description Documents matching in all.
+             */
+            total: number;
+            /** @description More documents matched than this page holds. */
+            truncated: boolean;
+        };
+        /** @description One document in a listing. */
+        KnowledgeDocumentSummary: {
+            account?: string | null;
+            /** @description The database of a row. */
+            database?: components["schemas"]["KnowledgeDatabase"] | null;
+            /** @description `notion:<account>:<page id>`. Pass it to knowledge.get. */
+            id: string;
+            kind?: components["schemas"]["KnowledgeKind"] | null;
+            page_id?: string | null;
+            /** @description The document it sits under, if any. */
+            parent_id?: string | null;
+            /** @description Breadcrumb: titles from the source's root down to the document. */
+            path: string[];
+            project?: string | null;
+            /**
+             * @description A row's properties as readable values: names of selects, people
+             *     and relations, dates, numbers, `Yes`/`No`.
+             */
+            properties: {
+                [key: string]: string[];
+            };
+            /** @description The knowledge source it was found in (knowledge.sources). */
+            source_id?: string | null;
+            source_name?: string | null;
+            title: string;
+            /**
+             * Format: date-time
+             * @description Last edited in Notion.
+             */
+            updated_at?: string | null;
+            /** @description The Notion page: link the title to it when you cite the document. */
+            url?: string | null;
+        };
+        /** @description The kind of a knowledge document. */
+        KnowledgeKind: "page" | "row";
+        /** @description Where a knowledge source is defined. */
+        KnowledgeOrigin: "project" | "config" | "database";
+        /** @description What `knowledge.refresh` did. */
+        KnowledgeRefreshReport: {
+            /**
+             * Format: uint
+             * @description No longer reached, so removed.
+             */
+            deleted: number;
+            /** @description The document refreshed, for `document`. */
+            document_id?: string | null;
+            /**
+             * Format: uint
+             * @description Documents reached.
+             */
+            documents: number;
+            /**
+             * @description False when it is still running after the hub stopped waiting (about
+             *     40 s): it carries on, and knowledge.sources shows its `last_crawl`.
+             */
+            done: boolean;
+            /**
+             * Format: uint
+             * @description Could not be read; their last version is kept.
+             */
+            failed: number;
+            /**
+             * Format: uint
+             * @description Read again because they changed.
+             */
+            rendered: number;
+            /**
+             * @description `all`, `sources` (the sources of the caller's accounts), `source`
+             *     or `document`.
+             */
+            scope: string;
+            /** Format: uint */
+            sources: number;
+            /** Format: uint */
+            unchanged: number;
+        };
+        /** @description One knowledge source and how its last crawl went. */
+        KnowledgeSource: {
+            account: string;
+            /**
+             * Format: uint
+             * @description Documents indexed from it.
+             */
+            documents: number;
+            enabled: boolean;
+            /**
+             * @description Pass it as `source` to knowledge.search, knowledge.list and
+             *     knowledge.refresh.
+             */
+            id: string;
+            /** Format: date-time */
+            last_crawl?: string | null;
+            /** @description A crawl limit it hit, e.g. `stopped at 1000 pages`. */
+            limit?: string | null;
+            /** @description The link as configured, or the root's URL. */
+            link?: string | null;
+            message?: string | null;
+            name: string;
+            origin: components["schemas"]["KnowledgeOrigin"];
+            project?: string | null;
+            /**
+             * @description What lives there and what to write there. Read it before you rely
+             *     on or add to the source.
+             */
+            purpose: string;
+            /** @description The root page or database id. */
+            root_id?: string | null;
+            /** @description `page` or `database`, once read. */
+            root_kind?: string | null;
+            /** @description Its row in a Knowledge sources database, if it has one. */
+            row_url?: string | null;
+            /**
+             * @description `ok`, `disabled`, `problem`, `unreadable` (not shared with the
+             *     integration) or `failed` (read error; the last version is kept).
+             */
+            state: string;
+        };
+        /** @description `knowledge.sources`. */
+        KnowledgeSourceList: {
+            /** @description By name. */
+            sources: components["schemas"]["KnowledgeSource"][];
+            /** @description Always false: every source is listed. */
+            truncated: boolean;
+        };
         /**
          * @description What an email is: four labels that need the recipient, seven that don't.
          * @enum {string}
@@ -2352,6 +2631,23 @@ export interface components {
              */
             meeting: string | null;
         };
+        /**
+         * @description Body of `POST /v1/knowledge/refresh` (`knowledge.refresh`): give
+         *     `source` or `document`, or neither for everything the caller may read.
+         */
+        RefreshKnowledgeRequest: {
+            /**
+             * @description A document id, Notion URL or page id: read again even if Notion
+             *     says it is unchanged.
+             * @default null
+             */
+            document: string | null;
+            /**
+             * @description A source id or name from knowledge.sources.
+             * @default null
+             */
+            source: string | null;
+        };
         /** @description `POST /v1/inbox/{id}/return`. */
         ReturnItemRequest: {
             /**
@@ -2455,10 +2751,37 @@ export interface components {
         };
         SearchHit: {
             account?: string | null;
+            /**
+             * @description The document's id: pass it to `knowledge.get` for the whole
+             *     document (ADR 0040). Absent from hubs before it.
+             * @default null
+             */
+            document_id: string | null;
             /** @description Heading path of the matching section, e.g. `Plan > Risks`. */
             heading: string;
+            /** @default null */
+            kind: components["schemas"]["KnowledgeKind"] | null;
+            /**
+             * @description Breadcrumb: titles from the source's root down to the document.
+             * @default []
+             */
+            path: string[];
             project?: string | null;
+            /**
+             * @description A database row's properties as readable values.
+             * @default {}
+             */
+            properties: {
+                [key: string]: string[];
+            };
             snippet: string;
+            /**
+             * @description The knowledge source it was found in (`knowledge.sources`).
+             * @default null
+             */
+            source_id: string | null;
+            /** @default null */
+            source_name: string | null;
             /** @description The whole matching section. */
             text: string;
             title: string;
@@ -4016,6 +4339,170 @@ export interface operations {
             };
         };
     };
+    "knowledge.list": {
+        parameters: {
+            query?: {
+                /** @description Only rows of this database (its id or URL). */
+                database?: string;
+                /**
+                 * @description Documents of archived projects are left out unless set, or unless
+                 *     `project` names one.
+                 */
+                include_archived?: boolean;
+                /** @description Only pages or only database rows. */
+                kind?: components["schemas"]["KnowledgeKind"] | null;
+                /** @description Default 50, at most 200. */
+                limit?: number;
+                /** @description Where to start: a previous answer's `next_offset`. */
+                offset?: number;
+                /** @description Only the direct children of this document (id, Notion URL or page id). */
+                parent?: string;
+                /** @description Only documents of this project (an id from projects.list). */
+                project?: string;
+                /**
+                 * @description Only these knowledge sources, by id or name from
+                 *     knowledge.sources. Repeatable.
+                 */
+                source?: string[];
+                /** @description Only documents at the top of their source. */
+                top_level?: boolean;
+                /**
+                 * @description Only documents at or below this: a document (id, Notion URL or page
+                 *     id) or a breadcrumb path of whole titles (`Wiki > Infra`, any case).
+                 */
+                under?: string;
+                /**
+                 * @description Property equality, `Name=Value` (any case; `Yes`/`No` for
+                 *     checkboxes). Repeatable; all must hold.
+                 */
+                where?: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDocumentList"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.get": {
+        parameters: {
+            query?: {
+                /**
+                 * @description Only the section under this heading (`Costs`, or `Plan > Risks`);
+                 *     the document's `headings` list them.
+                 */
+                section?: string;
+            };
+            header?: never;
+            path: {
+                /** @description A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id. */
+                document: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeDocument"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefreshKnowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeRefreshReport"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSourceList"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     "local_jobs.status": {
         parameters: {
             query?: never;
@@ -4397,17 +4884,40 @@ export interface operations {
     "knowledge.search": {
         parameters: {
             query: {
+                /** @description Only rows of this database (its id or URL). */
+                database?: string;
                 /**
-                 * @description Pages of archived projects are left out unless set, or unless
+                 * @description Documents of archived projects are left out unless set, or unless
                  *     `project` names one.
                  */
                 include_archived?: boolean;
-                /** @description How many sections to return (default 5, at most 20). */
+                /** @description Only pages or only database rows. */
+                kind?: components["schemas"]["KnowledgeKind"] | null;
+                /** @description How many hits to return, one per document (default 5, at most 20). */
                 limit?: number;
-                /** @description Only this project (an id from projects.list). */
+                /** @description Only the direct children of this document (id, Notion URL or page id). */
+                parent?: string;
+                /** @description Only documents of this project (an id from projects.list). */
                 project?: string;
                 /** @description What to look for, in words. */
                 q: string;
+                /**
+                 * @description Only these knowledge sources, by id or name from
+                 *     knowledge.sources. Repeatable.
+                 */
+                source?: string[];
+                /** @description Only documents at the top of their source. */
+                top_level?: boolean;
+                /**
+                 * @description Only documents at or below this: a document (id, Notion URL or page
+                 *     id) or a breadcrumb path of whole titles (`Wiki > Infra`, any case).
+                 */
+                under?: string;
+                /**
+                 * @description Property equality, `Name=Value` (any case; `Yes`/`No` for
+                 *     checkboxes). Repeatable; all must hold.
+                 */
+                where?: string[];
             };
             header?: never;
             path?: never;

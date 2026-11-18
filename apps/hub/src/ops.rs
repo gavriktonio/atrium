@@ -30,13 +30,17 @@ use atrium_core::inbox::{
     InboxHandoffRequest, InboxItem, InboxListQuery, PushNoteRequest, ReturnItemRequest,
     SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
+use atrium_core::knowledge::{
+    KnowledgeDocument, KnowledgeDocumentList, KnowledgeGetQuery, KnowledgeListQuery,
+    KnowledgeRefreshReport, KnowledgeSearchQuery, KnowledgeSourceList, RefreshKnowledgeRequest,
+};
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
 use schemars::generate::{SchemaGenerator, SchemaSettings};
 use schemars::{JsonSchema, Schema};
 use serde_json::{Map, Value, json};
 
-use crate::api::{SearchQuery, SuggestionListQuery};
+use crate::api::SuggestionListQuery;
 use crate::tasks::SyncStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -655,9 +659,54 @@ pub const OPS: &[Op] = &[
             "search",
             Read,
             Json(s::<SearchResponse>),
-            "Search the knowledge base (Notion project pages) for background",
+            "Search the knowledge base (Notion pages and databases of every knowledge source: decisions, plans, notes) for background; the best section of each document, with its id, path, source and properties. Filter by project, source, path or document (`under`), property (`where=Name=Value`, repeatable), parent, kind or database",
         ),
-        inline::<SearchQuery>,
+        inline::<KnowledgeSearchQuery>,
+    ),
+    query(
+        op(
+            "knowledge.list",
+            Get,
+            "/v1/knowledge/documents",
+            "search",
+            Read,
+            Json(s::<KnowledgeDocumentList>),
+            "Browse knowledge documents in path order, paged, with the search filters: everything under a source, path or document, the children of one, or a database's rows with a property value",
+        ),
+        inline::<KnowledgeListQuery>,
+    ),
+    query(
+        op(
+            "knowledge.get",
+            Get,
+            "/v1/knowledge/documents/{document}",
+            "search",
+            Read,
+            Json(s::<KnowledgeDocument>),
+            "One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings",
+        ),
+        inline::<KnowledgeGetQuery>,
+    ),
+    op(
+        "knowledge.sources",
+        Get,
+        "/v1/knowledge/sources",
+        "search",
+        Read,
+        Json(s::<KnowledgeSourceList>),
+        "The knowledge sources: what each holds and what to write there (purpose), its state, document count and last crawl",
+    ),
+    body(
+        op(
+            "knowledge.refresh",
+            Post,
+            "/v1/knowledge/refresh",
+            "search",
+            Local,
+            Json(s::<KnowledgeRefreshReport>),
+            "Read a document, a source, or everything the token may read from Notion again now, instead of waiting for the next crawl (changes only the hub's index; waits up to about 40 s)",
+        ),
+        s::<RefreshKnowledgeRequest>,
     ),
     op(
         "sync.status",
@@ -822,6 +871,11 @@ fn path_param(name: &str) -> Value {
         "machine" => json!({
             "name": "machine", "in": "path", "required": true,
             "description": "A machine id from handoff.machines.",
+            "schema": { "type": "string" }
+        }),
+        "document" => json!({
+            "name": "document", "in": "path", "required": true,
+            "description": "A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id.",
             "schema": { "type": "string" }
         }),
         "job" => json!({

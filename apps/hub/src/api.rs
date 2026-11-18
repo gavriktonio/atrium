@@ -32,9 +32,9 @@ use atrium_core::api::{
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, LlmInput, LlmInputRequest,
     LocalJobsStatus, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
     MeetingWriteResult, MessageItem, MessageList, MessageListQuery, ProjectInfo, ProjectsQuery,
-    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
-    WriteResult, WriteStatus,
+    ProjectsResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
+    TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
+    WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
@@ -116,6 +116,8 @@ pub struct Api {
     pub calendars: Arc<crate::calendar::Calendars>,
 }
 
+mod knowledge;
+
 /// Mounts every operation in [`ops::OPS`], and nothing else, so the
 /// catalog (and the OpenAPI document made from it) cannot drift from what
 /// the hub serves.
@@ -182,7 +184,11 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "captures.create" => on(m, capture),
         "form_options.get" => on(m, form_options),
         "debug.llm_input" => on(m, llm_input),
-        "knowledge.search" => on(m, search),
+        "knowledge.search" => on(m, knowledge::search),
+        "knowledge.list" => on(m, knowledge::list),
+        "knowledge.get" => on(m, knowledge::get),
+        "knowledge.sources" => on(m, knowledge::sources),
+        "knowledge.refresh" => on(m, knowledge::refresh),
         "sync.status" => on(m, sync_status),
         "local_jobs.status" => on(m, local_jobs_status),
         "messages.list" => on(m, list_messages),
@@ -1079,31 +1085,6 @@ async fn create_suggestion(
     let req = req?.0;
     Ok(Json(
         db::blocking(move || service::create_suggestion(&api, &caller, req)).await?,
-    ))
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct SearchQuery {
-    /// What to look for, in words.
-    q: String,
-    /// Only this project (an id from projects.list).
-    project: Option<String>,
-    /// Pages of archived projects are left out unless set, or unless
-    /// `project` names one.
-    #[serde(default)]
-    include_archived: bool,
-    /// How many sections to return (default 5, at most 20).
-    limit: Option<usize>,
-}
-
-async fn search(
-    State(api): State<Arc<Api>>,
-    caller: Principal,
-    q: Result<Query<SearchQuery>, QueryRejection>,
-) -> ApiResult<SearchResponse> {
-    let Query(q) = q?;
-    Ok(Json(
-        service::search(&api, &caller, &q.q, q.project, q.include_archived, q.limit).await?,
     ))
 }
 

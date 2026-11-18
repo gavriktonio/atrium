@@ -135,7 +135,7 @@ the setup steps.
 |---|---|
 | 30 s after the first registry refresh, then every 6 h | full crawl: every source, removals, statuses |
 | every 5 min | incremental: rows of known databases edited since the cursor; Notion search by `last_edited_time` for known pages and new pages under known ones; changed Knowledge sources rows are crawled at once |
-| on demand | `Knowledge::refresh` (all, a source, a document), `Knowledge::reindex_page` (after a write) |
+| on demand | `knowledge.refresh` (`atrium kb refresh`, MCP `refresh_knowledge`): a document, a source, or everything the token may read; `Knowledge::reindex_page` (after a write) |
 
 ### Documents
 
@@ -152,14 +152,41 @@ chunk for embedding and keyword search, not into the body.
 ### Reading
 
 The hub's `Knowledge` (in `apps/hub/src/knowledge/read.rs`) searches with
-filters (project, source, path prefix, property equality), gets one
-document by id, Notion URL or page id (whole or one heading's section,
-with its parent and children), lists documents in path order with paging,
-and lists sources with their purpose, state, counts and last crawl. Every
-read takes a `ReadScope` from `service::knowledge_scope`: the caller's
-readable accounts, archived projects left out. `knowledge.search`
-(`search_context`) is unchanged. Operations for the rest come next
-(M9).
+filters, gets one document by id, Notion URL or page id (whole or one
+heading's section, with its parent and children), lists documents in path
+order with paging, and lists sources with their purpose, state, counts and
+last crawl. Every read takes a `ReadScope` from `service::knowledge_scope`:
+the caller's readable accounts (their `tasks:read` accounts), archived
+projects left out of searches and listings unless asked for. Operations
+expose it (`apps/hub/src/service/knowledge.rs`), all under the `search`
+scope:
+
+| Operation | Route | CLI | MCP |
+|---|---|---|---|
+| `knowledge.search` | `GET /v1/search?q=` + filters, `limit` | `atrium kb search` (`atrium search` without filters) | `search_context` |
+| `knowledge.list` | `GET /v1/knowledge/documents?` filters, `offset`, `limit` | `atrium kb list` | `list_documents` |
+| `knowledge.get` | `GET /v1/knowledge/documents/{document}?section=` | `atrium kb get` | `get_document` |
+| `knowledge.sources` | `GET /v1/knowledge/sources` | `atrium kb sources` | `list_knowledge_sources` |
+| `knowledge.refresh` | `POST /v1/knowledge/refresh` `{source \| document}` | `atrium kb refresh` | `refresh_knowledge` |
+
+The filters of search and list: `project`; `source` (an id or name from
+`knowledge.sources`, repeatable); `under` (a document, which also limits
+to its source, or a path of titles such as `Wiki > Infra`); `where`
+(`Name=Value` property equality, any case, repeatable, all must hold);
+`parent` (direct children of a document); `top_level`; `kind` (`page` or
+`row`); `database` (rows of one database); `include_archived`. Search
+returns the best section of each document with its `document_id`, path,
+source and properties, next to the fields it always had. A listing is
+ordered by source, then path (a parent before its children), at most 200
+a page, with `total` and `next_offset`. Getting a document by name reads
+it even when its project is archived; an unknown section is a 400 that
+lists the headings.
+
+`knowledge.refresh` changes only the hub's index (effect `local`; the
+crawl writes back source rows' status as every crawl does). A token that
+reads every account crawls in full; others crawl their accounts' sources.
+It waits about 40 s and answers `done: false` if the crawl is still
+running, which then carries on in the background.
 
 ```sh
 atrium-hub kb sources                          # sources, state, counts
@@ -175,5 +202,6 @@ cargo run -p atrium-kb --bin kb-dev -- ingest-dir docs/    # local experiments
 ## Related
 
 - [Hub](hub.md): when ingest runs and where search is exposed
-- [Connecting clients](../clients.md#mcp-tools): the `search_context` tool
+- [Connecting clients](../clients.md#mcp-tools): the knowledge tools
+- [CLI](cli.md): `atrium kb`
 - [Roadmap M2](../roadmap.md#m2-ai-layer--knowledge-base-foundation) and [M9](../roadmap.md#m9-knowledge-base-in-notion)
