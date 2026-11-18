@@ -14,12 +14,15 @@
 //! - [`widget`]: what the Today widget shows, and its taps as writes.
 //! - [`openwhispr`], [`applemail`]: the meeting-note and work-mail
 //!   watchers' readers (read-only); `workmail` (feature `mail`) classifies
-//!   work mail on the Mac and sends the items to the hub.
+//!   work mail on the Mac and sends the items to the hub; `ollama_gate`
+//!   (feature `mail`) lets other machines reach only Ollama's inference.
 
 pub mod applemail;
 pub mod chat;
 mod dashboard;
 pub mod handoff;
+#[cfg(feature = "mail")]
+pub mod ollama_gate;
 pub mod openwhispr;
 pub mod prefs;
 mod queue;
@@ -35,7 +38,9 @@ pub use atrium_client::{ClientError, HubClient};
 pub use dashboard::{Connection, Dashboard, Settled, SharedClient, Sink, TaskDetails};
 pub use prefs::{FilePrefs, Prefs, PrefsStore};
 pub use queue::{Flushed, Queue, QueuedCapture, RefusedDraft, flush};
-pub use settings::{Settings, TEMPLATE, load_options, save_hub_url, save_options};
+pub use settings::{
+    OllamaGateSettings, Settings, TEMPLATE, load_options, save_hub_url, save_options,
+};
 pub use store::{Store, View};
 pub use views::ViewKey;
 pub use writes::WriteQueue;

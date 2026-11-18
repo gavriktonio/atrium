@@ -560,6 +560,10 @@ pub async fn serve(work: Arc<WorkMail>, bind: String) {
                 },
             ),
         )
+        // No token, so no web page may call it (DNS rebinding included).
+        .layer(axum::middleware::from_fn(
+            crate::ollama_gate::refuse_web_pages,
+        ))
         .with_state(work.clone());
     match tokio::net::TcpListener::bind(&bind).await {
         Ok(listener) => {

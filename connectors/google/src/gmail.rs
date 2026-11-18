@@ -539,8 +539,11 @@ pub fn html_to_text(html: &str) -> String {
     let mut i = 0;
     while i < html.len() {
         if html[i..].starts_with('<') {
-            let end = html[i..].find('>').map_or(html.len(), |e| i + e + 1);
-            let tag = lower[i + 1..end.saturating_sub(1).max(i + 1)]
+            // An unclosed tag runs to the end; byte offsets stay on char
+            // boundaries because `<` and `>` are ASCII.
+            let close = html[i..].find('>').map(|e| i + e);
+            let end = close.map_or(html.len(), |c| c + 1);
+            let tag = lower[i + 1..close.unwrap_or(html.len())]
                 .trim_start_matches('/')
                 .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
                 .next()
@@ -593,7 +596,9 @@ fn html_entities(s: &str) -> String {
     while let Some(a) = rest.find('&') {
         out.push_str(&rest[..a]);
         rest = &rest[a..];
-        let Some(semi) = rest[..rest.len().min(10)].find(';') else {
+        // Bytes, not a `str` slice: the tenth byte may fall inside a
+        // character (`&#39;Привет`). `;` is ASCII, so `semi` is a boundary.
+        let Some(semi) = rest.bytes().take(10).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -707,6 +712,18 @@ mod tests {
         let v =
             json!({"id": "m", "payload": {"mimeType": "text/html", "body": {"data": b64(html)}}});
         assert!(Message::parse(&v).unwrap().body.starts_with("Hello there"));
+    }
+
+    #[test]
+    fn text_outside_ascii_never_splits_a_character() {
+        // The tenth byte after `&` falls inside `и`.
+        assert_eq!(html_entities("&#39;Привет, &amp; всё"), "'Привет, & всё");
+        assert_eq!(html_entities("&abcdefgh€"), "&abcdefgh€");
+        // An unclosed tag that ends in a multi-byte character.
+        assert_eq!(html_to_text("Привет <a href=é"), "Привет");
+        assert_eq!(html_to_text("<é"), "");
+        let v = json!({"id": "m", "snippet": "&#39;Привет", "payload": {}});
+        assert_eq!(Message::parse(&v).unwrap().snippet, "'Привет");
     }
 
     #[test]

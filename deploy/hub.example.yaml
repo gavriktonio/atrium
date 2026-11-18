@@ -49,8 +49,9 @@ notion: []
 #   summaries: <Time Tracking Summaries database id>
 
 # ai:
-#   # The Mac's tailnet IP (Ollama refuses other Host names), published with
-#   # `tailscale serve --bg --tcp 11434 tcp://localhost:11434` on the Mac.
+#   # The Mac's tailnet IP (the gate refuses Host names): the Atrium app's
+#   # Ollama gate, published with
+#   # `tailscale serve --bg --tcp 11434 tcp://localhost:11435` on the Mac.
 #   ollama_url: http://100.64.102.74:11434
 #   ollama_model: qwen3.8:27b-dflash2-nvfp4
 #   openai_model: gpt-6-luna

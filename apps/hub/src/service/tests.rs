@@ -3616,4 +3616,56 @@ mod email_classify {
             ]
         );
     }
+
+    /// The extractor's prompt for one `email.classify` call with `token`.
+    async fn extract_prompt(s: &Setup, token: &str) -> String {
+        let email = json!({
+            "mailbox": "personal", "message_id": "x", "subject": "Rent and berth",
+            "body": "Please pay the rent and review the berth contract.",
+            "from": {"email": "priya@harbor.example"}
+        });
+        let (status, body) = s
+            .call("POST", "/v1/email/classify", token, Some(email))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let requests = s.server.received_requests().await.unwrap();
+        let last = requests
+            .iter()
+            .rev()
+            .find(|r| String::from_utf8_lossy(&r.body).contains("You read one email"))
+            .expect("the extractor was asked");
+        let chat: Value = serde_json::from_slice(&last.body).unwrap();
+        chat["messages"][1]["content"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn the_endpoint_shows_the_model_only_what_the_token_may_read() {
+        let s = setup().await;
+        // Nothing asked: the answer fits any context's schema.
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .and(body_string_contains("You read one email"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"message": {"content": r#"{"items": []}"#}})),
+            )
+            .with_priority(1)
+            .mount(&s.server)
+            .await;
+        mac_is_back(&s.server).await;
+
+        let add_only = s.token("classifier", &["inbox:add"]);
+        let prompt = extract_prompt(&s, &add_only).await;
+        assert!(!prompt.contains("Pay the rent"), "{prompt}");
+        assert!(!prompt.contains("Review the berth contract"), "{prompt}");
+        assert!(prompt.contains("People (id: name):\n-\n"), "{prompt}");
+
+        let personal = s.token("personal", &["inbox:add", "tasks:read:personal"]);
+        let prompt = extract_prompt(&s, &personal).await;
+        assert!(prompt.contains("Pay the rent"), "{prompt}");
+        assert!(!prompt.contains("Review the berth contract"), "{prompt}");
+
+        let prompt = extract_prompt(&s, TOKEN).await;
+        assert!(prompt.contains("Review the berth contract"), "{prompt}");
+    }
 }
