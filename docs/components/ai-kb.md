@@ -14,7 +14,7 @@ hub's SQLite file: chunked documents with FTS5 keyword search and
 | Decisions | [0003](../adr/0003-ai-policy.md) AI policy, amended by [0008](../adr/0008-subscription-fallback-and-portable-embeddings.md); [0040](../adr/0040-knowledge-sources.md) knowledge sources |
 | Jobs | `guess_task_properties`; email classification (`email_triage`, `email_extract`, [email](email.md)) |
 | Knowledge sources | Any Notion page (with sub-pages) or database: project pages, a Knowledge sources database, `kb.sources` |
-| Status | Router, job, KB and Notion knowledge sources done; read and write operations next (M9); eval set needs real captures |
+| Status | Router, job, KB, Notion knowledge sources and knowledge writes done; read operations next (M9); eval set needs real captures |
 
 ## AI router
 
@@ -166,6 +166,7 @@ scope:
 | `knowledge.search` | `GET /v1/search?q=` + filters, `limit` | `atrium kb search` (`atrium search` without filters) | `search_context` |
 | `knowledge.list` | `GET /v1/knowledge/documents?` filters, `offset`, `limit` | `atrium kb list` | `list_documents` |
 | `knowledge.get` | `GET /v1/knowledge/documents/{document}?section=` | `atrium kb get` | `get_document` |
+| `knowledge.body` (for editing; see [Writing](#writing)) | `GET /v1/knowledge/documents/{document}/body` | `atrium kb body` | `get_knowledge_body` |
 | `knowledge.sources` | `GET /v1/knowledge/sources` | `atrium kb sources` | `list_knowledge_sources` |
 | `knowledge.refresh` | `POST /v1/knowledge/refresh` `{source \| document}` | `atrium kb refresh` | `refresh_knowledge` |
 
@@ -187,6 +188,35 @@ crawl writes back source rows' status as every crawl does). A token that
 reads every account crawls in full; others crawl their accounts' sources.
 It waits about 40 s and answers `done: false` if the crawl is still
 running, which then carries on in the background.
+
+### Writing
+
+Agents write knowledge through the outbox, in three tiers
+([ADR 0040](../adr/0040-knowledge-sources.md); code in
+`apps/hub/src/knowledge/write.rs` and `apps/hub/src/service/knowledge/write.rs`; types in `crates/core/src/knowledge.rs`):
+
+| Tier | Operation | CLI | MCP tool | Guards |
+|---|---|---|---|---|
+| read for editing | `knowledge.body` | `atrium kb body` | `get_knowledge_body` | `search`; `editable`, `reason` and `version`, as `tasks.body` |
+| safe | `knowledge.create` | `atrium kb new` | `create_knowledge_page` | the target is a source, a document or a database the crawl knows; row properties exist and name existing options; idempotency key |
+| safe | `knowledge.append` | `atrium kb append` | `append_to_knowledge_page` | never repeated after an unclear outcome |
+| risky, ask first | `knowledge.update` | `atrium kb edit` | `update_knowledge_page` | `expect_title`; a body only when editable and at the version read; properties only on rows |
+| risky, ask first | `knowledge.move` | `atrium kb move` | `move_knowledge_page` | `expect_title`; pages only, under a page of the same account, never under itself, never a source's root |
+| destructive, always ask | `knowledge.delete` | `atrium kb delete` | `delete_knowledge_page` | `expect_title`; one document to Notion's trash; never a source's root; sub-pages only with `with_children` (checked in the index and again in Notion) |
+
+Every write needs `knowledge:write:<account>` (no other scope covers it;
+[granting it](../clients.md#writing-to-the-knowledge-base)) and a writable
+account, and never touches a task or calendar database. It is queued
+(`knowledge-write:<account>`), sent, audited with the token's name, and
+the page re-indexed at once (`Knowledge::reindex_page`), so a search right
+after finds it. A moved page is placed under its new parent at once; the
+paths of its sub-pages follow at the next full crawl. A write Notion
+refuses for now answers `queued` and is retried every minute. A create
+whose outcome Notion left unclear is looked for under its parent (same
+title, created since) before anything is created again, and given up on
+rather than duplicated. The asking itself is a rule for agents (the skill
+and the tools' descriptions); the hub's guards limit the damage of a
+mistake. Schemas, sources and bulk deletes are not offered.
 
 ```sh
 atrium-hub kb sources                          # sources, state, counts

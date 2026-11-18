@@ -208,6 +208,26 @@ databases, tasks, entries and pages) out unless `include_archived=true` or
 project list always leave them out. Reads by ref or id (`tasks.get`,
 `tasks.review`, `databases.get`, `knowledge.get`) find them.
 
+### Knowledge writes
+`service/knowledge/write.rs` holds the knowledge write operations
+([ADR 0040](../adr/0040-knowledge-sources.md)) in three tiers: safe
+(`knowledge.create`, `knowledge.append`), risky (`knowledge.update`,
+`knowledge.move`, with `expect_title` and, for a body, the version
+`knowledge.body` gave) and destructive (`knowledge.delete`, one document
+to Notion's trash). Before anything is queued they check the scope
+`knowledge:write:<account>`, a writable account, a target inside the
+knowledge base (a source, a document, or a database the crawl knows;
+never a task or calendar database), row properties against the
+database's schema, and the title the agent expects. `knowledge/write.rs`
+queues the write (`knowledge-write:<account>`, actions
+`knowledge.create|append|update|move|delete`), sends it through
+`NotionWrites` (the hub's Notion clients), records the audit entry with
+the token's name, and re-indexes the page at once. The request waits up
+to the send timeout and answers `sent`, `queued` or `failed`; a
+background job retries queued writes every minute. A create with an
+unclear outcome is looked for under its parent before anything is
+repeated, and an append with one is not repeated.
+
 ### Hand-offs
 The Atrium app hands a task off to an agent in T3 and records the thread
 here, so every device can open it ([ADR 0023](../adr/0023-hand-off-to-t3.md)).

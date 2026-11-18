@@ -4,8 +4,7 @@
 //! caller may read ([`super::knowledge_scope`]); documents of archived
 //! projects are left out of searches and listings unless asked for.
 //!
-//! The write operations (part 3 of ADR 0040) go next to these, in their
-//! own section at the end of this module or a sibling module.
+//! The write operations (part 3 of ADR 0040) are in [`write`].
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -497,3 +496,5 @@ pub async fn refresh(
         }),
     }
 }
+
+pub mod write;

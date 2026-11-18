@@ -1640,6 +1640,7 @@ fn keys_page_ids_and_near_misses_parse() {
 }
 
 mod knowledge;
+mod knowledge_write;
 
 mod review {
     use super::super::{ReviewLimits, review_of};
@@ -2389,7 +2390,13 @@ async fn mcp_tools_run_as_the_calling_token() {
             "get_document",
             "list_documents",
             "list_knowledge_sources",
-            "refresh_knowledge"
+            "refresh_knowledge",
+            "get_knowledge_body",
+            "create_knowledge_page",
+            "append_to_knowledge_page",
+            "update_knowledge_page",
+            "move_knowledge_page",
+            "delete_knowledge_page"
         ]
     );
     let create = list["tools"]

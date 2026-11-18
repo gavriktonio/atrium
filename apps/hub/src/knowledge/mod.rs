@@ -11,6 +11,8 @@
 //! - [`status`]: each Knowledge sources row's status text, written back
 //!   through the outbox.
 //! - [`state`]: the crawl's bookkeeping tables.
+//! - [`write`]: knowledge writes (new pages and rows, appends, edits, moves, trash)
+//!   through the outbox, re-indexed right after.
 //!
 //! A full crawl runs shortly after the first registry refresh and then
 //! every [`FULL_EVERY`]; a cheap incremental pass every
@@ -45,6 +47,7 @@ pub mod state;
 pub mod status;
 #[cfg(test)]
 mod tests;
+pub mod write;
 
 pub use crawl::{CrawlReport, MAX_DEPTH, MAX_PAGES, SourceSpec};
 pub use read::{DocumentQuery, NoSuchSection, ReadScope, RefreshScope};
@@ -93,6 +96,8 @@ pub struct Knowledge {
     /// Knowledge sources databases (`notion:<account>/<id>` refs).
     skip_refs: Vec<String>,
     runtime: OnceLock<Runtime>,
+    /// What writes knowledge to Notion ([`write`]).
+    writer: OnceLock<Arc<dyn write::NotionWrites>>,
     /// One crawl at a time.
     crawling: tokio::sync::Mutex<()>,
 }
@@ -164,6 +169,7 @@ impl Knowledge {
                 .unwrap_or_default(),
             skip_refs: skip_refs(config),
             runtime: OnceLock::new(),
+            writer: OnceLock::new(),
             crawling: tokio::sync::Mutex::new(()),
         })
     }
@@ -186,6 +192,7 @@ impl Knowledge {
             sources: Vec::new(),
             skip_refs: Vec::new(),
             runtime: OnceLock::new(),
+            writer: OnceLock::new(),
             crawling: tokio::sync::Mutex::new(()),
         }
     }

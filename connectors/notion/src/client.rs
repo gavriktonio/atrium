@@ -794,6 +794,20 @@ impl NotionClient {
         .await
     }
 
+    /// `POST /v1/pages/{id}/move`: puts the page under another parent
+    /// (`{"parent": {"type": "page_id", "page_id": ...}}`). Moving twice to
+    /// the same parent is harmless.
+    pub async fn move_page(&self, id: &str, body: &Value) -> NResult<Page> {
+        self.send(
+            Method::POST,
+            &format!("/v1/pages/{id}/move"),
+            &[],
+            Some(body),
+            Repeat::Safe,
+        )
+        .await
+    }
+
     /// `PATCH /v1/blocks/{id}/children`: adds `children` (at most 100) after
     /// block `after`, or at the end. Returns the new top-level blocks. Not
     /// retried on 5xx, since that could add them twice.

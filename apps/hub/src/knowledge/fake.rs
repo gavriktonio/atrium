@@ -11,6 +11,9 @@ use chrono::{DateTime, Utc};
 
 use super::source::{DatabaseNode, NodeParent, NotionPages, PageNode};
 
+mod writes;
+pub use writes::Kind;
+
 /// A made-up id: `a0000000-0000-4000-8000-<n as 12 hex digits>`.
 pub fn uid(n: u64) -> String {
     format!("a0000000-0000-4000-8000-{n:012x}")
@@ -45,6 +48,8 @@ pub struct FakeNotion {
     pub unshared: Mutex<HashSet<String>>,
     pub renders: Mutex<Vec<String>>,
     pub writes: Mutex<Vec<(String, String, String, String)>>,
+    /// Knowledge writes ([`super::write::NotionWrites`]).
+    pub kb: writes::State,
 }
 
 fn api_error(status: u16, code: &str) -> anyhow::Error {

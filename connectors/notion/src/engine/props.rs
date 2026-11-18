@@ -43,7 +43,7 @@ fn person_id(account: &str, user: &str, dir: &Directory) -> String {
 }
 
 /// Whether a write can set a property of this type by name.
-pub(super) fn writable_kind(kind: &PropertyKind) -> bool {
+pub(crate) fn writable_kind(kind: &PropertyKind) -> bool {
     use PropertyKind as K;
     matches!(
         kind,
@@ -63,7 +63,7 @@ pub(super) fn writable_kind(kind: &PropertyKind) -> bool {
 }
 
 /// The Notion payload that sets property `p` to `value`.
-pub(super) fn encode(
+pub(crate) fn encode(
     account: &str,
     p: &PropertySchema,
     value: &Value,

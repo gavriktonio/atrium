@@ -92,6 +92,11 @@ pub enum Scope {
     /// `messages:read` or `messages:read:<account>`: email the hub read
     /// from a mailbox (M8), bodies included.
     MessagesRead(Option<String>),
+    /// `knowledge:write` or `knowledge:write:<account>`: create, change,
+    /// move and trash knowledge documents through the outbox (ADR 0040).
+    /// Only `*` covers it: no task scope does, so older tokens never gain
+    /// it.
+    KnowledgeWrite(Option<String>),
 }
 
 fn valid_account(a: &str) -> bool {
@@ -127,6 +132,7 @@ impl FromStr for Scope {
             "meetings:read" => Self::MeetingsRead(None),
             "meetings:write" => Self::MeetingsWrite(None),
             "messages:read" => Self::MessagesRead(None),
+            "knowledge:write" => Self::KnowledgeWrite(None),
             _ => {
                 if let Some(a) = s.strip_prefix("tasks:read:") {
                     Self::TasksRead(account(a)?)
@@ -138,13 +144,16 @@ impl FromStr for Scope {
                     Self::MeetingsWrite(account(a)?)
                 } else if let Some(a) = s.strip_prefix("messages:read:") {
                     Self::MessagesRead(account(a)?)
+                } else if let Some(a) = s.strip_prefix("knowledge:write:") {
+                    Self::KnowledgeWrite(account(a)?)
                 } else {
                     return Err(format!(
                         "unknown scope {s:?} (known: *, tasks:read[:<account>], \
                          tasks:write[:<account>], suggestions:write, suggestions:review, \
                          inbox:read, inbox:add, inbox:review, \
                          capture, search, events, meetings:read[:<account>], \
-                         meetings:write[:<account>], messages:read[:<account>])"
+                         meetings:write[:<account>], messages:read[:<account>], \
+                         knowledge:write[:<account>])"
                     ));
                 }
             }
@@ -174,6 +183,8 @@ impl fmt::Display for Scope {
             Self::MeetingsWrite(Some(a)) => write!(f, "meetings:write:{a}"),
             Self::MessagesRead(None) => f.write_str("messages:read"),
             Self::MessagesRead(Some(a)) => write!(f, "messages:read:{a}"),
+            Self::KnowledgeWrite(None) => f.write_str("knowledge:write"),
+            Self::KnowledgeWrite(Some(a)) => write!(f, "knowledge:write:{a}"),
         }
     }
 }
@@ -193,7 +204,8 @@ impl Scope {
             | (Self::TasksWrite(None), Self::TasksWrite(_))
             | (Self::MeetingsRead(None), Self::MeetingsRead(_))
             | (Self::MeetingsWrite(None), Self::MeetingsWrite(_))
-            | (Self::MessagesRead(None), Self::MessagesRead(_)) => true,
+            | (Self::MessagesRead(None), Self::MessagesRead(_))
+            | (Self::KnowledgeWrite(None), Self::KnowledgeWrite(_)) => true,
             _ => self == wanted,
         }
     }
@@ -558,7 +570,8 @@ pub enum TokenCommand {
         name: String,
         /// A scope: *, tasks:read[:<account>], tasks:write[:<account>],
         /// suggestions:write, suggestions:review, capture, search, events,
-        /// meetings:read[:<account>], meetings:write[:<account>].
+        /// meetings:read[:<account>], meetings:write[:<account>],
+        /// knowledge:write[:<account>].
         #[arg(long = "scope", required = true)]
         scopes: Vec<Scope>,
         /// Let the token expire after this many days.
@@ -624,11 +637,14 @@ fn fmt_time(t: Option<DateTime<Utc>>) -> String {
 fn check_scopes(config: &Config, scopes: &[Scope]) -> anyhow::Result<()> {
     for s in scopes {
         match s {
-            Scope::TasksRead(Some(a)) | Scope::TasksWrite(Some(a)) => {
+            Scope::TasksRead(Some(a))
+            | Scope::TasksWrite(Some(a))
+            | Scope::KnowledgeWrite(Some(a)) => {
                 let Some(account) = config.notion.iter().find(|n| &n.id == a) else {
                     bail!("scope {s}: no notion account {a:?} in the config");
                 };
-                if matches!(s, Scope::TasksWrite(_)) && !account.writable {
+                if matches!(s, Scope::TasksWrite(_) | Scope::KnowledgeWrite(_)) && !account.writable
+                {
                     eprintln!("warning: notion account {a:?} is read-only; {s} allows nothing yet");
                 }
             }
@@ -802,6 +818,24 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn knowledge_write_is_its_own_scope_that_no_older_scope_covers() {
+        for s in ["knowledge:write", "knowledge:write:personal"] {
+            assert_eq!(s.parse::<Scope>().unwrap().to_string(), s);
+        }
+        let write = |a: &str| Scope::KnowledgeWrite(Some(a.into()));
+        let p = principal(&["knowledge:write:personal"]);
+        assert!(p.allows(&write("personal")));
+        assert!(!p.allows(&write("work")));
+        assert!(principal(&["knowledge:write"]).allows(&write("work")));
+        // Tokens made before it existed gain nothing.
+        let old = principal(&["tasks:read", "tasks:write", "search", "suggestions:write"]);
+        assert!(!old.allows(&write("personal")));
+        assert!(!old.allows(&Scope::KnowledgeWrite(None)));
+        assert!(principal(&["*"]).allows(&write("personal")));
+        assert!("knowledge:read".parse::<Scope>().is_err());
     }
 
     fn principal(s: &[&str]) -> Principal {

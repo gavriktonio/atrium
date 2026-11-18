@@ -31,8 +31,10 @@ use atrium_core::inbox::{
     SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::knowledge::{
+    AppendKnowledgeRequest, CreateKnowledgeRequest, DeleteKnowledgeQuery, KnowledgeBody,
     KnowledgeDocument, KnowledgeDocumentList, KnowledgeGetQuery, KnowledgeListQuery,
-    KnowledgeRefreshReport, KnowledgeSearchQuery, KnowledgeSourceList, RefreshKnowledgeRequest,
+    KnowledgeRefreshReport, KnowledgeSearchQuery, KnowledgeSourceList, KnowledgeWriteResult,
+    MoveKnowledgeRequest, RefreshKnowledgeRequest, UpdateKnowledgeRequest,
 };
 use atrium_core::suggestion::Suggestion;
 use axum::routing::MethodFilter;
@@ -683,7 +685,7 @@ pub const OPS: &[Op] = &[
             "search",
             Read,
             Json(s::<KnowledgeDocument>),
-            "One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings",
+            "One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings. For reading; before editing a body, read it with knowledge.body",
         ),
         inline::<KnowledgeGetQuery>,
     ),
@@ -707,6 +709,76 @@ pub const OPS: &[Op] = &[
             "Read a document, a source, or everything the token may read from Notion again now, instead of waiting for the next crawl (changes only the hub's index; waits up to about 40 s)",
         ),
         s::<RefreshKnowledgeRequest>,
+    ),
+    // ---- Knowledge writes (ADR 0040): safe, risky (ask first), destructive (always ask) ----
+    op(
+        "knowledge.body",
+        Get,
+        "/v1/knowledge/documents/{document}/body",
+        "search",
+        Read,
+        Json(s::<KnowledgeBody>),
+        "A knowledge document's page body as Markdown, read from Notion now, for editing: whether it can be replaced, and the version to pass back",
+    ),
+    body(
+        op(
+            "knowledge.create",
+            Post,
+            "/v1/knowledge/documents",
+            "knowledge:write:<account>",
+            External,
+            Json(s::<KnowledgeWriteResult>),
+            "Safe: create a knowledge page under a source or a document, or a row in a database of the knowledge base, with a Markdown body and, for rows, properties by name (through the outbox; indexed at once)",
+        ),
+        s::<CreateKnowledgeRequest>,
+    ),
+    body(
+        op(
+            "knowledge.append",
+            Post,
+            "/v1/knowledge/documents/{document}/append",
+            "knowledge:write:<account>",
+            External,
+            Json(s::<KnowledgeWriteResult>),
+            "Safe: add Markdown at the end of a knowledge document's body; nothing is lost (through the outbox)",
+        ),
+        s::<AppendKnowledgeRequest>,
+    ),
+    body(
+        op(
+            "knowledge.update",
+            Patch,
+            "/v1/knowledge/documents/{document}",
+            "knowledge:write:<account>",
+            External,
+            Json(s::<KnowledgeWriteResult>),
+            "Risky, only after the user said yes: replace a knowledge document's body (with the version knowledge.body gave), change its title or a row's properties; needs expect_title (through the outbox)",
+        ),
+        s::<UpdateKnowledgeRequest>,
+    ),
+    body(
+        op(
+            "knowledge.move",
+            Post,
+            "/v1/knowledge/documents/{document}/move",
+            "knowledge:write:<account>",
+            External,
+            Json(s::<KnowledgeWriteResult>),
+            "Risky, only after the user said yes: move a knowledge page under another page of the knowledge base; needs expect_title (through the outbox)",
+        ),
+        s::<MoveKnowledgeRequest>,
+    ),
+    query(
+        op(
+            "knowledge.delete",
+            Delete,
+            "/v1/knowledge/documents/{document}",
+            "knowledge:write:<account>",
+            External,
+            Json(s::<KnowledgeWriteResult>),
+            "Destructive, ask the user every time: move one knowledge document to Notion's trash (restorable); needs expect_title, refused for a source's root and, without with_children, for a document with sub-pages (through the outbox)",
+        ),
+        inline::<DeleteKnowledgeQuery>,
     ),
     op(
         "sync.status",
@@ -1049,6 +1121,7 @@ mod tests {
                             | "inbox.promote"
                             | "meetings.delete"
                             | "tasks.delete"
+                            | "knowledge.delete"
                             | "handoff.jobs.claim"
                     ),
                 "{}: writes take a body, reads do not",

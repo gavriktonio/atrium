@@ -60,6 +60,23 @@ atrium-hub token grant agents-mac --scope meetings:read --scope meetings:write:w
 atrium-hub token revoke agents-pc
 ```
 
+### Writing to the knowledge base
+
+Agents write knowledge pages only with `knowledge:write:<account>` (or
+`knowledge:write` for every account), [ADR 0040](adr/0040-knowledge-sources.md).
+No other scope covers it, `tasks:write` included, so no existing token
+gains it by itself; only `*` (the edge app's `hub.api_token_env` token)
+has it already. Grant it to the agents that should write:
+
+```sh
+atrium-hub token grant agents-mac --scope knowledge:write:personal
+atrium-hub token grant hermes --scope knowledge:write:personal --scope knowledge:write:work
+```
+
+A read-only account (`writable: false`) refuses knowledge writes whatever
+the token says. Finding the document to write needs `tasks:read` (or the
+write scope) for its account; reading a body for editing needs `search`.
+
 ## 3. Install the CLI (agents with a shell)
 Claude Code, Codex and T3 agents can run shell commands, and for anything
 that chains or loops over results the CLI works better than MCP: the agent
@@ -210,6 +227,12 @@ REST reach all of them.
 | `list_documents` | `search` | the filters of `search_context`, `offset`, `limit` (default 50, max 200) | Knowledge documents in path order, paged (`next_offset`) |
 | `list_knowledge_sources` | `search` | none | The knowledge sources: purpose, state, document count, last crawl |
 | `refresh_knowledge` | `search` | `source` or `document` (neither: everything the token reads) | Reads them from Notion again now; changes only Atrium's index |
+| `get_knowledge_body` | `search` | `document` (id, Notion URL or page id) | A knowledge document's body for editing: `editable`, `reason`, `version` |
+| `create_knowledge_page` | `knowledge:write:<account>` | `under` (a source id, a document, or a database inside a source), `title`, `body`, `properties` (rows: by name, existing options only), `idempotency_key` | **Safe.** A new page or row, through the outbox; searchable at once |
+| `append_to_knowledge_page` | `knowledge:write:<account>` | `document`, `markdown`, `idempotency_key` | **Safe.** Adds Markdown at the end of the body |
+| `update_knowledge_page` | `knowledge:write:<account>` | `document`, `expect_title` (required), `title`, `properties`, `body` with `body_version`, `idempotency_key` | **Risky, ask first.** Replaces the body (refused if it changed since it was read, or is not editable), changes the title or a row's properties |
+| `move_knowledge_page` | `knowledge:write:<account>` | `document`, `under` (a page source or a document, same account), `expect_title`, `idempotency_key` | **Risky, ask first.** Moves a page (not a row, not a source's root) |
+| `delete_knowledge_page` | `knowledge:write:<account>` | `document`, `expect_title`, `with_children`, `idempotency_key` | **Destructive, always ask.** One document to Notion's trash; refused for a source's root and, without `with_children`, for a document with sub-pages |
 | `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `include_archived`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
 | `list_calendars` | `meetings:read` | none | Calendars: `ref`, name, account, time zone, `writable`, optional `fields`; the projection |
 | `create_meeting` | `meetings:write:<account>` | `title`, `calendar` (a ref), `start`/`end` (RFC 3339 with offset) or `date`/`end_date`, `timezone`, `kind`, `project`, `attendees`, `location`, `body`, `idempotency_key` | Creates an entry the user asked for, through the outbox; nobody is invited |
@@ -243,6 +266,15 @@ REST reach all of them.
   with `archived` ([ADR 0020](adr/0020-archived-projects-on-the-hub.md)).
 - Refusals (a missing scope, a read-only account, bad arguments) come back
   as tool errors with a message, not as protocol errors.
+- Knowledge writes come in three tiers, named in each tool's description
+  and annotations: create and append are safe; update and move need the
+  user's yes in the conversation; delete is asked every time, one document
+  at a time. The hub cannot know whether the user agreed: it enforces
+  `expect_title`, body versions, the knowledge base's boundaries (never a
+  task or calendar database, never a source's root) and the scopes, and
+  the agent does the asking. Nothing changes a database's schema or the
+  sources, and nothing deletes in bulk. They answer `sent`, `queued` or
+  `failed` like task writes.
 
 ## REST
 Every operation is under `/v1`, for the edge app, the dashboard, scripts
@@ -281,6 +313,12 @@ The Rust types live in `crates/core/src/api.rs`. The common routes:
 | `GET /v1/inbox/skipped`, `POST /v1/inbox/skipped` | `inbox:read`, `inbox:add` | `?days=&limit=`, `SkipEmailRequest` | `SkippedEmail[]`, `SkippedEmail` |
 | `POST /v1/suggestions` | `suggestions:write` | `CreateSuggestionRequest` | `Suggestion` (an alias of `inbox.add`) |
 | `GET /v1/search` | `search` | `?q=&project=&include_archived=&limit=` | `SearchResponse` |
+| `GET /v1/knowledge/documents/{document}/body` | `search` | | `KnowledgeBody` |
+| `POST /v1/knowledge/documents` | `knowledge:write:<account>` | `CreateKnowledgeRequest` | `KnowledgeWriteResult` |
+| `POST /v1/knowledge/documents/{document}/append` | `knowledge:write:<account>` | `AppendKnowledgeRequest` | `KnowledgeWriteResult` |
+| `PATCH /v1/knowledge/documents/{document}` | `knowledge:write:<account>` | `UpdateKnowledgeRequest` | `KnowledgeWriteResult` |
+| `POST /v1/knowledge/documents/{document}/move` | `knowledge:write:<account>` | `MoveKnowledgeRequest` | `KnowledgeWriteResult` |
+| `DELETE /v1/knowledge/documents/{document}` | `knowledge:write:<account>` | `?expect_title=&with_children=&idempotency_key=` | `KnowledgeWriteResult` |
 | `GET /v1/sync-status` | `tasks:read` | | sync state per task database |
 | `GET /v1/events` | `events` | | Server-Sent Events |
 | `GET /v1/openapi.json` | any token | | the OpenAPI document |

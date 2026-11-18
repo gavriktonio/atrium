@@ -25,8 +25,10 @@ use atrium_core::inbox::{
     SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
 use atrium_core::knowledge::{
+    AppendKnowledgeRequest, CreateKnowledgeRequest, DeleteKnowledgeQuery, KnowledgeBody,
     KnowledgeDocument, KnowledgeDocumentList, KnowledgeFilter, KnowledgeKind, KnowledgeListQuery,
-    KnowledgeRefreshReport, KnowledgeSearchQuery, KnowledgeSourceList, RefreshKnowledgeRequest,
+    KnowledgeRefreshReport, KnowledgeSearchQuery, KnowledgeSourceList, KnowledgeWriteResult,
+    MoveKnowledgeRequest, RefreshKnowledgeRequest, UpdateKnowledgeRequest,
 };
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Suggestion, SuggestionStatus};
@@ -428,6 +430,68 @@ impl HubClient {
         req: &RefreshKnowledgeRequest,
     ) -> Result<KnowledgeRefreshReport> {
         self.post("/v1/knowledge/refresh", req).await
+    }
+
+    // ---- Knowledge writes (safe: create, append; risky: update, move;
+    // destructive: delete) ----
+
+    fn knowledge_path(document: &str, rest: &str) -> String {
+        format!("/v1/knowledge/documents/{}{rest}", segment(document.trim()))
+    }
+
+    /// `knowledge.body`: a document's body for editing, with its version.
+    pub async fn knowledge_body(&self, document: &str) -> Result<KnowledgeBody> {
+        self.get(&Self::knowledge_path(document, "/body")).await
+    }
+
+    /// `knowledge.create`
+    pub async fn create_knowledge(
+        &self,
+        req: &CreateKnowledgeRequest,
+    ) -> Result<KnowledgeWriteResult> {
+        self.post("/v1/knowledge/documents", req).await
+    }
+
+    /// `knowledge.append`
+    pub async fn append_knowledge(
+        &self,
+        document: &str,
+        req: &AppendKnowledgeRequest,
+    ) -> Result<KnowledgeWriteResult> {
+        self.post(&Self::knowledge_path(document, "/append"), req)
+            .await
+    }
+
+    /// `knowledge.update`
+    pub async fn update_knowledge(
+        &self,
+        document: &str,
+        req: &UpdateKnowledgeRequest,
+    ) -> Result<KnowledgeWriteResult> {
+        let path = Self::knowledge_path(document, "");
+        self.call::<(), _, _>(Method::PATCH, &path, None, Some(req))
+            .await
+    }
+
+    /// `knowledge.move`
+    pub async fn move_knowledge(
+        &self,
+        document: &str,
+        req: &MoveKnowledgeRequest,
+    ) -> Result<KnowledgeWriteResult> {
+        self.post(&Self::knowledge_path(document, "/move"), req)
+            .await
+    }
+
+    /// `knowledge.delete`: one document to Notion's trash.
+    pub async fn delete_knowledge(
+        &self,
+        document: &str,
+        q: &DeleteKnowledgeQuery,
+    ) -> Result<KnowledgeWriteResult> {
+        let path = Self::knowledge_path(document, "");
+        self.call::<_, (), _>(Method::DELETE, &path, Some(q), None)
+            .await
     }
 
     // ---- Meetings (calendar entries) ----

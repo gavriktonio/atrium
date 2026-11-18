@@ -1379,39 +1379,43 @@ impl TaskSink for NotionConnector {
 
     async fn task_body(&self, task: &SourceRef) -> Result<PageBody> {
         let client = self.client(&task.container.account)?;
-        let loaded = crate::body::load(client, &task.external_id).await?;
-        if loaded.blocker.is_none() {
-            let markdown = crate::body::render(&loaded.nodes());
-            return Ok(PageBody {
-                version: crate::body::version(&markdown),
-                markdown,
-                editable: true,
-                reason: None,
-                truncated: false,
-            });
-        }
-        let r = crate::content::render_page(
-            client,
-            &task.external_id,
-            crate::content::RenderLimits::default(),
-        )
-        .await?;
-        let markdown = crate::body::without_marker(&r.markdown);
-        Ok(PageBody {
+        page_body(client, &task.external_id).await
+    }
+}
+
+/// Page `page_id`'s body as Markdown, as [`TaskSink::task_body`] reads it:
+/// editable (in the [`crate::body`] dialect, with a version) or rendered
+/// for reading only, with the reason. Knowledge pages are read the same
+/// way for editing (ADR 0040).
+pub async fn page_body(client: &NotionClient, page_id: &str) -> Result<PageBody> {
+    let loaded = crate::body::load(client, page_id).await?;
+    if loaded.blocker.is_none() {
+        let markdown = crate::body::render(&loaded.nodes());
+        return Ok(PageBody {
             version: crate::body::version(&markdown),
             markdown,
-            editable: false,
-            reason: loaded.blocker,
-            truncated: r.truncated,
-        })
+            editable: true,
+            reason: None,
+            truncated: false,
+        });
     }
+    let r = crate::content::render_page(client, page_id, crate::content::RenderLimits::default())
+        .await?;
+    let markdown = crate::body::without_marker(&r.markdown);
+    Ok(PageBody {
+        version: crate::body::version(&markdown),
+        markdown,
+        editable: false,
+        reason: loaded.blocker,
+        truncated: r.truncated,
+    })
 }
 
 /// Applies a body edit to page `page_id` (see [`crate::body`]). A replace
 /// reads the blocks again and changes only what differs, so a retry after
 /// a partial write finishes it. With a `base`, it refuses unless the body
 /// is still at that version or already as asked.
-async fn edit_body(client: &NotionClient, page_id: &str, edit: &BodyEdit) -> Result<()> {
+pub async fn edit_body(client: &NotionClient, page_id: &str, edit: &BodyEdit) -> Result<()> {
     use crate::body::{self, Op};
     match edit {
         BodyEdit::Append { markdown } => {

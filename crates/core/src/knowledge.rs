@@ -1,6 +1,7 @@
 //! Request and response bodies of the knowledge operations (ADR 0040):
 //! `knowledge.list`, `knowledge.get`, `knowledge.sources` and
-//! `knowledge.refresh`. `knowledge.search` answers
+//! `knowledge.refresh`, and the writes (`knowledge.body`, `.create`,
+//! `.append`, `.update`, `.move`, `.delete`). `knowledge.search` answers
 //! [`crate::api::SearchResponse`], whose hits carry the same document
 //! fields.
 //!
@@ -261,4 +262,136 @@ pub struct KnowledgeRefreshReport {
     pub deleted: usize,
     /// Could not be read; their last version is kept.
     pub failed: usize,
+}
+
+// ---- Writes ----
+
+/// `knowledge.create`: a new page or row.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CreateKnowledgeRequest {
+    /// Where it goes: a knowledge source id (from the sources listing; a
+    /// page source gets a child page, a database source a row), a
+    /// knowledge document (its id, Notion URL or page id: a child page),
+    /// or a database inside a source (its id or URL: a row).
+    pub under: String,
+    pub title: String,
+    /// The page body, in the Notion-flavored Markdown task bodies use.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// For a row: properties by name, as its other rows have them. Select
+    /// and status values must be existing options; people are person ids,
+    /// relations page ids; `null` leaves one empty.
+    #[serde(default)]
+    pub properties: serde_json::Map<String, serde_json::Value>,
+    /// Reuse the same key when retrying: nothing is created twice.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `knowledge.append`: Markdown added at the end of a body.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AppendKnowledgeRequest {
+    pub markdown: String,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `knowledge.update`: a risky change to one document.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct UpdateKnowledgeRequest {
+    /// Part of the document's current title (case-insensitive): nothing
+    /// changes unless it matches.
+    pub expect_title: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// For a row: properties by name (`null` clears one), as in create.
+    #[serde(default)]
+    pub properties: serde_json::Map<String, serde_json::Value>,
+    /// Replaces the whole body with this Markdown. Needs `body_version`.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// The `version` `knowledge.body` gave: refused if the body changed.
+    #[serde(default)]
+    pub body_version: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `knowledge.move`: under another page of the knowledge base.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MoveKnowledgeRequest {
+    /// The new parent: a page source's id or a knowledge document, in the
+    /// same account.
+    pub under: String,
+    /// Part of the document's current title (case-insensitive).
+    pub expect_title: String,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `knowledge.delete`: one document to Notion's trash.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DeleteKnowledgeQuery {
+    /// Part of the document's current title (case-insensitive).
+    pub expect_title: String,
+    /// Trash its sub-pages with it; without this, a document with
+    /// sub-pages is refused.
+    #[serde(default)]
+    pub with_children: bool,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// A knowledge document's body for editing (`knowledge.body`), as
+/// `tasks.body` gives a task's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct KnowledgeBody {
+    pub document_id: String,
+    pub title: String,
+    pub url: Option<String>,
+    /// The body as Markdown, read from Notion now.
+    pub markdown: String,
+    /// Whether `knowledge.update` can replace it without losing content.
+    pub editable: bool,
+    /// Why it cannot (sub-pages, synced blocks, a read-only account, ...).
+    pub reason: Option<String>,
+    /// Pass it back as `body_version` to replace the body.
+    pub version: String,
+    pub truncated: bool,
+}
+
+/// The document a write touched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WrittenDocument {
+    /// Its knowledge document id (`notion:<account>:<page id>`).
+    pub id: String,
+    pub title: String,
+    pub url: Option<String>,
+    /// Breadcrumb from its source's root, once indexed.
+    pub path: Vec<String>,
+    /// Whether it is in the index (searchable) now.
+    pub indexed: bool,
+}
+
+/// What a knowledge write did.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct KnowledgeWriteResult {
+    /// `sent`, `queued` (the hub keeps retrying) or `failed`.
+    pub status: crate::api::WriteStatus,
+    pub outbox_id: i64,
+    pub document: Option<WrittenDocument>,
+    pub error: Option<String>,
 }

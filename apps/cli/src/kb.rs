@@ -4,17 +4,22 @@
 //! `atrium kb get`.
 //!
 //! A new subcommand is a variant of [`KbCommand`] and an arm in [`run`].
-//! The write subcommands (part 3: `new`, `append`, `edit`, `move`,
-//! `delete`) go there too, below the reads.
+//! The write subcommands come in three tiers: `new` and `append` are
+//! safe, `edit` and `move` need the user's yes first, `delete` is asked
+//! every time (`body` reads a body for editing).
 
+use std::path::PathBuf;
+
+use anyhow::Context;
 use atrium_client::HubClient;
 use atrium_core::knowledge::{
-    KnowledgeDocumentSummary, KnowledgeFilter, KnowledgeKind, KnowledgeListQuery,
-    KnowledgeSearchQuery, KnowledgeSource, RefreshKnowledgeRequest,
+    AppendKnowledgeRequest, CreateKnowledgeRequest, DeleteKnowledgeQuery, KnowledgeDocumentSummary,
+    KnowledgeFilter, KnowledgeKind, KnowledgeListQuery, KnowledgeSearchQuery, KnowledgeSource,
+    MoveKnowledgeRequest, RefreshKnowledgeRequest, UpdateKnowledgeRequest,
 };
 use clap::{Args, Subcommand, ValueEnum};
 
-use super::{Format, Out, cell};
+use super::{Format, Out, PropArgs, cell, read_file};
 
 #[derive(Subcommand)]
 pub(crate) enum KbCommand {
@@ -33,7 +38,8 @@ pub(crate) enum KbCommand {
         format: Format,
     },
     /// One document by id, Notion URL or page id: Markdown, properties,
-    /// path, parent, children, headings (knowledge.get).
+    /// path, parent, children, headings (knowledge.get). For reading; before
+    /// editing a body, read it with `atrium kb body`.
     Get {
         document: String,
         /// Only the section under this heading (`Costs`, `Plan > Risks`).
@@ -72,6 +78,121 @@ pub(crate) enum KbCommand {
         #[arg(long)]
         document: Option<String>,
     },
+    // ---- Writes: safe (new, append), ask first (edit, move), always ask (delete) ----
+    /// A document's body for editing: whether it can be replaced, and the
+    /// version `edit --body-version` needs (knowledge.body).
+    Body {
+        /// The document: its id, Notion URL or page id.
+        document: String,
+        /// Print only the Markdown, for editing and `--body-file`.
+        #[arg(long)]
+        markdown: bool,
+    },
+    /// Safe: a new page under a source or document, or a row of a database
+    /// in the knowledge base (knowledge.create).
+    New(NewArgs),
+    /// Safe: add Markdown at the end of a document's body
+    /// (knowledge.append).
+    Append {
+        /// The document: its id, Notion URL or page id.
+        document: String,
+        #[command(flatten)]
+        text: TextArgs,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+    /// Risky, ask the user first: replace the body, change the title or a
+    /// row's properties (knowledge.update).
+    Edit(Box<EditArgs>),
+    /// Risky, ask the user first: move a page under another page of the
+    /// knowledge base (knowledge.move).
+    Move {
+        /// The document: its id, Notion URL or page id.
+        document: String,
+        /// The new parent: a page source's id or a document.
+        #[arg(long)]
+        under: String,
+        /// Refuse unless the document's title contains this (case-insensitive).
+        #[arg(long)]
+        expect_title: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+    /// Destructive, ask the user every time: move one document to Notion's
+    /// trash, where it can be restored (knowledge.delete).
+    Delete {
+        /// The document: its id, Notion URL or page id.
+        document: String,
+        /// Refuse unless the document's title contains this (case-insensitive).
+        #[arg(long)]
+        expect_title: String,
+        /// Trash its sub-pages too (refused without this when it has some).
+        #[arg(long)]
+        with_children: bool,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+}
+
+/// Markdown given inline or from a file.
+#[derive(Args)]
+pub(crate) struct TextArgs {
+    /// Markdown (Notion-flavored, as task bodies).
+    #[arg(long, conflicts_with = "body_file")]
+    body: Option<String>,
+    /// Read the Markdown from a file (`-` for stdin).
+    #[arg(long)]
+    body_file: Option<PathBuf>,
+}
+
+impl TextArgs {
+    fn text(&self) -> anyhow::Result<Option<String>> {
+        match (&self.body, &self.body_file) {
+            (Some(b), _) => Ok(Some(b.clone())),
+            (None, Some(f)) => read_file(f).map(Some),
+            (None, None) => Ok(None),
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct NewArgs {
+    /// Where: a source id (`atrium kb sources`), a document (id, Notion URL
+    /// or page id), or a database inside a source.
+    #[arg(long)]
+    under: String,
+    #[arg(long)]
+    title: String,
+    #[command(flatten)]
+    text: TextArgs,
+    /// For a row: `Name=value` (JSON when it parses, text otherwise);
+    /// repeat for several.
+    #[command(flatten)]
+    props: PropArgs,
+    /// Reuse the same key when retrying, so nothing is created twice.
+    #[arg(long)]
+    idempotency_key: Option<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct EditArgs {
+    /// The document: its id, Notion URL or page id.
+    document: String,
+    /// Refuse unless the document's title contains this (case-insensitive).
+    #[arg(long)]
+    expect_title: String,
+    #[arg(long)]
+    title: Option<String>,
+    #[command(flatten)]
+    props: PropArgs,
+    /// Replace the whole body with this Markdown (needs --body-version).
+    #[command(flatten)]
+    text: TextArgs,
+    /// The version `atrium kb body` gave: refused if the body changed since.
+    #[arg(long)]
+    body_version: Option<String>,
+    #[arg(long)]
+    idempotency_key: Option<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -300,6 +421,76 @@ pub(crate) async fn run(hub: &HubClient, out: &Out, c: KbCommand) -> anyhow::Res
             let r = RefreshKnowledgeRequest { source, document };
             out.print(&hub.refresh_knowledge(&r).await?)?;
         }
+        KbCommand::Body { document, markdown } => {
+            let b = hub.knowledge_body(&document).await?;
+            if markdown {
+                print!("{}", b.markdown);
+            } else {
+                out.print(&b)?;
+            }
+        }
+        KbCommand::New(a) => {
+            let req = CreateKnowledgeRequest {
+                under: a.under,
+                title: a.title,
+                body: a.text.text()?,
+                properties: a.props.properties()?,
+                idempotency_key: a.idempotency_key,
+            };
+            out.print(&hub.create_knowledge(&req).await?)?;
+        }
+        KbCommand::Append {
+            document,
+            text,
+            idempotency_key,
+        } => {
+            let markdown = text
+                .text()?
+                .context("give the Markdown to add: --body or --body-file")?;
+            let req = AppendKnowledgeRequest {
+                markdown,
+                idempotency_key,
+            };
+            out.print(&hub.append_knowledge(&document, &req).await?)?;
+        }
+        KbCommand::Edit(a) => {
+            let a = *a;
+            let req = UpdateKnowledgeRequest {
+                expect_title: a.expect_title,
+                title: a.title,
+                properties: a.props.properties()?,
+                body: a.text.text()?,
+                body_version: a.body_version,
+                idempotency_key: a.idempotency_key,
+            };
+            out.print(&hub.update_knowledge(&a.document, &req).await?)?;
+        }
+        KbCommand::Move {
+            document,
+            under,
+            expect_title,
+            idempotency_key,
+        } => {
+            let req = MoveKnowledgeRequest {
+                under,
+                expect_title,
+                idempotency_key,
+            };
+            out.print(&hub.move_knowledge(&document, &req).await?)?;
+        }
+        KbCommand::Delete {
+            document,
+            expect_title,
+            with_children,
+            idempotency_key,
+        } => {
+            let q = DeleteKnowledgeQuery {
+                expect_title,
+                with_children,
+                idempotency_key,
+            };
+            out.print(&hub.delete_knowledge(&document, &q).await?)?;
+        }
     }
     Ok(())
 }
@@ -365,5 +556,43 @@ mod tests {
             "notion:personal:a1\trow\tWiki\tWiki > Decisions > Rent a VPS\t\
              Status: Accepted · Tags: hosting, cost\thttps://notion.so/a1"
         );
+    }
+
+    fn parse(args: &[&str]) -> Result<KbCommand, clap::Error> {
+        use clap::Parser;
+        let mut all = vec!["atrium", "kb"];
+        all.extend(args);
+        match crate::Cli::try_parse_from(all)?.command {
+            crate::Command::Kb(c) => Ok(c),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn risky_and_destructive_commands_need_expect_title() {
+        assert!(parse(&["edit", "doc", "--title", "New"]).is_err());
+        assert!(parse(&["move", "doc", "--under", "wiki"]).is_err());
+        assert!(parse(&["delete", "doc"]).is_err());
+        assert!(parse(&["delete", "doc", "--expect-title", "plan", "--with-children"]).is_ok());
+        let Ok(KbCommand::New(a)) = parse(&[
+            "new",
+            "--under",
+            "config:personal:x",
+            "--title",
+            "Plan",
+            "--set",
+            "Status=Accepted",
+            "--set",
+            "Tags=[\"a\",\"b\"]",
+            "--body",
+            "Hello",
+        ]) else {
+            panic!("new parses");
+        };
+        let props = a.props.properties().unwrap();
+        assert_eq!(props["Status"], "Accepted");
+        assert_eq!(props["Tags"], serde_json::json!(["a", "b"]));
+        assert_eq!(a.text.text().unwrap().as_deref(), Some("Hello"));
+        assert!(parse(&["append", "doc", "--body", "x", "--body-file", "f"]).is_err());
     }
 }

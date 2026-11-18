@@ -311,6 +311,10 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         Err(e) => tracing::warn!(error = %format!("{e:#}"), "time tracking unavailable"),
     }
     if let Some(k) = knowledge {
+        // Knowledge writes (ADR 0040): sent through the hub's Notion
+        // clients, retried in the background.
+        k.attach_writer(Arc::new(knowledge::NotionKnowledge::new(hub.clone())));
+        jobs.push(k.clone().spawn_writes());
         jobs.push(k.spawn(
             Arc::new(knowledge::NotionKnowledge::new(hub.clone())),
             registry.clone(),

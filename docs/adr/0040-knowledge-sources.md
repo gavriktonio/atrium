@@ -197,6 +197,24 @@ outbox and the audit log, each write followed by `reindex_page`:
   source's Purpose says such things go). It never edits existing pages on
   its own.
 
+### Amendment (part 3, 2026-11-18): how writing works
+- The body version is the one `tasks.body` gives (a hash of the editable
+  Markdown), not the page's `last_edited_time`, so a property edit does
+  not invalidate a body read. `knowledge.body` reads it; replacing works
+  only when the body is editable in the task-body dialect (a page with
+  sub-pages is not: append to it instead).
+- Writes need a scope of their own, `knowledge:write[:<account>]`. Only
+  `*` covers it, so no existing token gains write access by itself.
+- A create can also make a row of a database inside a source, and a
+  child page of any document (rows included). Moves are for pages, under
+  a page of the same account; rows stay in their database.
+- Delete refuses a source's root and, unless the caller says
+  `with_children`, a document with sub-pages or rows (checked in the
+  index when asked and again in Notion when sent).
+- Writes have their own outbox queue, `knowledge-write:<account>`, next to
+  the status texts' `knowledge:<account>`. Moves use Notion's
+  `POST /v1/pages/{id}/move`, not yet checked against a live workspace.
+
 ## Consequences
 - Any Notion page or database becomes knowledge by adding a row, or a
   config line, and sharing it with the integration. The row says whether

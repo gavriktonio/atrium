@@ -210,6 +210,26 @@
         ],
         "type": "object"
       },
+      "AppendKnowledgeRequest": {
+        "additionalProperties": false,
+        "description": "`knowledge.append`: Markdown added at the end of a body.",
+        "properties": {
+          "idempotency_key": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "markdown": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "markdown"
+        ],
+        "type": "object"
+      },
       "AppleCategory": {
         "description": "How Apple Mail categorised a message on the Mac (work mail).",
         "properties": {
@@ -598,6 +618,46 @@
           "connector",
           "account",
           "container_id"
+        ],
+        "type": "object"
+      },
+      "CreateKnowledgeRequest": {
+        "additionalProperties": false,
+        "description": "`knowledge.create`: a new page or row.",
+        "properties": {
+          "body": {
+            "default": null,
+            "description": "The page body, in the Notion-flavored Markdown task bodies use.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "default": null,
+            "description": "Reuse the same key when retrying: nothing is created twice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "properties": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "For a row: properties by name, as its other rows have them. Select\nand status values must be existing options; people are person ids,\nrelations page ids; `null` leaves one empty.",
+            "type": "object"
+          },
+          "title": {
+            "type": "string"
+          },
+          "under": {
+            "description": "Where it goes: a knowledge source id (from the sources listing; a\npage source gets a child page, a database source a row), a\nknowledge document (its id, Notion URL or page id: a child page),\nor a database inside a source (its id or URL: a row).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "under",
+          "title"
         ],
         "type": "object"
       },
@@ -2368,6 +2428,54 @@
           }
         ]
       },
+      "KnowledgeBody": {
+        "description": "A knowledge document's body for editing (`knowledge.body`), as\n`tasks.body` gives a task's.",
+        "properties": {
+          "document_id": {
+            "type": "string"
+          },
+          "editable": {
+            "description": "Whether `knowledge.update` can replace it without losing content.",
+            "type": "boolean"
+          },
+          "markdown": {
+            "description": "The body as Markdown, read from Notion now.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it cannot (sub-pages, synced blocks, a read-only account, ...).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "Pass it back as `body_version` to replace the body.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_id",
+          "title",
+          "markdown",
+          "editable",
+          "version",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "KnowledgeDatabase": {
         "description": "A database a row belongs to.",
         "properties": {
@@ -2933,6 +3041,40 @@
         ],
         "type": "object"
       },
+      "KnowledgeWriteResult": {
+        "description": "What a knowledge write did.",
+        "properties": {
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WrittenDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outbox_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WriteStatus",
+            "description": "`sent`, `queued` (the hub keeps retrying) or `failed`."
+          }
+        },
+        "required": [
+          "status",
+          "outbox_id"
+        ],
+        "type": "object"
+      },
       "Leaf": {
         "description": "What an email is: four labels that need the recipient, seven that don't.",
         "enum": [
@@ -3483,6 +3625,32 @@
         "required": [
           "messages",
           "truncated"
+        ],
+        "type": "object"
+      },
+      "MoveKnowledgeRequest": {
+        "additionalProperties": false,
+        "description": "`knowledge.move`: under another page of the knowledge base.",
+        "properties": {
+          "expect_title": {
+            "description": "Part of the document's current title (case-insensitive).",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "under": {
+            "description": "The new parent: a page source's id or a knowledge document, in the\nsame account.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "under",
+          "expect_title"
         ],
         "type": "object"
       },
@@ -5358,6 +5526,56 @@
         ],
         "type": "object"
       },
+      "UpdateKnowledgeRequest": {
+        "additionalProperties": false,
+        "description": "`knowledge.update`: a risky change to one document.",
+        "properties": {
+          "body": {
+            "default": null,
+            "description": "Replaces the whole body with this Markdown. Needs `body_version`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body_version": {
+            "default": null,
+            "description": "The `version` `knowledge.body` gave: refused if the body changed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expect_title": {
+            "description": "Part of the document's current title (case-insensitive): nothing\nchanges unless it matches.",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "properties": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "For a row: properties by name (`null` clears one), as in create.",
+            "type": "object"
+          },
+          "title": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "expect_title"
+        ],
+        "type": "object"
+      },
       "UpdateMeetingRequest": {
         "description": "Changes to a calendar entry. Absent fields stay as they are. Moving it\ntakes `start` (and `end`), or `date` (and `end_date`) to make it all-day;\nan absent end keeps the entry's length.",
         "properties": {
@@ -5705,6 +5923,42 @@
             "type": "string"
           }
         ]
+      },
+      "WrittenDocument": {
+        "description": "The document a write touched.",
+        "properties": {
+          "id": {
+            "description": "Its knowledge document id (`notion:<account>:<page id>`).",
+            "type": "string"
+          },
+          "indexed": {
+            "description": "Whether it is in the index (searchable) now.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Breadcrumb from its source's root, once indexed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "path",
+          "indexed"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -7315,9 +7569,121 @@
         ],
         "x-atrium-effect": "read",
         "x-atrium-scope": "search"
+      },
+      "post": {
+        "description": "Scope: `knowledge:write:<account>`. Effect: external.",
+        "operationId": "knowledge.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateKnowledgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Safe: create a knowledge page under a source or a document, or a row in a database of the knowledge base, with a Markdown body and, for rows, properties by name (through the outbox; indexed at once)",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "knowledge:write:<account>"
       }
     },
     "/v1/knowledge/documents/{document}": {
+      "delete": {
+        "description": "Scope: `knowledge:write:<account>`. Effect: external.",
+        "operationId": "knowledge.delete",
+        "parameters": [
+          {
+            "description": "A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id.",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Part of the document's current title (case-insensitive).",
+            "in": "query",
+            "name": "expect_title",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idempotency_key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Trash its sub-pages with it; without this, a document with\nsub-pages is refused.",
+            "in": "query",
+            "name": "with_children",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Destructive, ask the user every time: move one knowledge document to Notion's trash (restorable); needs expect_title, refused for a source's root and, without with_children, for a document with sub-pages (through the outbox)",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "knowledge:write:<account>"
+      },
       "get": {
         "description": "Scope: `search`. Effect: read.",
         "operationId": "knowledge.get",
@@ -7363,12 +7729,220 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings",
+        "summary": "One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings. For reading; before editing a body, read it with knowledge.body",
         "tags": [
           "knowledge"
         ],
         "x-atrium-effect": "read",
         "x-atrium-scope": "search"
+      },
+      "patch": {
+        "description": "Scope: `knowledge:write:<account>`. Effect: external.",
+        "operationId": "knowledge.update",
+        "parameters": [
+          {
+            "description": "A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id.",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateKnowledgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Risky, only after the user said yes: replace a knowledge document's body (with the version knowledge.body gave), change its title or a row's properties; needs expect_title (through the outbox)",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "knowledge:write:<account>"
+      }
+    },
+    "/v1/knowledge/documents/{document}/append": {
+      "post": {
+        "description": "Scope: `knowledge:write:<account>`. Effect: external.",
+        "operationId": "knowledge.append",
+        "parameters": [
+          {
+            "description": "A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id.",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppendKnowledgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Safe: add Markdown at the end of a knowledge document's body; nothing is lost (through the outbox)",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "knowledge:write:<account>"
+      }
+    },
+    "/v1/knowledge/documents/{document}/body": {
+      "get": {
+        "description": "Scope: `search`. Effect: read.",
+        "operationId": "knowledge.body",
+        "parameters": [
+          {
+            "description": "A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id.",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "A knowledge document's page body as Markdown, read from Notion now, for editing: whether it can be replaced, and the version to pass back",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "search"
+      }
+    },
+    "/v1/knowledge/documents/{document}/move": {
+      "post": {
+        "description": "Scope: `knowledge:write:<account>`. Effect: external.",
+        "operationId": "knowledge.move",
+        "parameters": [
+          {
+            "description": "A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id.",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveKnowledgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeWriteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Risky, only after the user said yes: move a knowledge page under another page of the knowledge base; needs expect_title (through the outbox)",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "external",
+        "x-atrium-scope": "knowledge:write:<account>"
       }
     },
     "/v1/knowledge/refresh": {

@@ -129,7 +129,7 @@ they ask for background, history or "what did we decide about ...".
 ```sh
 atrium kb sources --format table               # what lives where: each source's id, state and purpose
 atrium kb search <words> [--source <name> --under "Wiki > Infra" --where Status=Accepted --kind row --project <id>] [--format table]
-atrium kb get <id> [--section "Costs"] [--markdown]   # one document whole: Markdown, properties, path, children
+atrium kb get <id> [--section "Costs"] [--markdown]   # one document whole, for reading: Markdown, properties, path, children (to edit a body, read it with `atrium kb body <id>`)
 atrium kb list --source <name> [--under <path or id> --parent <id> --where Name=Value --database <id> --top-level] [--offset N --limit N] [--format table]
 atrium kb refresh [--document <id> | --source <name>]  # read it from Notion again now, after the user changed it
 ```
@@ -150,8 +150,47 @@ atrium kb refresh [--document <id> | --source <name>]  # read it from Notion aga
    `atrium kb refresh --document <id>`; changes otherwise arrive within
    about 5 minutes.
 
-<!-- Part 3 of ADR 0040: the knowledge base's write rules (creating and
-appending pages, edits with the user's go-ahead, deletes) go here. -->
+### Writing to the knowledge base
+
+The knowledge base is the user's Notion pages and databases that Atrium
+indexes (its sources). You can add to it, carefully:
+
+```sh
+atrium kb new --under <source id | document | database> --title "..." [--body "..." | --body-file f.md] [--set Status=Proposed --set 'Tags=["hosting"]'] [--idempotency-key K]
+atrium kb append <id> --body "..." | --body-file f.md      # add at the end; nothing is lost
+atrium kb body <id> [--markdown]                           # the body for editing: editable or not, its version
+atrium kb edit <id> --expect-title "<part of its title>" [--title "..." | --set Name=Value --unset Name | --body-file f.md --body-version <version>]
+atrium kb move <id> --under <page source | document> --expect-title "..."
+atrium kb delete <id> --expect-title "..." [--with-children]   # to Notion's trash
+```
+
+`<id>` is a document id (`notion:<account>:<page id>`), a Notion URL or a
+page id. `--under` also takes a source id from `atrium kb sources` (a page
+source gets a child page, a database source a row) or a database inside a
+source (a row).
+
+- Write when the user asks, or when the work produced something they asked
+  to have recorded (a decision, a plan). Read the target source's Purpose
+  first and put the document where it belongs. For a database, look at its
+  properties and fill them the way its other rows do.
+- Something the user did not ask for is only ever a NEW page, never an edit
+  of an existing one. Say that you added it and where, with its link.
+- Creating and appending need no extra confirmation.
+- Before replacing a body, changing a title or properties, or moving a
+  document: say exactly what will change and wait for the user's yes in
+  this conversation.
+- Before deleting: always ask, naming the document by its title, one at a
+  time. An earlier or general go-ahead does not count. Never delete in
+  bulk; `--with-children` only when the user agreed to lose the sub-pages
+  too.
+- Never try to get around a refusal from the hub (a wrong `--expect-title`,
+  a changed body version, a read-only account, a missing scope): read
+  again and report it.
+- Replace a body only when `kb body` says `"editable": true`, from its
+  `markdown`, passing its `version`. Bodies are the same Notion-flavored
+  Markdown as task bodies.
+- Database schemas, the list of sources and bulk deletes are not yours to
+  change: the hub offers no way to, and the user does them in Notion.
 
 ## Checking tasks against notes
 
@@ -188,6 +227,7 @@ need updating or are out of date:
 | handed an inbox item off to you | `atrium inbox get <id>`, then `atrium inbox complete <id>` with the changes in its comment, or `atrium inbox return` |
 | asks you to process a meeting note | one `atrium inbox add ... --source-key note:<note_id> --quote "..."` per action, then `atrium inbox complete <id>` with no changes |
 | wants background on a project, or what was decided | `atrium kb sources`, `atrium kb search`, then `atrium kb get <id>` |
+| asks you to record a decision, a plan or notes in the knowledge base | `atrium kb sources` for the right Purpose, then `atrium kb new` (edits and deletes: ask first) |
 | is about to design or decide something in a project | `atrium kb search` for earlier decisions and plans first |
 | asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
 | asks you to schedule, move or cancel something | `atrium calendars` for the calendar, then `atrium meetings create`, `update` or `delete` |
@@ -296,4 +336,4 @@ need updating or are out of date:
 - Don't paste task lists wholesale; summarise what matters for the question.
 - If `atrium` is not installed but an `atrium` MCP server is connected, its
   tools do the same (`today`, `list_tasks`, `create_task`, `inbox_add`,
-  `inbox_complete`, ...).
+  `inbox_complete`, `create_knowledge_page`, ...).

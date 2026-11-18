@@ -14,7 +14,7 @@ pipeline instead of making one MCP call per step ([ADR 0012](../adr/0012-connect
 | Track | M4 (API) |
 | Decisions | [0010](../adr/0010-api-access-and-mcp.md) tokens and scopes, [0012](../adr/0012-connection-layer-and-code-mode.md) connection layer, API as the contract, [0037](../adr/0037-every-task-has-a-status.md) every task has a status |
 | Talks to | the hub's `/v1` API, with a token from an env var |
-| Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, the Inbox, search, meetings and events |
+| Status | Done: every operation through `atrium call`, shortcuts for tasks, projects, the Inbox, search, knowledge writes (`kb`), meetings and events |
 
 ## How it fits
 
@@ -181,6 +181,12 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium kb sources [--format table]` | `knowledge.sources`: id, state, documents, last crawl, purpose |
 | `atrium kb refresh [--source <id or name> \| --document <document>]` | `knowledge.refresh` |
 | (`kb` filters: `--project --source <id or name>… --under <path or document> --where Name=Value… --parent <document> --top-level --kind page\|row --database <id> --include-archived`) | `--source` and `--where` repeat; table `id`s go back into `kb get`, `--under` and `--parent` |
+| `atrium kb new --under <source \| document \| database> --title ... [--body \| --body-file -] [--set Name=Value ... --unset Name] [--idempotency-key]` | `knowledge.create` (safe): a page under a source or document, or a row with properties by name |
+| `atrium kb append <document> (--body \| --body-file -) [--idempotency-key]` | `knowledge.append` (safe): Markdown at the end of the body |
+| `atrium kb body <document> [--markdown]` | `knowledge.body`: the body for editing, `editable` and its `version` |
+| `atrium kb edit <document> --expect-title ... [--title --set --unset \| --body-file - --body-version]` | `knowledge.update` (risky: ask the user first) |
+| `atrium kb move <document> --under <page source \| document> --expect-title ...` | `knowledge.move` (risky: ask the user first) |
+| `atrium kb delete <document> --expect-title ... [--with-children]` | `knowledge.delete` (destructive: ask every time): to Notion's trash |
 | `atrium meetings list [--from --to \| --days N --account --project --kind --calendar --text --include-archived --limit]` | `meetings.list` |
 | `atrium meetings get <ref>` | `meetings.get` |
 | `atrium meetings create --title ... --calendar <ref> (--start <rfc3339> [--end] \| --date [--end-date]) [--timezone --kind --project --attendee --location --body \| --body-file - --idempotency-key]` | `meetings.create` |
