@@ -72,6 +72,8 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 - [x] AI router: Qwen over tailnet → cloud fallback (ChatGPT subscription via Codex, or OpenAI API); structured output; prompt templates in the repo (ADR 0008)
 - [x] Knowledge base core: document model, ingestion interface (any source can push docs), chunking, FTS5 + `sqlite-vec`, embeddings provider (Qwen3-Embedding-0.6B on the Mac/PC, ADR 0008)
 - [x] First ingestion source: the Notion project pages, every account (`atrium-hub kb ingest|search|stats`)
+- [x] Search eval: `kb-dev eval` on an invented corpus (ADRs, some superseded; plans; notes), recall@k and MRR, keyword-only and hybrid, gated by thresholds ([page](components/ai-kb.md#search-eval))
+- [ ] VPS embedder, tier 3 of ADR 0008: provisioning and runbook ready (`deploy/provision-embedder.sh`, [runbook](deploy.md#vps-embedder-tier-3)); switch it on
 - [x] Jobs: `guess_task_properties(selection, context, source_app)` → project, database, assignee, priority, due, title
 - [ ] Eval set built from real captures (harness + 14 invented cases done; add real, anonymised captures)
 

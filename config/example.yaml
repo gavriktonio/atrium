@@ -121,11 +121,14 @@ kb:
       kind: ollama
       url: http://desktop-pc:11434
       model: qwen3-embedding:0.6b
-    # Later: llama.cpp on the VPS, or a cloud host of the same model.
-    # - name: vps
-    #   kind: openai
-    #   url: http://127.0.0.1:8090/v1
-    #   model: qwen3-embedding-0.6b
+    # Last resort: llama.cpp on the VPS, CPU only, loopback only. Install it
+    # with deploy/provision-embedder.sh (docs/deploy.md#vps-embedder-tier-3).
+    # Without the service the hub just skips this entry.
+    - name: vps
+      kind: openai
+      url: http://127.0.0.1:8090/v1
+      model: qwen3-embedding-0.6b
+    # Or a cloud host of the same model (tier 4):
     # - name: deepinfra
     #   kind: openai
     #   url: https://api.deepinfra.com/v1/openai

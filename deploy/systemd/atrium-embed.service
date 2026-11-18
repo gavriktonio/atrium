@@ -1,0 +1,78 @@
+# Atrium's VPS embedder: tier 3 of ADR 0008. llama.cpp's llama-server serves
+# Qwen3-Embedding-0.6B (Q8_0, the same file as Ollama's qwen3-embedding:0.6b)
+# on loopback only, for the hub's `kb.embedders` entry `kind: openai`.
+# Opt-in: installed by deploy/provision-embedder.sh, not by provision.sh.
+# Check the sandbox with: systemd-analyze security atrium-embed
+[Unit]
+Description=atrium embedder (llama.cpp, Qwen3-Embedding-0.6B)
+Documentation=https://github.com/gavriktonio/atrium/blob/main/docs/deploy.md#vps-embedder-tier-3
+After=network.target
+StartLimitIntervalSec=0
+ConditionPathExists=/opt/atrium-embed/llama/llama-server
+ConditionPathExists=/opt/atrium-embed/models/Qwen3-Embedding-0.6B-Q8_0.gguf
+
+[Service]
+Type=exec
+# A transient unprivileged user; the service owns no files and writes nothing.
+DynamicUser=yes
+WorkingDirectory=/opt/atrium-embed
+# --pooling last and the GGUF's add_eos_token match how Ollama embeds with
+# this file. -c/-b/-ub 4096: a chunk (at most ~800 estimated tokens, plus its
+# title) fits in one batch with room to spare; longer inputs are refused,
+# not truncated. One slot, two threads: the box has 2 vCPUs.
+ExecStart=/opt/atrium-embed/llama/llama-server \
+    --model /opt/atrium-embed/models/Qwen3-Embedding-0.6B-Q8_0.gguf \
+    --embedding --pooling last \
+    --host 127.0.0.1 --port 8090 \
+    --ctx-size 4096 --batch-size 4096 --ubatch-size 4096 \
+    --parallel 1 --threads 2 --threads-batch 2 \
+    --no-webui
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=20s
+UMask=0077
+
+# Resources: the VPS has 2 vCPUs and 3.6 GiB and is shared with Hermes and
+# the hub. About 1.1 GiB in use with the model loaded (mmap'd weights count).
+MemoryHigh=1200M
+MemoryMax=1536M
+MemorySwapMax=0
+TasksMax=32
+CPUQuota=150%
+CPUWeight=20
+Nice=10
+IOSchedulingClass=idle
+
+# Sandboxing. Loopback only: it can neither be reached from the tailnet nor
+# download anything.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

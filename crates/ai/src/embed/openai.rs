@@ -8,7 +8,11 @@ use super::fit;
 use crate::Embedder;
 use crate::util::{http_err, provider_err, trim_url};
 
-const BATCH: usize = 64;
+/// Inputs per request. A CPU llama.cpp server (the VPS tier, ADR 0008)
+/// embeds a few hundred tokens a second, so 16 chunks of up to ~800 tokens
+/// stay well inside the request timeout; cloud hosts take more, but gain
+/// little from it.
+const BATCH: usize = 16;
 
 /// Any OpenAI-compatible `POST {base_url}/embeddings`: OpenAI itself,
 /// cloud hosts of open models, or a llama.cpp server on the VPS.
@@ -117,5 +121,101 @@ impl Embedder for OpenAiEmbedder {
         let q = format!("{}{text}", self.query_instruction.as_deref().unwrap_or(""));
         let mut v = self.embed_batch(&[q]).await?;
         Ok(v.pop().expect("one embedding"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// A one-thread HTTP server speaking llama-server's `/v1/embeddings`
+    /// (rows returned in reverse order, unnormalised). Records each request
+    /// line and body.
+    /// Request line and JSON body of each request.
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn fake_server(dims: usize) -> (String, Seen) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let n = body["input"].as_array().unwrap().len();
+                let data: Vec<Value> = (0..n)
+                    .rev()
+                    .map(|i| {
+                        let mut v = vec![0.0f32; dims];
+                        v[i % dims] = 2.0;
+                        json!({"object": "embedding", "index": i, "embedding": v})
+                    })
+                    .collect();
+                let reply = json!({"object": "list", "model": "m", "data": data,
+                                   "usage": {"prompt_tokens": 1, "total_tokens": 1}})
+                .to_string();
+                log.lock()
+                    .unwrap()
+                    .push((request_line.trim().to_string(), body));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn speaks_llama_server_embeddings_in_small_batches() {
+        let (url, seen) = fake_server(8);
+        let e = OpenAiEmbedder::new("vps", &url, "qwen3-embedding-0.6b", None, "s@4", 4)
+            .with_query_instruction(Some("Q: "));
+        let texts: Vec<String> = (0..40).map(|i| format!("chunk {i}")).collect();
+        let v = e.embed(&texts).await.unwrap();
+        assert_eq!(v.len(), 40);
+        // Rows are put back in input order, truncated and normalised.
+        assert_eq!(v[1], vec![0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(v[17], vec![0.0, 1.0, 0.0, 0.0]);
+        let q = e.embed_query("where").await.unwrap();
+        assert_eq!(q, vec![1.0, 0.0, 0.0, 0.0]);
+
+        let seen = seen.lock().unwrap();
+        let sizes: Vec<usize> = seen
+            .iter()
+            .map(|(_, b)| b["input"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(sizes, vec![16, 16, 8, 1]);
+        assert!(
+            seen.iter()
+                .all(|(line, _)| line == "POST /v1/embeddings HTTP/1.1")
+        );
+        assert_eq!(seen[0].1["encoding_format"], "float");
+        assert_eq!(seen[0].1["input"][0], "chunk 0");
+        // Documents go in bare; only queries get the instruction.
+        assert_eq!(seen[3].1["input"][0], "Q: where");
     }
 }

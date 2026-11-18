@@ -51,6 +51,17 @@ Status: Accepted (2026-11-08). Amends [0003](0003-ai-policy.md).
   backfill re-embeds every chunk into it. The old space's vectors stay
   until removed, so switching back is cheap.
 
+### Amendment (2026-11-18): tier 3
+- Tier 3 is ready to switch on but not running: `deploy/provision-embedder.sh`
+  and the [runbook](../deploy.md#vps-embedder-tier-3). Tiers 1–3 now use
+  the identical Q8_0 GGUF file (Ollama's `qwen3-embedding:0.6b` is
+  byte-for-byte Qwen's published Q8_0). Ollama and llama.cpp vectors for
+  the same text agree to a cosine similarity of about 0.9995.
+- Unlike Ollama, llama-server refuses an input longer than its context
+  instead of truncating it. The VPS server is sized at 4096 tokens, well
+  above a chunk. The `openai` kind now sends 16 inputs per request (was
+  64), so a CPU server answers within the request timeout.
+
 ## Consequences
 - No API key is needed to run Atrium's AI today.
 - The VPS can embed without the Mac once tier 3 or 4 is set up.

@@ -25,6 +25,8 @@ VPS `hermes-live`. The decisions behind it are in
 | `/usr/local/sbin/atrium-install-release` | `root 0755` | install / rollback / check helper |
 | `/etc/systemd/system/atrium-hub.service` | | the service |
 | `/etc/systemd/system/atrium-backup.{service,timer}` | | nightly backup at 03:30 (±15 min) |
+| `/opt/atrium-embed/` | `root:root 0755` | optional VPS embedder: llama.cpp release and weights ([below](#vps-embedder-tier-3)) |
+| `/etc/systemd/system/atrium-embed.service` | | optional: llama-server on `127.0.0.1:8090` |
 
 The hub listens on the VPS tailnet IP, port 7410, e.g. `http://hermes-live:7410/health`
 from any tailnet device. It refuses to start on `0.0.0.0`, `::` or any address
@@ -375,6 +377,103 @@ as `antons-macbook-pro`. The tailnet policy has a grant from
 `tag:hermes-server` to the Mac on `tcp:11434` only. While the Mac sleeps
 or the app is closed, captures arrive without guesses and email waits.
 
+## VPS embedder (tier 3)
+
+Without it, the hub embeds search queries only while the Mac or the PC is
+awake; otherwise search quietly becomes keyword-only. The VPS embedder is
+tier 3 of [ADR 0008](adr/0008-subscription-fallback-and-portable-embeddings.md):
+llama.cpp's `llama-server` on the CPU, serving the same Qwen3-Embedding-0.6B
+file in the same space (`qwen3-embedding-0.6b@1024`). It is optional and
+**not installed** until you run the steps below.
+
+| | |
+|---|---|
+| Script | [`deploy/provision-embedder.sh`](../deploy/provision-embedder.sh) (opt-in; `provision.sh` does not run it) |
+| Unit | [`deploy/systemd/atrium-embed.service`](../deploy/systemd/atrium-embed.service) |
+| llama.cpp | release `b12063`, `llama-b12063-bin-ubuntu-x64.tar.gz`, SHA-256 `b57e6b6d…0ab4a76` (GitHub's asset digest) |
+| Weights | `Qwen/Qwen3-Embedding-0.6B-GGUF` at commit `370f27d7`, `Qwen3-Embedding-0.6B-Q8_0.gguf`, SHA-256 `06507c7b…ce439` (Hugging Face's LFS oid; the same bytes as Ollama's `qwen3-embedding:0.6b`) |
+| Listens | `127.0.0.1:8090`, `/v1/embeddings` (OpenAI-compatible), no key; `IPAddressDeny=any` except localhost |
+| Runs as | a transient unprivileged user (`DynamicUser=yes`), read-only filesystem, no capabilities |
+| Limits | `MemoryHigh=1200M`, `MemoryMax=1536M`, `CPUQuota=150%`, `CPUWeight=20`, `Nice=10`; about 1.1 GiB in use with the model loaded |
+
+How it fits the other tiers:
+
+- The script checks both downloads against the pinned SHA-256 sums before
+  installing anything, and re-checks the weights on every run.
+- `--pooling last`, plus the end-of-text token that the GGUF tells both
+  llama.cpp and Ollama to append, is how Qwen3-Embedding is meant to be
+  pooled. The hub adds the query instruction itself, for every tier alike.
+  Checked on 2026-11-18: the same texts embedded by this build (CPU,
+  x86-64, under the unit's sandbox) and by the Mac's Ollama had cosine
+  similarity 0.9994 to 0.9997. On the [search eval](components/ai-kb.md#search-eval),
+  the same release on the Mac's CPU gave the same recall@5 as Ollama (0.875)
+  and MRR 0.747 against 0.742.
+- Unlike Ollama, llama-server does not truncate: an input longer than
+  4096 tokens is refused. Chunks are at most about 800 estimated tokens,
+  so this only matters for unusual text.
+- It is slow next to the Mac: a few hundred tokens a second. Queries take
+  well under a second. A backfill that falls through to it (Mac and PC
+  both off) takes minutes per hundred chunks, and searches made meanwhile
+  wait for the current batch.
+
+### Switch it on
+
+From the Mac, in the repo:
+
+1. Check the box: memory, the port and the one library the CPU build needs
+   beyond the base system (OpenMP):
+
+   ```sh
+   ssh hermes-live 'free -m; ss -ltnp "sport = :8090"; dpkg -s libgomp1 | grep Status'
+   ```
+
+   You need about 1.5 GiB free. If `libgomp1` is not installed:
+   `ssh -t hermes-live sudo apt-get install -y libgomp1`.
+2. Install and start the service (it downloads about 660 MB):
+
+   ```sh
+   tmp=$(ssh hermes-live 'mktemp -d /tmp/atrium-embed.XXXXXX')
+   scp -q -r deploy/provision-embedder.sh deploy/systemd hermes-live:"$tmp"/
+   ssh -t hermes-live "sudo bash $tmp/provision-embedder.sh; rm -rf $tmp"
+   ```
+
+   It ends with `embedder up: 1024 dimensions on 127.0.0.1:8090`.
+3. Add it as the **last** entry of `kb.embedders` in
+   `/etc/atrium/hub.yaml` (`ssh -t hermes-live sudoedit /etc/atrium/hub.yaml`),
+   exactly as in [`config/example.yaml`](../config/example.yaml):
+
+   ```yaml
+       - name: vps
+         kind: openai
+         url: http://127.0.0.1:8090/v1
+         model: qwen3-embedding-0.6b
+   ```
+
+4. Restart the hub and search (as `atrium`, see
+   [Running hub commands](#running-hub-commands-on-the-vps)):
+
+   ```sh
+   ssh hermes-live sudo systemctl restart atrium-hub
+   # then: atrium-hub --config /etc/atrium/hub.yaml kb search "<a query>"
+   ```
+
+   With the Mac and the PC asleep, the output shows `embedder #0 failed`
+   and `embedder #1 failed` but no `kb: vector search skipped`: the VPS
+   answered.
+
+Check it any time with `ssh hermes-live systemctl status atrium-embed` and
+`ssh hermes-live curl -s 127.0.0.1:8090/health`.
+
+### Update, switch off, remove
+
+- **Update llama.cpp**: set `LLAMA_TAG` and `LLAMA_SHA256` in the script
+  (the sum is the release asset's digest:
+  `gh api repos/ggml-org/llama.cpp/releases/tags/<tag> --jq '.assets[] | select(.name | endswith("bin-ubuntu-x64.tar.gz")) | .digest'`),
+  run the eval against it, and re-run step 2. The old release is removed.
+- **Switch off**: remove the `vps` entry from `hub.yaml`, restart the hub,
+  then `sudo systemctl disable --now atrium-embed`.
+- **Remove**: also `sudo rm -rf /opt/atrium-embed /etc/systemd/system/atrium-embed.service && sudo systemctl daemon-reload`.
+
 ## Clients, tokens and background jobs (M4)
 
 Each client gets its own token with scopes ([ADR 0010](adr/0010-api-access-and-mcp.md),
@@ -603,6 +702,12 @@ Toggl entries are mirrored into three Notion databases
   in `/etc/atrium/hub.yaml` (`tailscale ip -4`).
 - **Killed with `oom-kill`**: it hit `MemoryMax=256M`. Look at
   `systemctl status atrium-hub` for peak memory before raising it.
+- **`atrium-embed` is killed with `oom-kill`** or restarts: it hit
+  `MemoryMax=1536M`. `systemctl status atrium-embed` shows peak memory;
+  lower `--ctx-size`/`--ubatch-size` in the unit (and re-run the script)
+  rather than raising the limit on the shared box.
+- **The embedder answers `exceeds the available context size`**: an input
+  was longer than 4096 tokens. The batch falls through to the next tier.
 - **`Operation not permitted` from a syscall**: the `SystemCallFilter`
   blocked it. Find it with `journalctl -k | grep -i audit` and widen the filter
   in `deploy/systemd/atrium-hub.service`.

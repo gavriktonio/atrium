@@ -1,0 +1,186 @@
+{
+  "about": "Search eval for kb-dev eval. Invented corpus in corpus/: three made-up projects, document id = <project>/<kind>/<file stem>. `expect`: documents that must be in the top k. `below`: superseded documents that must rank below the best expected one (or not come back). `thresholds`: minimum recall@k and MRR per mode (`keyword`, or an embedding space id); modes not listed are reported but not gated.",
+  "k": 5,
+  "thresholds": {
+    "keyword": { "recall": 0.65, "mrr": 0.6 },
+    "qwen3-embedding-0.6b@1024": { "recall": 0.85, "mrr": 0.7 }
+  },
+  "cases": [
+    {
+      "id": "harbor-why-postgres",
+      "kind": "superseded",
+      "query": "why did the photo metadata index move away from the embedded database",
+      "expect": ["harbor/adr/0005-move-metadata-to-postgres"],
+      "below": ["harbor/adr/0002-metadata-database"]
+    },
+    {
+      "id": "harbor-second-copy",
+      "kind": "semantic",
+      "query": "if our home is destroyed, is there a copy of the pictures somewhere else",
+      "expect": ["harbor/adr/0004-offsite-backups"]
+    },
+    {
+      "id": "harbor-previews",
+      "kind": "semantic",
+      "query": "how do we make small preview pictures quickly",
+      "expect": ["harbor/adr/0003-thumbnail-pipeline"]
+    },
+    {
+      "id": "harbor-hb-417",
+      "kind": "exact",
+      "query": "HB-417",
+      "expect": ["harbor/notes/2026-10-import-stalls"]
+    },
+    {
+      "id": "harbor-faces",
+      "kind": "semantic",
+      "query": "privacy when recognising people in the pictures",
+      "expect": ["harbor/adr/0006-face-grouping"]
+    },
+    {
+      "id": "harbor-ambitions",
+      "kind": "semantic",
+      "query": "what should the family picture collection become next year",
+      "expect": ["harbor/plans/roadmap-2027"]
+    },
+    {
+      "id": "harbor-practice-recovery",
+      "kind": "semantic",
+      "query": "have we ever practised getting files back after a disaster",
+      "expect": ["harbor/notes/restore-drill"]
+    },
+    {
+      "id": "harbor-sqlite-busy",
+      "kind": "exact",
+      "query": "SQLITE_BUSY",
+      "expect": ["harbor/adr/0005-move-metadata-to-postgres"]
+    },
+    {
+      "id": "harbor-adr-0005",
+      "kind": "filter",
+      "query": "ADR 0005",
+      "project": "harbor",
+      "expect": ["harbor/adr/0005-move-metadata-to-postgres"]
+    },
+    {
+      "id": "harbor-backups-overview",
+      "kind": "semantic",
+      "query": "where are the archive backups kept and have they been tested",
+      "expect": ["harbor/adr/0004-offsite-backups", "harbor/notes/restore-drill"]
+    },
+    {
+      "id": "trailhead-combine-edits",
+      "kind": "superseded",
+      "query": "how do two phones combine conflicting edits to the same route",
+      "expect": ["trailhead/adr/0004-crdt-sync"],
+      "below": ["trailhead/adr/0002-sync-last-writer-wins"]
+    },
+    {
+      "id": "trailhead-no-signal",
+      "kind": "semantic",
+      "query": "finding the way high up when the phone has no coverage",
+      "expect": ["trailhead/adr/0001-offline-maps"]
+    },
+    {
+      "id": "trailhead-identity",
+      "kind": "semantic",
+      "query": "how do people prove who they are when they open the app",
+      "expect": ["trailhead/adr/0003-passkeys"]
+    },
+    {
+      "id": "trailhead-climb-total",
+      "kind": "semantic",
+      "query": "how accurate is the total climbing for a day's walk",
+      "expect": ["trailhead/adr/0005-elevation-data"]
+    },
+    {
+      "id": "trailhead-trl-88",
+      "kind": "exact",
+      "query": "TRL-88",
+      "expect": ["trailhead/notes/battery-drain"]
+    },
+    {
+      "id": "trailhead-runs-out-of-power",
+      "kind": "semantic",
+      "query": "why does my mobile run out of power on long walks",
+      "expect": ["trailhead/notes/battery-drain"]
+    },
+    {
+      "id": "trailhead-what-hikers-want",
+      "kind": "semantic",
+      "query": "what did people on the trail tell us they need",
+      "expect": ["trailhead/notes/user-interviews"]
+    },
+    {
+      "id": "trailhead-early-access",
+      "kind": "semantic",
+      "query": "who gets to try it before everyone else",
+      "expect": ["trailhead/plans/launch-plan"]
+    },
+    {
+      "id": "trailhead-dream",
+      "kind": "semantic",
+      "query": "long term ambition for the hiking app",
+      "expect": ["trailhead/plans/vision"]
+    },
+    {
+      "id": "trailhead-automerge",
+      "kind": "exact",
+      "query": "Automerge",
+      "expect": ["trailhead/adr/0004-crdt-sync"]
+    },
+    {
+      "id": "trailhead-offline-conflicts",
+      "kind": "filter",
+      "query": "edits made offline in a hut",
+      "project": "trailhead",
+      "sources": ["adr"],
+      "expect": ["trailhead/adr/0004-crdt-sync"],
+      "below": ["trailhead/adr/0002-sync-last-writer-wins"]
+    },
+    {
+      "id": "coinjar-float-drift",
+      "kind": "exact",
+      "query": "floating point rounding in money totals",
+      "expect": ["coinjar/adr/0001-money-in-minor-units"]
+    },
+    {
+      "id": "coinjar-bank-feed",
+      "kind": "superseded",
+      "query": "how do purchases get from the bank into the budget",
+      "expect": ["coinjar/adr/0003-psd2-aggregator"],
+      "below": ["coinjar/adr/0002-csv-statement-import"]
+    },
+    {
+      "id": "coinjar-rule-12",
+      "kind": "exact",
+      "query": "CJ-RULE-12",
+      "expect": ["coinjar/notes/categorisation-rules"]
+    },
+    {
+      "id": "coinjar-what-was-it-for",
+      "kind": "semantic",
+      "query": "how does the app decide what a purchase was for",
+      "expect": ["coinjar/notes/categorisation-rules"]
+    },
+    {
+      "id": "coinjar-accountant",
+      "kind": "semantic",
+      "query": "what paperwork does the accountant want from us every year",
+      "expect": ["coinjar/notes/tax-season"]
+    },
+    {
+      "id": "coinjar-why",
+      "kind": "semantic",
+      "query": "what problem is the money app supposed to solve for us",
+      "expect": ["coinjar/plans/goals"]
+    },
+    {
+      "id": "notes-restore",
+      "kind": "filter",
+      "query": "getting the archive back from offsite snapshots",
+      "sources": ["notes"],
+      "expect": ["harbor/notes/restore-drill"]
+    }
+  ]
+}
