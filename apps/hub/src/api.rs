@@ -203,6 +203,13 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "calendar.status" => on(m, calendar_status),
         "events.stream" => on(m, events),
         "openapi.get" => on(m, openapi),
+        // Knowledge writes (ADR 0040).
+        "knowledge.body" => on(m, knowledge::body),
+        "knowledge.create" => on(m, knowledge::create),
+        "knowledge.append" => on(m, knowledge::append),
+        "knowledge.update" => on(m, knowledge::update),
+        "knowledge.move" => on(m, knowledge::move_document),
+        "knowledge.delete" => on(m, knowledge::delete),
         other => panic!("operation {other} has no handler in api::handler"),
     }
 }

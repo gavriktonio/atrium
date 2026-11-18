@@ -317,6 +317,29 @@ impl Knowledge {
             .collect())
     }
 
+    /// The stored document `reference` names (a document id, a Notion URL
+    /// or a page id) that `scope` may read: the one resolver for reads and
+    /// writes.
+    pub async fn find_stored(
+        &self,
+        reference: &str,
+        scope: &ReadScope,
+    ) -> anyhow::Result<Option<StoredDocument>> {
+        let reference = reference.trim();
+        let mut candidates = vec![reference.to_owned()];
+        if let Some(id) = notion_id(reference) {
+            candidates.extend(self.ingest_kb.documents_for_page(&id).await?);
+        }
+        for c in candidates {
+            if let Some(d) = self.ingest_kb.get_document(&c).await?
+                && scope.allows(d.meta.account.as_deref(), d.project.as_deref())
+            {
+                return Ok(Some(d));
+            }
+        }
+        Ok(None)
+    }
+
     /// The document `reference` names: a document id, a Notion URL or a
     /// page id; `None` when there is none the scope may read. With
     /// `section`, only that heading's section is returned (an error lists
@@ -327,21 +350,9 @@ impl Knowledge {
         section: Option<&str>,
         scope: &ReadScope,
     ) -> anyhow::Result<Option<DocumentView>> {
-        let reference = reference.trim();
-        let mut candidates = vec![reference.to_owned()];
-        if let Some(id) = notion_id(reference) {
-            candidates.extend(self.ingest_kb.documents_for_page(&id).await?);
-        }
-        let mut doc = None;
-        for c in candidates {
-            if let Some(d) = self.ingest_kb.get_document(&c).await?
-                && scope.allows(d.meta.account.as_deref(), d.project.as_deref())
-            {
-                doc = Some(d);
-                break;
-            }
-        }
-        let Some(mut d) = doc else { return Ok(None) };
+        let Some(mut d) = self.find_stored(reference, scope).await? else {
+            return Ok(None);
+        };
         let body = d.body.take().unwrap_or_default();
         let heads = headings(&body);
         let (markdown, section) = match section.map(str::trim).filter(|s| !s.is_empty()) {

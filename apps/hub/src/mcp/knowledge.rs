@@ -2,20 +2,23 @@
 //! [`crate::service::knowledge`]. Each is listed in [`TOOL_OPS`] with its
 //! catalog operation, like the parent module's tools.
 //!
-//! Part 3's write tools go here too: an entry in [`TOOL_OPS`], one in
-//! [`tools`] and an arm in [`call`].
+//! The write tools (part 3) come in three tiers, named in their
+//! descriptions and annotations: their descriptions carry the rule the hub
+//! cannot enforce, to ask the user before the risky and destructive ones.
 
 use atrium_core::knowledge::{
-    KnowledgeFilter, KnowledgeGetQuery, KnowledgeKind, KnowledgeListQuery, KnowledgeSearchQuery,
-    RefreshKnowledgeRequest,
+    AppendKnowledgeRequest, CreateKnowledgeRequest, DeleteKnowledgeQuery, KnowledgeFilter,
+    KnowledgeGetQuery, KnowledgeKind, KnowledgeListQuery, KnowledgeSearchQuery,
+    MoveKnowledgeRequest, RefreshKnowledgeRequest, UpdateKnowledgeRequest,
 };
 use rmcp::model::{CallToolRequestParams, CallToolResult, Tool, ToolAnnotations};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::{args, json_result, read_only, tool};
 use crate::api::Api;
-use crate::service::knowledge as service;
+use crate::service::knowledge::{self as service, write};
 use crate::tokens::Principal;
 
 /// The catalog operation behind each knowledge tool.
@@ -25,6 +28,13 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("list_documents", "knowledge.list"),
     ("list_knowledge_sources", "knowledge.sources"),
     ("refresh_knowledge", "knowledge.refresh"),
+    // Writes, in three tiers (part 3).
+    ("get_knowledge_body", "knowledge.body"),
+    ("create_knowledge_page", "knowledge.create"),
+    ("append_to_knowledge_page", "knowledge.append"),
+    ("update_knowledge_page", "knowledge.update"),
+    ("move_knowledge_page", "knowledge.move"),
+    ("delete_knowledge_page", "knowledge.delete"),
 ];
 
 // The filters are spelled out in both argument structs: serde's `flatten`
@@ -140,6 +150,98 @@ struct RefreshArgs {
     document: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BodyArgs {
+    /// The document: its id (`notion:<account>:<page id>`), Notion URL or
+    /// page id.
+    document: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreatePageArgs {
+    /// Where it goes: a source id from the knowledge sources (a page source
+    /// gets a child page, a database source a row), a document (id, URL or
+    /// page id: a child page of it), or a database inside a source (a row).
+    under: String,
+    /// The page's title.
+    title: String,
+    /// The body, in Notion-flavored Markdown (headings, lists, to-dos,
+    /// tables, `<callout>`, `<toggle>`), as task bodies take it.
+    body: Option<String>,
+    /// For a row: properties by name, filled the way the database's other
+    /// rows fill them. Select/status values must be existing options;
+    /// people are person ids, relations page ids.
+    #[serde(default)]
+    properties: Map<String, Value>,
+    /// Reuse the same key when retrying: nothing is created twice.
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AppendPageArgs {
+    /// The document: its id, Notion URL or page id.
+    document: String,
+    /// Markdown to add at the end of its body.
+    markdown: String,
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdatePageArgs {
+    /// The document: its id, Notion URL or page id.
+    document: String,
+    /// Part of its current title (case-insensitive): nothing changes
+    /// unless the title contains it.
+    expect_title: String,
+    /// A new title.
+    title: Option<String>,
+    /// For a row: properties by name to set (`null` clears one).
+    #[serde(default)]
+    properties: Map<String, Value>,
+    /// Replaces the WHOLE body with this Markdown. Read it first with
+    /// get_knowledge_body and pass its `version` as body_version.
+    body: Option<String>,
+    /// The `version` from get_knowledge_body.
+    body_version: Option<String>,
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MovePageArgs {
+    /// The document to move: its id, Notion URL or page id.
+    document: String,
+    /// The new parent: a page source's id or a document in the same account.
+    under: String,
+    /// Part of the document's current title (case-insensitive).
+    expect_title: String,
+    idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeletePageArgs {
+    /// The document: its id, Notion URL or page id.
+    document: String,
+    /// Part of its current title (case-insensitive).
+    expect_title: String,
+    /// Trash its sub-pages too. Only when the user agreed to lose them.
+    #[serde(default)]
+    with_children: bool,
+    idempotency_key: Option<String>,
+}
+
+fn writes() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(false)
+        .open_world(true)
+}
+
 pub fn tools() -> Vec<Tool> {
     vec![
         tool::<SearchArgs>(
@@ -158,7 +260,8 @@ pub fn tools() -> Vec<Tool> {
             "One knowledge document, whole: its Markdown (or one section), properties, path, \
              source, parent, children and headings. Takes a document id from search_context \
              or list_documents, a Notion URL or a page id. When you cite it to the user, link \
-             its title to its `url`.",
+             its title to its `url`. For reading: before editing a body, read it with \
+             get_knowledge_body, which gives the version update_knowledge_page needs.",
         )
         .with_annotations(read_only()),
         tool::<ListDocumentsArgs>(
@@ -188,6 +291,61 @@ pub fn tools() -> Vec<Tool> {
                 .idempotent(true)
                 .open_world(false),
         ),
+        tool::<BodyArgs>(
+            "get_knowledge_body",
+            "A knowledge document's page body as Markdown, read from Notion now, for editing: \
+             `editable` (whether update_knowledge_page can replace it), `reason` when not, and \
+             the `version` to pass back as body_version. For reading, the knowledge search and \
+             get tools are enough.",
+        )
+        .with_annotations(read_only()),
+        tool::<CreatePageArgs>(
+            "create_knowledge_page",
+            "SAFE. Add a new page to the user's knowledge base in Notion: under a source, under \
+             a document, or as a row of a database in it. Write when the user asks, or to record \
+             what the work produced and the user wanted kept (a decision, a plan). Read the \
+             source's Purpose first and put it where it belongs; for a database, fill the \
+             properties the way its other rows do. Something the user did not ask for is only \
+             ever a NEW page: tell them you added it and where, with its link. Returns `sent` \
+             (with the document, already searchable), `queued` or `failed`. Reuse \
+             idempotency_key when retrying.",
+        )
+        .with_annotations(writes()),
+        tool::<AppendPageArgs>(
+            "append_to_knowledge_page",
+            "SAFE. Add Markdown at the end of a knowledge document's body; nothing already there \
+             changes. Only for documents the user asked you to add to. Returns `sent`, `queued` \
+             or `failed` (a `failed` append may still have landed: read the body before trying \
+             again).",
+        )
+        .with_annotations(writes()),
+        tool::<UpdatePageArgs>(
+            "update_knowledge_page",
+            "RISKY: ask first. Replace a knowledge document's whole body, change its title or a \
+             row's properties. Before calling, tell the user exactly what will change and wait \
+             for their yes in this conversation. Never use it on a page the user did not ask you \
+             to change. Needs expect_title; a body replacement needs body_version from \
+             get_knowledge_body and is refused if the page changed since. If the hub refuses (a \
+             wrong title, a changed version, a read-only account), read again and report; do not \
+             work around it.",
+        )
+        .with_annotations(writes().destructive(true).idempotent(true)),
+        tool::<MovePageArgs>(
+            "move_knowledge_page",
+            "RISKY: ask first. Move a knowledge page under another page of the knowledge base \
+             (same account). Tell the user where it will go and wait for their yes in this \
+             conversation. Needs expect_title. Rows stay in their database.",
+        )
+        .with_annotations(writes().idempotent(true)),
+        tool::<DeletePageArgs>(
+            "delete_knowledge_page",
+            "DESTRUCTIVE: always ask. Move ONE knowledge document to Notion's trash (it can be \
+             restored there). Every time, ask the user by the document's title and wait for \
+             their yes in this conversation; an earlier or general go-ahead does not count, and \
+             never delete several at once. Needs expect_title. Refused for a source's root, and \
+             for a document with sub-pages unless with_children (ask about those too).",
+        )
+        .with_annotations(writes().destructive(true).idempotent(true)),
     ]
 }
 
@@ -197,6 +355,78 @@ pub async fn call(
     p: &Principal,
     req: &CallToolRequestParams,
 ) -> Option<Result<CallToolResult, String>> {
+    // Writes: each arm answers the whole result.
+    let written = match req.name.as_ref() {
+        "get_knowledge_body" => Some(match args::<BodyArgs>(req) {
+            Ok(a) => Ok(json_result(write::body(api, p, &a.document).await)),
+            Err(e) => Err(e),
+        }),
+        "create_knowledge_page" => Some(match args::<CreatePageArgs>(req) {
+            Ok(a) => {
+                let r = CreateKnowledgeRequest {
+                    under: a.under,
+                    title: a.title,
+                    body: a.body,
+                    properties: a.properties,
+                    idempotency_key: a.idempotency_key,
+                };
+                Ok(json_result(write::create(api, p, r).await))
+            }
+            Err(e) => Err(e),
+        }),
+        "append_to_knowledge_page" => Some(match args::<AppendPageArgs>(req) {
+            Ok(a) => {
+                let r = AppendKnowledgeRequest {
+                    markdown: a.markdown,
+                    idempotency_key: a.idempotency_key,
+                };
+                Ok(json_result(write::append(api, p, &a.document, r).await))
+            }
+            Err(e) => Err(e),
+        }),
+        "update_knowledge_page" => Some(match args::<UpdatePageArgs>(req) {
+            Ok(a) => {
+                let r = UpdateKnowledgeRequest {
+                    expect_title: a.expect_title,
+                    title: a.title,
+                    properties: a.properties,
+                    body: a.body,
+                    body_version: a.body_version,
+                    idempotency_key: a.idempotency_key,
+                };
+                Ok(json_result(write::update(api, p, &a.document, r).await))
+            }
+            Err(e) => Err(e),
+        }),
+        "move_knowledge_page" => Some(match args::<MovePageArgs>(req) {
+            Ok(a) => {
+                let r = MoveKnowledgeRequest {
+                    under: a.under,
+                    expect_title: a.expect_title,
+                    idempotency_key: a.idempotency_key,
+                };
+                Ok(json_result(
+                    write::move_document(api, p, &a.document, r).await,
+                ))
+            }
+            Err(e) => Err(e),
+        }),
+        "delete_knowledge_page" => Some(match args::<DeletePageArgs>(req) {
+            Ok(a) => {
+                let q = DeleteKnowledgeQuery {
+                    expect_title: a.expect_title,
+                    with_children: a.with_children,
+                    idempotency_key: a.idempotency_key,
+                };
+                Ok(json_result(write::delete(api, p, &a.document, q).await))
+            }
+            Err(e) => Err(e),
+        }),
+        _ => None,
+    };
+    if written.is_some() {
+        return written;
+    }
     Some(Ok(match req.name.as_ref() {
         "search_context" => {
             let a: SearchArgs = match args(req) {

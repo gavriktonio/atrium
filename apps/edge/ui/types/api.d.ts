@@ -565,7 +565,11 @@ export interface paths {
          */
         get: operations["knowledge.list"];
         put?: never;
-        post?: never;
+        /**
+         * Safe: create a knowledge page under a source or a document, or a row in a database of the knowledge base, with a Markdown body and, for rows, properties by name (through the outbox; indexed at once)
+         * @description Scope: `knowledge:write:<account>`. Effect: external.
+         */
+        post: operations["knowledge.create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -580,12 +584,80 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings
+         * One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings. For reading; before editing a body, read it with knowledge.body
          * @description Scope: `search`. Effect: read.
          */
         get: operations["knowledge.get"];
         put?: never;
         post?: never;
+        /**
+         * Destructive, ask the user every time: move one knowledge document to Notion's trash (restorable); needs expect_title, refused for a source's root and, without with_children, for a document with sub-pages (through the outbox)
+         * @description Scope: `knowledge:write:<account>`. Effect: external.
+         */
+        delete: operations["knowledge.delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Risky, only after the user said yes: replace a knowledge document's body (with the version knowledge.body gave), change its title or a row's properties; needs expect_title (through the outbox)
+         * @description Scope: `knowledge:write:<account>`. Effect: external.
+         */
+        patch: operations["knowledge.update"];
+        trace?: never;
+    };
+    "/v1/knowledge/documents/{document}/append": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Safe: add Markdown at the end of a knowledge document's body; nothing is lost (through the outbox)
+         * @description Scope: `knowledge:write:<account>`. Effect: external.
+         */
+        post: operations["knowledge.append"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge/documents/{document}/body": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A knowledge document's page body as Markdown, read from Notion now, for editing: whether it can be replaced, and the version to pass back
+         * @description Scope: `search`. Effect: read.
+         */
+        get: operations["knowledge.body"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge/documents/{document}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Risky, only after the user said yes: move a knowledge page under another page of the knowledge base; needs expect_title (through the outbox)
+         * @description Scope: `knowledge:write:<account>`. Effect: external.
+         */
+        post: operations["knowledge.move"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1161,6 +1233,12 @@ export interface components {
         ApiError: {
             error: string;
         };
+        /** @description `knowledge.append`: Markdown added at the end of a body. */
+        AppendKnowledgeRequest: {
+            /** @default null */
+            idempotency_key: string | null;
+            markdown: string;
+        };
         /** @description How Apple Mail categorised a message on the Mac (work mail). */
         AppleCategory: {
             /**
@@ -1304,6 +1382,36 @@ export interface components {
             account: string;
             connector: string;
             container_id: string;
+        };
+        /** @description `knowledge.create`: a new page or row. */
+        CreateKnowledgeRequest: {
+            /**
+             * @description The page body, in the Notion-flavored Markdown task bodies use.
+             * @default null
+             */
+            body: string | null;
+            /**
+             * @description Reuse the same key when retrying: nothing is created twice.
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * @description For a row: properties by name, as its other rows have them. Select
+             *     and status values must be existing options; people are person ids,
+             *     relations page ids; `null` leaves one empty.
+             * @default {}
+             */
+            properties: {
+                [key: string]: unknown;
+            };
+            title: string;
+            /**
+             * @description Where it goes: a knowledge source id (from the sources listing; a
+             *     page source gets a child page, a database source a row), a
+             *     knowledge document (its id, Notion URL or page id: a child page),
+             *     or a database inside a source (its id or URL: a row).
+             */
+            under: string;
         };
         /**
          * @description A new calendar entry, written through the outbox. Give `start` (and
@@ -2010,6 +2118,24 @@ export interface components {
          */
         ItemKind2: "task" | "reply" | "meeting" | "task_change";
         ItemState: "dismissed" | "ready" | "processing" | "done";
+        /**
+         * @description A knowledge document's body for editing (`knowledge.body`), as
+         *     `tasks.body` gives a task's.
+         */
+        KnowledgeBody: {
+            document_id: string;
+            /** @description Whether `knowledge.update` can replace it without losing content. */
+            editable: boolean;
+            /** @description The body as Markdown, read from Notion now. */
+            markdown: string;
+            /** @description Why it cannot (sub-pages, synced blocks, a read-only account, ...). */
+            reason?: string | null;
+            title: string;
+            truncated: boolean;
+            url?: string | null;
+            /** @description Pass it back as `body_version` to replace the body. */
+            version: string;
+        };
         /** @description A database a row belongs to. */
         KnowledgeDatabase: {
             id: string;
@@ -2208,6 +2334,15 @@ export interface components {
             sources: components["schemas"]["KnowledgeSource"][];
             /** @description Always false: every source is listed. */
             truncated: boolean;
+        };
+        /** @description What a knowledge write did. */
+        KnowledgeWriteResult: {
+            document?: components["schemas"]["WrittenDocument"] | null;
+            error?: string | null;
+            /** Format: int64 */
+            outbox_id: number;
+            /** @description `sent`, `queued` (the hub keeps retrying) or `failed`. */
+            status: components["schemas"]["WriteStatus"];
         };
         /**
          * @description What an email is: four labels that need the recipient, seven that don't.
@@ -2440,6 +2575,18 @@ export interface components {
             messages: components["schemas"]["MessageItem"][];
             /** @description More messages matched than `limit`. */
             truncated: boolean;
+        };
+        /** @description `knowledge.move`: under another page of the knowledge base. */
+        MoveKnowledgeRequest: {
+            /** @description Part of the document's current title (case-insensitive). */
+            expect_title: string;
+            /** @default null */
+            idempotency_key: string | null;
+            /**
+             * @description The new parent: a page source's id or a knowledge document, in the
+             *     same account.
+             */
+            under: string;
         };
         /** @description A meeting note's two steps; it is done when both are. */
         NoteSteps: {
@@ -3170,6 +3317,35 @@ export interface components {
             /** @description IANA name, e.g. `Europe/Berlin`. */
             timezone: string;
         };
+        /** @description `knowledge.update`: a risky change to one document. */
+        UpdateKnowledgeRequest: {
+            /**
+             * @description Replaces the whole body with this Markdown. Needs `body_version`.
+             * @default null
+             */
+            body: string | null;
+            /**
+             * @description The `version` `knowledge.body` gave: refused if the body changed.
+             * @default null
+             */
+            body_version: string | null;
+            /**
+             * @description Part of the document's current title (case-insensitive): nothing
+             *     changes unless it matches.
+             */
+            expect_title: string;
+            /** @default null */
+            idempotency_key: string | null;
+            /**
+             * @description For a row: properties by name (`null` clears one), as in create.
+             * @default {}
+             */
+            properties: {
+                [key: string]: unknown;
+            };
+            /** @default null */
+            title: string | null;
+        };
         /**
          * @description Changes to a calendar entry. Absent fields stay as they are. Moving it
          *     takes `start` (and `end`), or `date` (and `end_date`) to make it all-day;
@@ -3349,6 +3525,17 @@ export interface components {
             task?: components["schemas"]["TaskItem"] | null;
         };
         WriteStatus: "sent" | "queued" | "failed";
+        /** @description The document a write touched. */
+        WrittenDocument: {
+            /** @description Its knowledge document id (`notion:<account>:<page id>`). */
+            id: string;
+            /** @description Whether it is in the index (searchable) now. */
+            indexed: boolean;
+            /** @description Breadcrumb from its source's root, once indexed. */
+            path: string[];
+            title: string;
+            url?: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -4403,6 +4590,39 @@ export interface operations {
             };
         };
     };
+    "knowledge.create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateKnowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     "knowledge.get": {
         parameters: {
             query?: {
@@ -4428,6 +4648,187 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KnowledgeDocument"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.delete": {
+        parameters: {
+            query: {
+                /** @description Part of the document's current title (case-insensitive). */
+                expect_title: string;
+                idempotency_key?: string;
+                /**
+                 * @description Trash its sub-pages with it; without this, a document with
+                 *     sub-pages is refused.
+                 */
+                with_children?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id. */
+                document: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id. */
+                document: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateKnowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.append": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id. */
+                document: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppendKnowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.body": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id. */
+                document: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeBody"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "knowledge.move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id. */
+                document: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveKnowledgeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeWriteResult"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

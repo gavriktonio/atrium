@@ -53,6 +53,8 @@ use crate::schema::{Schema, normalize_id, same_id};
 pub mod events;
 mod props;
 
+pub(crate) use props::{encode as encode_property, writable_kind};
+
 /// The most pages Notion takes in one relation write.
 const MAX_RELATION: usize = 100;
 

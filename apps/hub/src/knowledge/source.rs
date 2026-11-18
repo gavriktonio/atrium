@@ -201,6 +201,11 @@ impl NotionKnowledge {
     fn client(&self, account: &str) -> anyhow::Result<&NotionClient> {
         Ok(self.hub.connector().client(account)?)
     }
+
+    /// The hub it reads (and, for [`super::write`], writes) through.
+    pub(crate) fn hub(&self) -> &Arc<crate::notion::Hub> {
+        &self.hub
+    }
 }
 
 #[async_trait]

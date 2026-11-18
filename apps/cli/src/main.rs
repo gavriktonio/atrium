@@ -140,7 +140,8 @@ enum Command {
         limit: Option<usize>,
     },
     /// The knowledge base: search, read and browse documents, list the
-    /// sources, refresh (knowledge.*).
+    /// sources, refresh; write pages and rows (knowledge.*). Safe: new,
+    /// append. Ask the user first: edit, move. Always ask: delete.
     #[command(subcommand)]
     Kb(kb::KbCommand),
     /// Hand tasks off to agents in T3 on any machine with the Atrium app.

@@ -171,6 +171,27 @@ pub fn readable_properties(page: &Page) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
+// ---- Writing (ADR 0040, part 3) ----
+
+/// The Notion payload that sets a knowledge row's property `p` to `value`,
+/// as task properties by name are written: select, multi-select and status
+/// values must name an existing option, people are person ids of the
+/// directory, relations are page ids. Errors name the property and, for
+/// options, list the ones there are.
+pub fn encode_property(
+    account: &str,
+    p: &crate::api::PropertySchema,
+    value: &serde_json::Value,
+    dir: &crate::Directory,
+) -> atrium_core::Result<serde_json::Value> {
+    crate::engine::encode_property(account, p, value, dir)
+}
+
+/// Whether a property of this type can be written by name.
+pub fn writable_property(kind: &crate::api::PropertyKind) -> bool {
+    crate::engine::writable_kind(kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

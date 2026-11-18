@@ -88,7 +88,10 @@ The knowledge base holds the Notion pages and databases the user chose as knowle
 (decisions, plans, notes, project pages): before designing or deciding something in a project, \
 or when asked for background, call `list_knowledge_sources` to see what lives where, \
 `search_context` (with filters) to find documents, and `get_document` to read one whole before \
-relying on a snippet. Cite documents by their title, linked to their `url`.";
+relying on a snippet. Cite documents by their title, linked to their `url`. \
+Writing knowledge: creating a page (`create_knowledge_page`) and appending to one are safe; \
+before replacing a body, renaming, changing properties or moving a page, say what will change \
+and wait for the user's yes; before deleting one, always ask by its title, one page at a time.";
 
 /// The `/mcp` endpoint.
 pub fn service(api: Arc<Api>) -> StreamableHttpService<Server, NeverSessionManager> {
