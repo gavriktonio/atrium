@@ -30,11 +30,11 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, LlmInput, LlmInputRequest,
-    LocalJobsStatus, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
-    MeetingWriteResult, MessageItem, MessageList, MessageListQuery, ProjectInfo, ProjectsQuery,
-    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
-    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
-    WriteResult, WriteStatus,
+    LocalJobsStatus, MachineReport, MachinesResponse, MeetingBody, MeetingItem, MeetingList,
+    MeetingListQuery, MeetingWriteResult, MessageItem, MessageList, MessageListQuery, ProjectInfo,
+    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
+    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
+    UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
@@ -190,6 +190,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "messages.get" => on(m, get_message),
         "meetings.list" => on(m, list_meetings),
         "meetings.get" => on(m, get_meeting),
+        "meetings.body" => on(m, get_meeting_body),
         "meetings.create" => on(m, create_meeting),
         "meetings.update" => on(m, update_meeting),
         "meetings.delete" => on(m, delete_meeting),
@@ -1141,6 +1142,16 @@ async fn get_meeting(
 ) -> ApiResult<MeetingItem> {
     let item = db::blocking(move || service::meetings::get_meeting(&api, &caller, &r)).await?;
     Ok(Json(item))
+}
+
+async fn get_meeting_body(
+    State(api): State<Arc<Api>>,
+    caller: Principal,
+    Path(r): Path<String>,
+) -> ApiResult<MeetingBody> {
+    Ok(Json(
+        service::meetings::get_meeting_body(&api, &caller, &r).await?,
+    ))
 }
 
 async fn list_messages(

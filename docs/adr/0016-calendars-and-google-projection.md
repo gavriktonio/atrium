@@ -5,6 +5,8 @@ and [0012](0012-connection-layer-and-code-mode.md); amends
 [0001](0001-systems-of-record.md) (Google events that live only in Google
 become writable). Amended by [0039](0039-shared-calendars.md): the
 projection is one connection among many, and two-way connections exist.
+Amended by [0041](0041-meeting-bodies.md): Notion entries' page bodies
+are read (`meetings.body`) and written through `meetings.update`.
 
 ## Context
 Meetings and other dated entries live in Notion calendar databases

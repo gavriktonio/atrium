@@ -102,9 +102,16 @@ pub enum BodyEdit {
     },
     /// Adds blocks at the end; works on any body.
     Append { markdown: String },
+    /// Adds blocks at the end of the section under the heading `heading`
+    /// (any level, matched ignoring case and a trailing colon), before the
+    /// next heading of the same or a higher level; inside it when it is a
+    /// toggle heading. Without such a heading, the heading (`##`) and the
+    /// blocks go at the end. A section that already holds the first block
+    /// is left alone, so a retry does not add it twice. Works on any body.
+    AppendUnder { heading: String, markdown: String },
 }
 
-/// A task's page body as Markdown.
+/// A page body (a task's, a calendar entry's) as Markdown.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PageBody {
     pub markdown: String,

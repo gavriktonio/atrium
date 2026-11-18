@@ -210,7 +210,8 @@ REST reach all of them.
 | `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `include_archived`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
 | `list_calendars` | `meetings:read` | none | Calendars: `ref`, name, account, time zone, `writable`, optional `fields`; the projection |
 | `create_meeting` | `meetings:write:<account>` | `title`, `calendar` (a ref), `start`/`end` (RFC 3339 with offset) or `date`/`end_date`, `timezone`, `kind`, `project`, `attendees`, `location`, `body`, `idempotency_key` | Creates an entry the user asked for, through the outbox; nobody is invited |
-| `update_meeting` | `meetings:write:<account>` | `ref`, any of the fields above, `clear_project`, `clear_location` | Changes an entry (not recurring Google events or invitations) |
+| `get_meeting_body` | `meetings:read:<account>` | `ref` | A Notion entry's page body (agenda, notes, the summary) as Markdown, `editable` and its `version`; Google entries have none |
+| `update_meeting` | `meetings:write:<account>` | `ref`, any of the fields above, `clear_project`, `clear_location`, and for a Notion entry `append_body` (with `append_under`, e.g. `Agenda`) or `body` with `body_version` | Changes an entry (not recurring Google events or invitations); `append_under` adds at the end of that section ([ADR 0041](adr/0041-meeting-bodies.md)) |
 | `delete_meeting` | `meetings:write:<account>` | `ref`, `idempotency_key` | Deletes an entry (Notion: to the trash) |
 
 - Dates are `YYYY-MM-DD`. Statuses: `todo`, `in_progress`, `blocked`,

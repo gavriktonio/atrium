@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use atrium_core::api::{
-    CreateMeetingRequest, CreateTaskRequest, FormOptions, HandoffJobState, UpdateMeetingRequest,
-    UpdateTaskRequest,
+    CreateMeetingRequest, CreateTaskRequest, FormOptions, HandoffJobState, MeetingBody,
+    UpdateMeetingRequest, UpdateTaskRequest,
 };
 use atrium_core::inbox::{FeedbackRequest, InboxItem, PushNoteRequest, SkippedEmail, SkippedQuery};
 use atrium_core::suggestion::Action;
@@ -361,6 +361,13 @@ pub fn dash_connection(app: AppHandle) -> Connection {
 pub async fn dash_task_details(app: AppHandle, task_ref: String) -> TaskDetails {
     let dash = state(&app).dash.clone();
     dash.task_details(&task_ref).await
+}
+
+/// A Notion calendar entry's page body, from the hub now.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn dash_meeting_body(app: AppHandle, meeting_ref: String) -> Result<MeetingBody, String> {
+    let dash = state(&app).dash.clone();
+    dash.meeting_body(&meeting_ref).await
 }
 
 /// How projects are shown and the dashboard's display settings.

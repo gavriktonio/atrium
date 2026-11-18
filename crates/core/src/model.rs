@@ -277,6 +277,9 @@ pub struct EventPatch {
     pub attendees: Option<Vec<PersonId>>,
     /// `Some(None)` removes the location.
     pub location: Option<Option<String>>,
+    /// A change to the page body (Notion entries only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<crate::connector::BodyEdit>,
 }
 
 impl EventPatch {

@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use atrium_core::api::{
-    CreateMeetingRequest, CreateTaskRequest, DatabaseInfo, HandoffJobState, HubEvent, TaskBody,
-    TaskItem, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus,
+    CreateMeetingRequest, CreateTaskRequest, DatabaseInfo, HandoffJobState, HubEvent, MeetingBody,
+    TaskBody, TaskItem, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteStatus,
     database_ref, parse_task_ref,
 };
 use atrium_core::capture::{CaptureMethod, CapturePayload};
@@ -753,6 +753,18 @@ impl Dashboard {
             database,
             error: (!errors.is_empty()).then(|| errors.join("; ")),
         }
+    }
+
+    /// A Notion entry's page body for the meeting pane, read from the hub
+    /// now (`meetings.body`).
+    pub async fn meeting_body(&self, meeting_ref: &str) -> Result<MeetingBody, String> {
+        let Some(client) = self.hub.get() else {
+            return Err("Not paired with a hub.".into());
+        };
+        client
+            .meeting_body(meeting_ref)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Shows a task as the hub just answered with it (after a hand-off) in

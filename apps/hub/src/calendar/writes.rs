@@ -673,6 +673,11 @@ impl Calendars {
                     .await?;
                 Some(read(v)?)
             }
+            CalendarWrite::Update { patch, .. } if patch.body.is_some() => {
+                bail!(atrium_core::Error::Mapping(
+                    "a Google event has no page body".into()
+                ))
+            }
             CalendarWrite::Update { event, patch } => {
                 let v = g
                     .client

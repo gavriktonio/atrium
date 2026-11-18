@@ -579,9 +579,18 @@ enum MeetingsCommand {
     },
     /// One entry by its ref.
     Get { meeting_ref: String },
+    /// A Notion entry's page body (agenda, notes) as Markdown, and whether
+    /// it can be replaced (meetings.body).
+    Body {
+        meeting_ref: String,
+        /// Print only the Markdown, for editing and `--body-file`.
+        #[arg(long)]
+        markdown: bool,
+    },
     /// Create an entry the user asked for (written through the outbox).
     Create(MeetingCreateArgs),
-    /// Change an entry's title, time, kind, project, attendees or location.
+    /// Change an entry's title, time, kind, project, attendees, location or
+    /// page body (`--append "- point" --under Agenda` adds to the agenda).
     Update(MeetingUpdateArgs),
     /// Delete an entry (Notion: to the trash).
     Delete {
@@ -670,8 +679,38 @@ struct MeetingUpdateArgs {
     location: Option<String>,
     #[arg(long)]
     clear_location: bool,
+    /// Replace the page body with this Markdown (see `atrium meetings
+    /// body`; Notion entries only).
+    #[arg(long, conflicts_with_all = ["body_file", "append", "append_file"])]
+    body: Option<String>,
+    /// Replace the page body with Markdown from a file (`-` for stdin).
+    #[arg(long, conflicts_with_all = ["append", "append_file"])]
+    body_file: Option<PathBuf>,
+    /// With --body or --body-file: refuse if the body changed since
+    /// `atrium meetings body` gave this version.
+    #[arg(long)]
+    body_version: Option<String>,
+    /// Add this Markdown to the page body: at the end, or under `--under`.
+    #[arg(long, conflicts_with = "append_file")]
+    append: Option<String>,
+    /// Add Markdown from a file (`-` for stdin), like --append.
+    #[arg(long)]
+    append_file: Option<PathBuf>,
+    /// With --append: at the end of the section under this heading (e.g.
+    /// Agenda), made at the end of the page when missing.
+    #[arg(long)]
+    under: Option<String>,
     #[arg(long)]
     idempotency_key: Option<String>,
+}
+
+/// Text from a flag, or from the file another flag names (`-` for stdin).
+fn text_or_file(text: &Option<String>, file: &Option<PathBuf>) -> anyhow::Result<Option<String>> {
+    Ok(match (text, file) {
+        (Some(t), _) => Some(t.clone()),
+        (None, Some(f)) => Some(read_file(f)?),
+        (None, None) => None,
+    })
 }
 
 #[derive(Subcommand)]
@@ -1600,16 +1639,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Tasks(TasksCommand::Update(a)) => {
             let a = *a;
-            let body = match (&a.body, &a.body_file) {
-                (Some(b), _) => Some(b.clone()),
-                (None, Some(f)) => Some(read_file(f)?),
-                (None, None) => None,
-            };
-            let append_body = match (&a.append, &a.append_file) {
-                (Some(b), _) => Some(b.clone()),
-                (None, Some(f)) => Some(read_file(f)?),
-                (None, None) => None,
-            };
+            let body = text_or_file(&a.body, &a.body_file)?;
+            let append_body = text_or_file(&a.append, &a.append_file)?;
             let blocked_by = if a.no_blockers {
                 Some(Vec::new())
             } else if a.add_blocker.is_empty() && a.remove_blocker.is_empty() {
@@ -1839,6 +1870,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Meetings(MeetingsCommand::Get { meeting_ref }) => {
             out.print(&hub.get_meeting(&meeting_ref).await?)?;
         }
+        Command::Meetings(MeetingsCommand::Body {
+            meeting_ref,
+            markdown,
+        }) => {
+            let body = hub.meeting_body(&meeting_ref).await?;
+            if markdown {
+                print!("{}", body.markdown);
+            } else {
+                out.print(&body)?;
+            }
+        }
         Command::Meetings(MeetingsCommand::Create(a)) => {
             out.print(&hub.create_meeting(&meeting_request(a)?).await?)?;
         }
@@ -1856,6 +1898,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 attendees: (a.clear_attendees || !a.attendees.is_empty()).then_some(a.attendees),
                 location: a.location,
                 clear_location: a.clear_location,
+                body: text_or_file(&a.body, &a.body_file)?,
+                body_version: a.body_version,
+                append_body: text_or_file(&a.append, &a.append_file)?,
+                append_under: a.under,
                 idempotency_key: a.idempotency_key,
             };
             out.print(&hub.update_meeting(&a.meeting_ref, &req).await?)?;

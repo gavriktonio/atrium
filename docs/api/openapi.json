@@ -2544,6 +2544,42 @@
         ],
         "type": "object"
       },
+      "MeetingBody": {
+        "description": "A calendar entry's page body (`GET /v1/meetings/{ref}/body`): the\nNotion page's body, in the same Markdown as [`TaskBody`]. Google\nentries have none.",
+        "properties": {
+          "editable": {
+            "description": "Whether `body` in `meetings.update` can replace it. `append_body`\nworks whatever this says, as long as the entry is `writable`.",
+            "type": "boolean"
+          },
+          "markdown": {
+            "description": "The body as Markdown (Notion-flavored, as `tasks.body` returns it).",
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Pass as `body_version` with `body` to refuse the change if the body\nchanged in the meantime.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "markdown",
+          "editable",
+          "version"
+        ],
+        "type": "object"
+      },
       "MeetingItem": {
         "description": "A calendar entry as the meeting routes and MCP tools return it.",
         "properties": {
@@ -4720,6 +4756,22 @@
       "UpdateMeetingRequest": {
         "description": "Changes to a calendar entry. Absent fields stay as they are. Moving it\ntakes `start` (and `end`), or `date` (and `end_date`) to make it all-day;\nan absent end keeps the entry's length.",
         "properties": {
+          "append_body": {
+            "default": null,
+            "description": "Markdown added to the page body: at the end, or under the heading\n`append_under` names.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "append_under": {
+            "default": null,
+            "description": "With `append_body`: add it at the end of the section under this\nheading (e.g. `Agenda`, any level, ignoring case), making the\nheading at the end of the page when there is none. A section that\nalready holds the text's first line is left as it is.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "attendees": {
             "default": null,
             "description": "Replaces the attendees; an empty list removes them all.",
@@ -4728,6 +4780,22 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "body": {
+            "default": null,
+            "description": "Replaces the page body (Markdown, as `meetings.body` returns it;\nNotion entries only). Blocks that did not change are kept.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body_version": {
+            "default": null,
+            "description": "The `version` from `meetings.body`: with `body`, the change is\nrefused if the body changed since.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -6863,12 +6931,57 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Change a calendar entry's title, time, kind, project, attendees or location (through the outbox)",
+        "summary": "Change a calendar entry's title, time, kind, project, attendees, location or (Notion entries) page body: append, under a heading such as Agenda, or replace (through the outbox)",
         "tags": [
           "meetings"
         ],
         "x-atrium-effect": "external",
         "x-atrium-scope": "meetings:write:<account>"
+      }
+    },
+    "/v1/meetings/{ref}/body": {
+      "get": {
+        "description": "Scope: `meetings:read`. Effect: read.",
+        "operationId": "meetings.body",
+        "parameters": [
+          {
+            "description": "A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged.",
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "A Notion calendar entry's page body (agenda, notes) as Markdown, read from Notion now, and whether it can be replaced; Google entries have none",
+        "tags": [
+          "meetings"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "meetings:read"
       }
     },
     "/v1/messages": {

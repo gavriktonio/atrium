@@ -264,6 +264,11 @@ Calendar merges the month views it shows.
   `meetings:read` (an older pairing) gets the views without calendar
   entries; the Calendar says how to grant the scope
   ([calendars](calendar.md#access)).
+- A Notion entry's pane shows its page (`dash_meeting_body`, read from
+  the hub each time the entry changes), read-only, with a box that adds a
+  point at the end of its Agenda section
+  ([ADR 0041](../adr/0041-meeting-bodies.md)). Google entries have no
+  page.
 - Hand off (the pane, `H`, ⌘K, on every device) gives a task to an agent
   in T3 on a machine (`dash_handoff` in `app/src/handoff.rs`, the message
   and branch in `client/src/handoff.rs`). On a desktop the app is a

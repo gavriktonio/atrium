@@ -19,8 +19,8 @@ Google calendar, two-way if they like, or as a subscribe link).
 |---|---|
 | Code | [`connectors/google`](../../connectors/google/) (`atrium-google`), [`connectors/notion/src/engine/events.rs`](../../connectors/notion/src/engine/events.rs), [`series.rs`](../../connectors/notion/src/series.rs), [`recurrence.rs`](../../connectors/notion/src/recurrence.rs) and [`connections.rs`](../../connectors/notion/src/connections.rs) in the Notion connector, [`apps/hub/src/calendar.rs`](../../apps/hub/src/calendar.rs) with [`writes`](../../apps/hub/src/calendar/writes.rs), [`series`](../../apps/hub/src/calendar/series.rs), [`connections`](../../apps/hub/src/calendar/connections.rs) and [`feeds`](../../apps/hub/src/calendar/feeds.rs), [`apps/hub/src/meetings.rs`](../../apps/hub/src/meetings.rs), [`apps/hub/src/service/meetings.rs`](../../apps/hub/src/service/meetings.rs) |
 | Track | M5 (meetings) |
-| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0039](../adr/0039-shared-calendars.md) recurring series and calendar connections |
-| Operations | `meetings.list`, `meetings.get`, `meetings.create`, `meetings.update`, `meetings.delete`, `calendar.status` |
+| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0039](../adr/0039-shared-calendars.md) recurring series and calendar connections, [0041](../adr/0041-meeting-bodies.md) meeting page bodies |
+| Operations | `meetings.list`, `meetings.get`, `meetings.body`, `meetings.create`, `meetings.update`, `meetings.delete`, `calendar.status` |
 | Status | Reads, writes, projection, CLI, MCP, the app's Calendar and the OpenWhispr meeting notes done; series, connections (Google, two-way, subscribe links) built, to be set up on the VPS |
 
 ## How it fits together
@@ -109,6 +109,32 @@ atrium-hub notion draft-mapping work <data_source_id> > /etc/atrium/mappings/wor
   `atrium_id` rich-text property when the database has one, otherwise into
   a marker paragraph ([Notion connector](notion.md#idempotent-creates)).
 - Delete moves the page to Notion's trash.
+
+### Page bodies
+
+A Notion entry is a page, and its body (agenda, notes, the meeting's
+summary) is read and written like a task's
+([ADR 0041](../adr/0041-meeting-bodies.md), [ADR 0017](../adr/0017-rich-tasks.md)):
+
+- `meetings.body` reads it from Notion, as Notion-flavored Markdown with
+  `editable` and a `version`. It is editable when every block is in the
+  dialect and the entry is `writable`.
+- `meetings.update` takes `append_body`, which adds to any body, and
+  `body` with `body_version`, which replaces an editable one. Both go
+  through the outbox as part of `meeting.update`.
+- With `append_under` (a heading, e.g. `Agenda`) the text goes at the end
+  of that section: after its last block, before the next heading of the
+  same or a higher level, inside a toggle heading. The heading matches at
+  any level, ignoring case and a trailing colon; without one, a `##`
+  heading and the text go at the end. When the section already holds the
+  text's first block, nothing is added.
+- Google entries have no page body: reads and writes are refused (400).
+  Occurrences of a recurring series each have their own page.
+
+"Add to the next meeting" is `meetings list` for the next entry, then
+`append_body: "- <point>"` under `Agenda`. Work meeting pages start empty
+or nearly; the summary later goes under "AI Summary" (below), so the
+agenda stays above it.
 
 ## Google calendars
 
@@ -354,8 +380,8 @@ sequenceDiagram
 
 | Scope | Allows |
 |---|---|
-| `meetings:read[:<account>]` | `meetings.list`, `meetings.get`, `calendar.status`, `meetings.changed` events |
-| `meetings:write:<account>` | `meetings.create`, `meetings.update`, `meetings.delete` |
+| `meetings:read[:<account>]` | `meetings.list`, `meetings.get`, `meetings.body`, `calendar.status`, `meetings.changed` events |
+| `meetings:write:<account>` | `meetings.create`, `meetings.update` (with page bodies), `meetings.delete` |
 
 Series and connections are not API callers: whoever can edit the two Notion
 databases controls them, within the limits above (their own workspace,
@@ -381,9 +407,9 @@ On the hub ([how to run them](../deploy.md#running-hub-commands-on-the-vps)):
 | `atrium-hub calendar project [--check] [--allow-deletes]` | plan and send every connection |
 | `atrium-hub calendar flush` | send queued calendar writes |
 
-Clients: `atrium meetings list|get|create|update|delete` and
+Clients: `atrium meetings list|get|body|create|update|delete` and
 `atrium calendars` ([Client and CLI](cli.md)), and the MCP tools
-`list_meetings`, `list_calendars`, `create_meeting`, `update_meeting`,
+`list_meetings`, `get_meeting_body`, `list_calendars`, `create_meeting`, `update_meeting`,
 `delete_meeting` ([Connecting clients](../clients.md#mcp-tools)).
 
 ## Data it owns

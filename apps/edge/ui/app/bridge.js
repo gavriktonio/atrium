@@ -14,6 +14,7 @@
  * @typedef {import("../types/views").CreateMeetingRequest} CreateMeetingRequest
  * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
  * @typedef {import("../types/views").TaskDetails} TaskDetails
+ * @typedef {import("../types/views").MeetingBody} MeetingBody
  * @typedef {import("../types/views").CreateTaskRequest} CreateTaskRequest
  * @typedef {import("../types/views").Prefs} Prefs
  * @typedef {import("../types/views").SettingsInfo} SettingsInfo
@@ -51,6 +52,8 @@ export const api = {
   refresh: (view) => call("dash_refresh", { view }),
   /** A task's properties, body and database, from the hub now. @param {string} task_ref @returns {Promise<TaskDetails>} */
   taskDetails: (task_ref) => call("dash_task_details", { task_ref }),
+  /** A Notion calendar entry's page body, from the hub now. @param {string} meeting_ref @returns {Promise<MeetingBody>} */
+  meetingBody: (meeting_ref) => call("dash_meeting_body", { meeting_ref }),
   /** @param {string} task_ref @param {UpdateTaskRequest} change @returns {Promise<string>} */
   updateTask: (task_ref, change) => call("dash_update_task", { task_ref, change }),
   /** @param {CreateTaskRequest} request @returns {Promise<string>} */

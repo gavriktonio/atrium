@@ -873,6 +873,35 @@ add_meeting("Allotment open day", "google:personal:you@example.org", at(34, 11),
             url="https://calendar.google.com/e7")
 
 
+# Notion entries' page bodies (meetings.body); Google entries have none.
+MEETING_BODIES = {
+    next(r for r, m in MEETINGS.items() if m["title"] == "Sprint review"):
+        "## Agenda\n\n- Demo the new board\n- Release date\n\n## Notes\n\nBring the numbers.\n",
+}
+
+
+def meeting_body(ref):
+    md = MEETING_BODIES.get(ref, "")
+    return {"ref": ref, "markdown": md, "editable": True,
+            "version": hashlib.sha256(md.encode()).hexdigest()[:16]}
+
+
+def append_under(md, heading, text):
+    """Adds `text` at the end of the section under `heading`, as the hub does."""
+    lines = md.rstrip("\n").split("\n") if md.strip() else []
+    level = lambda l: len(l) - len(l.lstrip("#")) if l.startswith("#") else 0
+    key = lambda l: l.lstrip("#").strip().rstrip(":").lower()
+    at = next((i for i, l in enumerate(lines) if level(l) and key(l) == heading.lower()), None)
+    if at is None:
+        return "\n\n".join(x for x in ["\n".join(lines), f"## {heading}", text] if x) + "\n"
+    end = next((i for i in range(at + 1, len(lines)) if 0 < level(lines[i]) <= level(lines[at])), len(lines))
+    while end > at + 1 and not lines[end - 1].strip():
+        end -= 1
+    head = lines[:end] + ([""] if end == at + 1 else []) + [text]
+    rest = lines[end:]
+    return "\n".join(head + ([""] if rest and rest[0].strip() else []) + rest) + "\n"
+
+
 def meetings_changed(ref):
     m = MEETINGS.get(ref)
     cal = m["calendar"] if m else ref.rsplit(":", 1)[0]
@@ -1033,6 +1062,14 @@ class Hub(BaseHTTPRequestHandler):
             if self.headers.get("authorization") == "Bearer nocal":
                 return self.error(403, "token 'nocal' lacks the scope meetings:read")
             return self.send_json(list_meetings(q))
+        m = re.fullmatch(r"/v1/meetings/(.+)/body", p)
+        if m:
+            ref = unquote(m.group(1))
+            if ref not in MEETINGS:
+                return self.error(404, "no such calendar entry")
+            if ref.startswith("google:"):
+                return self.error(400, "only entries in Notion calendars have a page body")
+            return self.send_json(meeting_body(ref))
         m = re.fullmatch(r"/v1/meetings/(.+)", p)
         if m:
             mt = MEETINGS.get(unquote(m.group(1)))
@@ -1113,6 +1150,17 @@ class Hub(BaseHTTPRequestHandler):
             mt["project"] = None
         if change.get("clear_location"):
             mt["location"] = None
+        if change.get("body") is not None or change.get("append_body"):
+            if ref.startswith("google:"):
+                return self.error(400, "only entries in Notion calendars have a page body")
+            md = MEETING_BODIES.get(ref, "")
+            if change.get("body") is not None:
+                md = change["body"]
+            elif change.get("append_under"):
+                md = append_under(md, change["append_under"].strip(), change["append_body"].strip())
+            else:
+                md = (md.rstrip("\n") + "\n\n" if md.strip() else "") + change["append_body"].strip() + "\n"
+            MEETING_BODIES[ref] = md
         mt["updated_at"] = now()
         meetings_changed(ref)
         self.send_json({"status": "sent", "meeting": mt, "outbox_id": len(MEETINGS) + 200})

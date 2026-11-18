@@ -65,6 +65,9 @@ atrium meetings list [--from YYYY-MM-DD --to YYYY-MM-DD | --days N] [--kind meet
 atrium calendars                               # calendar refs, writable or not, which fields they take
 atrium meetings create --title "..." --calendar <ref> (--start 2026-11-12T14:00:00+01:00 [--end ...] | --date YYYY-MM-DD [--end-date ...]) [--kind meeting --project <id> --location "..." --attendee <person>]
 atrium meetings update <ref> [--title ... --start ... --end ... --location ... | --clear-location]
+atrium meetings body <ref> [--markdown]        # a Notion entry's page (agenda, notes, the meeting's summary); editable or not, its version
+atrium meetings update <ref> --append "- Budget for the pilot (Zak)" --under Agenda   # add an agenda point
+atrium meetings update <ref> --body-file page.md --body-version <version>         # replace the page (only if editable)
 atrium meetings delete <ref>
 ```
 
@@ -131,6 +134,31 @@ need updating or are out of date:
 5. Report by task, with its linked title and the reason. Don't change anything until
    the user says which changes to make.
 
+## Adding to a meeting
+
+When the user asks you to add something to a meeting ("put this on the
+agenda for the next catch-up", "add to the next meeting"):
+
+1. Find the meeting: `atrium meetings list --kind meeting --days 14`,
+   narrowed with `--project <id>` or `--text "catch-up"`. Take the first
+   entry that starts after now, in a Notion calendar (refs start
+   `notion:`). For a recurring meeting that is the series' next
+   occurrence: entries with the same `series` are one series, and each
+   occurrence has its own page. If several meetings could be meant, ask.
+2. Add one short point with `atrium meetings update <ref> --append "- <point>"
+   --under Agenda`. It goes at the end of the page's Agenda section,
+   after the points already there; a page without one gets an `## Agenda`
+   heading at the end. Nothing on the page is changed, and a point that is
+   already on the agenda is not added twice. Don't replace the body for
+   this.
+3. Say which meeting it went to, linked by its title, and its day.
+
+Meeting pages in the work account start empty, or with a line or two;
+after the meeting, its summary goes under an "AI Summary" heading (with
+Outcome, Next Steps, Findings and Open Questions). Points belong in
+Agenda, never under AI Summary. Google calendar entries have no page:
+`meetings body` and `--append` refuse them.
+
 ## What to do when
 
 | The user... | Do |
@@ -148,6 +176,8 @@ need updating or are out of date:
 | asks you to process a meeting note | one `atrium inbox add ... --source-key note:<note_id> --quote "..."` per action, then `atrium inbox complete <id>` with no changes |
 | wants background on a project | `atrium search` |
 | asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
+| asks you to add something to a meeting or its agenda | [Adding to a meeting](#adding-to-a-meeting) |
+| wants a meeting's agenda or notes | `atrium meetings body <ref>` |
 | asks you to schedule, move or cancel something | `atrium calendars` for the calendar, then `atrium meetings create`, `update` or `delete` |
 
 - The user asking for a task is the confirmation. Don't ask again unless the
@@ -240,8 +270,9 @@ need updating or are out of date:
   done. When the user asks you to hand a task off: `atrium handoff
   machines`, then `atrium handoff start <key> --machine <label> [--model
   --mode plan|do|research --note "..." --wait]`.
-- Bodies: to add notes, use `--append`; it never loses anything. Replace a
-  body only when `tasks body` says `"editable": true`. Then edit its
+- Bodies (a task's or a Notion meeting's page): to add notes, use
+  `--append`; it never loses anything. Replace a body only when `tasks
+  body` (or `meetings body`) says `"editable": true`. Then edit its
   `markdown`, and pass its `version` as `--body-version`. If the hub
   refuses because the body changed, read it again.
 - Bodies are Notion-flavored Markdown: besides headings, lists and `- [ ]`

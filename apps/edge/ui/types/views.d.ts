@@ -42,6 +42,7 @@ export type EventKind = S["EventKind"];
 export type CalendarInfo = S["CalendarInfo"];
 export type CreateMeetingRequest = Partial<S["CreateMeetingRequest"]> & { title: string; calendar: string };
 export type UpdateMeetingRequest = Partial<S["UpdateMeetingRequest"]>;
+export type MeetingBody = S["MeetingBody"];
 
 /** Where an inbox item came from. */
 export type Origin =
