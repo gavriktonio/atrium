@@ -111,7 +111,7 @@ its operation catalog is the contract ([ADR 0012](adr/0012-connection-layer-and-
 - [ ] Hermes: the CLI on the VPS if it has a terminal tool, MCP otherwise
 - [x] `meetings.*` and `calendar.status` in the catalog (ADR 0016)
 - [ ] New domains as catalog resources: `time_entries.*` (M7); `messages.*` (M8) done
-- [ ] Revisit an MCP cut down to `search` + `call` at about 30 operations, and a server-side code sandbox only if an agent without a shell needs to chain calls (ADR 0012)
+- [ ] Revisit an MCP cut down to `search` + `call` at about 30 operations (27 MCP tools with the knowledge reads, 2026-11-18), and a server-side code sandbox only if an agent without a shell needs to chain calls (ADR 0012)
 
 ## M5: Meetings
 Calendars are in ([ADR 0016](adr/0016-calendars-and-google-projection.md),
@@ -184,7 +184,7 @@ through Atrium ([ADR 0040](adr/0040-knowledge-sources.md)).
 - [x] Recursive crawl with dedup, limits and safe removal; Notion's Markdown endpoint for rendering (block renderer as fallback)
 - [x] Document metadata: source, breadcrumb path, parent, kind, database, readable properties; filters and listings in `atrium-kb`
 - [x] Freshness: full crawl every 6 hours, incremental pass every 5 minutes; refresh and re-index functions
-- [ ] Read operations, CLI and MCP tools: search with filters, get a document or section, list documents and sources, refresh (part 2)
+- [x] Read operations, CLI and MCP tools: `knowledge.search` with filters, `knowledge.get|list|sources|refresh`; `atrium kb search|get|list|sources|refresh`; MCP `search_context`, `get_document`, `list_documents`, `list_knowledge_sources`, `refresh_knowledge`; the skill's Knowledge base section (part 2)
 - [ ] Write operations in three tiers: create and append; replace, retitle, re-property and move with the user's go-ahead and versions; delete to the trash, asked every time (part 3)
 - [ ] A VPS embedder and a search eval harness (part 4)
 - [ ] Later: non-Notion sources (meeting notes, email summaries, repo docs, PDFs, a Markdown notes folder)

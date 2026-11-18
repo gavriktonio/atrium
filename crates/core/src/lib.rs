@@ -12,6 +12,7 @@ pub mod connector;
 pub mod context;
 pub mod error;
 pub mod inbox;
+pub mod knowledge;
 pub mod mapping;
 pub mod model;
 pub mod suggestion;

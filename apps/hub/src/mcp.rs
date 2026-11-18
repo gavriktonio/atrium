@@ -58,12 +58,14 @@ use crate::db;
 use crate::service;
 use crate::tokens::Principal;
 
+mod knowledge;
+
 /// Largest accepted MCP request body.
 const MAX_BODY: usize = 256 * 1024;
 
 const INSTRUCTIONS: &str = "Atrium is the user's personal hub: their tasks and projects live \
 in Notion, and Atrium caches them, writes to Notion through an audited outbox, and searches \
-project pages. Call `today` for the user's tasks due today or overdue; it also gives today's \
+their knowledge base. Call `today` for the user's tasks due today or overdue; it also gives today's \
 date and the user's time zone, so resolve relative dates (\"Friday\") against it. Dates are \
 YYYY-MM-DD. Calendar entries (meetings) come from `list_meetings`; create one with \
 `create_meeting` in a calendar from `list_calendars`. Use `create_task`, `update_task` and \
@@ -81,7 +83,12 @@ one with its next change. \
 When you write to the user about a task, name it by its title, linked to its `url` (its Notion \
 page), not by its key. \
 Projects the user archived are left out of lists, searches and calendars unless you pass \
-`include_archived` or name the project.";
+`include_archived` or name the project. \
+The knowledge base holds the Notion pages and databases the user chose as knowledge sources \
+(decisions, plans, notes, project pages): before designing or deciding something in a project, \
+or when asked for background, call `list_knowledge_sources` to see what lives where, \
+`search_context` (with filters) to find documents, and `get_document` to read one whole before \
+relying on a snippet. Cite documents by their title, linked to their `url`.";
 
 /// The `/mcp` endpoint.
 pub fn service(api: Arc<Api>) -> StreamableHttpService<Server, NeverSessionManager> {
@@ -415,20 +422,6 @@ struct ReviewTasksArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SearchArgs {
-    /// What to look for, in words.
-    query: String,
-    /// Only this project (an id from list_projects).
-    project: Option<ProjectId>,
-    /// Include archived projects (default false: hidden).
-    #[serde(default)]
-    include_archived: bool,
-    /// How many sections to return (default 5, at most 20).
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct ListMeetingsArgs {
     /// First day (YYYY-MM-DD, the user's time zone); default today.
     from: Option<NaiveDate>,
@@ -555,7 +548,6 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("inbox_add", "inbox.add"),
     ("inbox_complete", "inbox.complete"),
     ("inbox_return", "inbox.return"),
-    ("search_context", "knowledge.search"),
     ("list_meetings", "meetings.list"),
     ("list_calendars", "calendar.status"),
     ("create_meeting", "meetings.create"),
@@ -567,7 +559,11 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
 /// so a client can match it to `atrium call <id>` and the OpenAPI document.
 fn tool<T: JsonSchema + 'static>(name: &'static str, description: &'static str) -> Tool {
     let mut meta = serde_json::Map::new();
-    if let Some((_, op)) = TOOL_OPS.iter().find(|(n, _)| *n == name) {
+    if let Some((_, op)) = TOOL_OPS
+        .iter()
+        .chain(knowledge::TOOL_OPS)
+        .find(|(n, _)| *n == name)
+    {
         meta.insert("atrium/operation".into(), (*op).into());
     }
     Tool::new(name, description, Arc::new(Default::default()))
@@ -822,14 +818,10 @@ fn tools() -> Vec<Tool> {
                 .destructive(true)
                 .open_world(true),
         ),
-        tool::<SearchArgs>(
-            "search_context",
-            "Search the user's knowledge base (Notion project pages: goals, decisions, links, \
-             who is involved) for background on a project or topic. Returns the best-matching \
-             sections with their page title, URL and project.",
-        )
-        .with_annotations(read_only()),
     ]
+    .into_iter()
+    .chain(knowledge::tools())
+    .collect()
 }
 
 fn args<T: DeserializeOwned>(req: &CallToolRequestParams) -> Result<T, String> {
@@ -869,6 +861,9 @@ impl Server {
         req: &CallToolRequestParams,
     ) -> Result<CallToolResult, String> {
         let api = &self.api;
+        if let Some(r) = knowledge::call(api, p, req).await {
+            return r;
+        }
         Ok(match req.name.as_ref() {
             "today" => {
                 args::<NoArgs>(req)?;
@@ -1156,12 +1151,6 @@ impl Server {
                         .await,
                 )
             }
-            "search_context" => {
-                let a: SearchArgs = args(req)?;
-                json_result(
-                    service::search(api, p, &a.query, a.project, a.include_archived, a.limit).await,
-                )
-            }
             other => return Err(format!("unknown tool {other:?}")),
         })
     }
@@ -1217,7 +1206,7 @@ mod tests {
     #[test]
     fn every_tool_wraps_a_catalog_operation_with_the_same_effect() {
         let tools = tools();
-        assert_eq!(tools.len(), TOOL_OPS.len());
+        assert_eq!(tools.len(), TOOL_OPS.len() + knowledge::TOOL_OPS.len());
         for t in &tools {
             let id = t
                 .meta

@@ -24,6 +24,10 @@ use atrium_core::inbox::{
     InboxHandoffRequest, InboxItem, InboxListQuery, PushNoteRequest, ReturnItemRequest,
     SkipEmailRequest, SkippedEmail, SkippedQuery, SnoozeRequest,
 };
+use atrium_core::knowledge::{
+    KnowledgeDocument, KnowledgeDocumentList, KnowledgeFilter, KnowledgeKind, KnowledgeListQuery,
+    KnowledgeRefreshReport, KnowledgeSearchQuery, KnowledgeSourceList, RefreshKnowledgeRequest,
+};
 use atrium_core::model::TaskDraft;
 use atrium_core::suggestion::{Suggestion, SuggestionStatus};
 use reqwest::{Method, StatusCode};
@@ -66,6 +70,36 @@ pub fn segment(s: &str) -> String {
         }
     }
     out
+}
+
+/// A [`KnowledgeFilter`] as query pairs; `source` and `where` repeat.
+fn filter_pairs(f: &KnowledgeFilter, out: &mut Vec<(&'static str, String)>) {
+    let one = [
+        ("project", &f.project),
+        ("under", &f.under),
+        ("parent", &f.parent),
+        ("database", &f.database),
+    ];
+    for (k, v) in one {
+        if let Some(v) = v {
+            out.push((k, v.clone()));
+        }
+    }
+    out.extend(f.source.iter().map(|s| ("source", s.clone())));
+    out.extend(f.where_.iter().map(|w| ("where", w.clone())));
+    if let Some(k) = f.kind {
+        let k = match k {
+            KnowledgeKind::Page => "page",
+            KnowledgeKind::Row => "row",
+        };
+        out.push(("kind", k.into()));
+    }
+    if f.top_level {
+        out.push(("top_level", "true".into()));
+    }
+    if f.include_archived {
+        out.push(("include_archived", "true".into()));
+    }
 }
 
 #[derive(Clone)]
@@ -340,6 +374,60 @@ impl HubClient {
         };
         self.call::<_, (), _>(Method::GET, "/v1/search", Some(&query), None)
             .await
+    }
+
+    /// `knowledge.search` with filters (ADR 0040).
+    pub async fn search_knowledge(&self, q: &KnowledgeSearchQuery) -> Result<SearchResponse> {
+        let mut pairs = vec![("q", q.q.clone())];
+        filter_pairs(&q.filter, &mut pairs);
+        if let Some(l) = q.limit {
+            pairs.push(("limit", l.to_string()));
+        }
+        self.call::<_, (), _>(Method::GET, "/v1/search", Some(&pairs), None)
+            .await
+    }
+
+    /// `knowledge.list`
+    pub async fn list_knowledge(&self, q: &KnowledgeListQuery) -> Result<KnowledgeDocumentList> {
+        let mut pairs = Vec::new();
+        filter_pairs(&q.filter, &mut pairs);
+        if let Some(o) = q.offset {
+            pairs.push(("offset", o.to_string()));
+        }
+        if let Some(l) = q.limit {
+            pairs.push(("limit", l.to_string()));
+        }
+        self.call::<_, (), _>(Method::GET, "/v1/knowledge/documents", Some(&pairs), None)
+            .await
+    }
+
+    /// `knowledge.get`: by document id, Notion URL or page id.
+    pub async fn get_knowledge(
+        &self,
+        document: &str,
+        section: Option<&str>,
+    ) -> Result<KnowledgeDocument> {
+        let pairs: Vec<(&str, &str)> = section.map(|s| ("section", s)).into_iter().collect();
+        self.call::<_, (), _>(
+            Method::GET,
+            &format!("/v1/knowledge/documents/{}", segment(document)),
+            Some(&pairs),
+            None,
+        )
+        .await
+    }
+
+    /// `knowledge.sources`
+    pub async fn knowledge_sources(&self) -> Result<KnowledgeSourceList> {
+        self.get("/v1/knowledge/sources").await
+    }
+
+    /// `knowledge.refresh`
+    pub async fn refresh_knowledge(
+        &self,
+        req: &RefreshKnowledgeRequest,
+    ) -> Result<KnowledgeRefreshReport> {
+        self.post("/v1/knowledge/refresh", req).await
     }
 
     // ---- Meetings (calendar entries) ----
@@ -691,6 +779,48 @@ mod tests {
         };
         let list = client.list_tasks(&q).await.unwrap();
         assert!(list.tasks.is_empty() && !list.truncated);
+    }
+
+    #[tokio::test]
+    async fn knowledge_filters_repeat_where_and_source() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/knowledge/documents"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "documents": [], "total": 0, "next_offset": null, "truncated": false
+            })))
+            .mount(&server)
+            .await;
+        let client = HubClient::new(&server.uri(), "t", Duration::from_secs(5));
+        let q = KnowledgeListQuery {
+            filter: KnowledgeFilter {
+                source: vec!["Decisions".into()],
+                where_: vec!["Status=Accepted".into(), "Tags=hosting & cost".into()],
+                kind: Some(KnowledgeKind::Row),
+                ..KnowledgeFilter::default()
+            },
+            limit: Some(10),
+            ..KnowledgeListQuery::default()
+        };
+        let list = client.list_knowledge(&q).await.unwrap();
+        assert_eq!(list.total, 0);
+        let reqs = server.received_requests().await.unwrap();
+        let pairs: Vec<(String, String)> = reqs[0]
+            .url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let want = [
+            ("source", "Decisions"),
+            ("where", "Status=Accepted"),
+            ("where", "Tags=hosting & cost"),
+            ("kind", "row"),
+            ("limit", "10"),
+        ];
+        assert_eq!(
+            pairs,
+            want.map(|(k, v)| (k.to_owned(), v.to_owned())).to_vec()
+        );
     }
 
     #[tokio::test]

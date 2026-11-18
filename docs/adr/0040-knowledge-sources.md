@@ -155,6 +155,28 @@ out:
 
 `knowledge.search` keeps working unchanged for existing callers.
 
+**Amendment (2026-11-18, part 2).** As built:
+- Operations `knowledge.search` (extended), `knowledge.get`,
+  `knowledge.list`, `knowledge.sources` and `knowledge.refresh`, all under
+  the existing `search` scope: they read only what search could already
+  find, and a new read scope would force every token to be reissued.
+- `knowledge.refresh` is effect `local` under `search`: it changes only
+  the hub's index, and the status text it may queue for source rows is
+  what every scheduled crawl writes anyway. A token that reads every
+  account crawls in full; any other crawls its accounts' sources (no
+  removals outside a full crawl). It waits about 40 s, then answers
+  `done: false` and lets the crawl finish in the background.
+- Filters also take `under` (a document, which narrows to its source and
+  path, or a path of titles), `parent`, `top_level`, `kind` and
+  `database`; sources are named by id or name. `source` and `where` repeat
+  in the query string.
+- Search hits keep their old fields and gain `document_id`, `path`,
+  `source_id`, `source_name`, `kind` and `properties`. The compatibility
+  `Knowledge::search` is gone: the service maps the old call onto the
+  filtered search.
+- `knowledge.get` finds a document of an archived project when it is
+  named, as `tasks.get` does; searches and listings leave them out.
+
 ### Writing (part 3)
 Agents write knowledge through operations in three tiers, all through the
 outbox and the audit log, each write followed by `reindex_page`:

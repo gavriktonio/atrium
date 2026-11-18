@@ -26,7 +26,11 @@
 //! | `GET /v1/projects` | | [`ProjectsResponse`] |
 //! | `GET /v1/databases/{ref}` | | [`DatabaseInfo`] with `properties` |
 //! | `POST /v1/suggestions` | [`CreateSuggestionRequest`] | [`Suggestion`] |
-//! | `GET /v1/search?q=&project=&limit=` | | [`SearchResponse`] |
+//! | `GET /v1/search?q=&project=&source=&under=&where=&parent=&top_level=&kind=&database=&limit=` | | [`SearchResponse`] |
+//! | `GET /v1/knowledge/documents?…&offset=&limit=` | | [`crate::knowledge::KnowledgeDocumentList`] |
+//! | `GET /v1/knowledge/documents/{document}?section=` | | [`crate::knowledge::KnowledgeDocument`] |
+//! | `GET /v1/knowledge/sources` | | [`crate::knowledge::KnowledgeSourceList`] |
+//! | `POST /v1/knowledge/refresh` | [`crate::knowledge::RefreshKnowledgeRequest`] | [`crate::knowledge::KnowledgeRefreshReport`] |
 //! | `GET /v1/sync-status` | | sync state per task database (diagnostics) |
 //! | `GET /v1/local-jobs` | | [`LocalJobsStatus`] |
 //! | `GET /v1/messages?account=&text=&before=&limit=` | | [`MessageList`] |
@@ -1087,6 +1091,23 @@ pub struct SearchHit {
     pub snippet: String,
     /// The whole matching section.
     pub text: String,
+    /// The document's id: pass it to `knowledge.get` for the whole
+    /// document (ADR 0040). Absent from hubs before it.
+    #[serde(default)]
+    pub document_id: Option<String>,
+    /// Breadcrumb: titles from the source's root down to the document.
+    #[serde(default)]
+    pub path: Vec<String>,
+    /// The knowledge source it was found in (`knowledge.sources`).
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub source_name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<crate::knowledge::KnowledgeKind>,
+    /// A database row's properties as readable values.
+    #[serde(default)]
+    pub properties: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

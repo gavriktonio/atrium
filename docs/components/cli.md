@@ -174,7 +174,13 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium inbox accept <id> [--action-file]`, `dismiss <id>`, `snooze <id> [--until]` | `inbox.accept`, `inbox.dismiss`, `inbox.snooze` (the user's; need `inbox:review`) |
 | `atrium inbox skipped [--days --limit]` | `inbox.skipped`: the Skipped log |
 | `atrium suggest ...`, `atrium suggestions list \| get` (hidden) | the `suggestions.*` aliases |
-| `atrium search <words> [--project --include-archived --limit]` | `knowledge.search` |
+| `atrium search <words> [--project --include-archived --limit]` | `knowledge.search` without filters, as before |
+| `atrium kb search <words> [filters] [--limit --format table]` | `knowledge.search` with filters |
+| `atrium kb get <document> [--section <heading> --markdown]` | `knowledge.get`: a document by id, Notion URL or page id; `--markdown` prints only the body |
+| `atrium kb list [filters] [--offset --limit --format table]` | `knowledge.list`: documents in path order, paged |
+| `atrium kb sources [--format table]` | `knowledge.sources`: id, state, documents, last crawl, purpose |
+| `atrium kb refresh [--source <id or name> \| --document <document>]` | `knowledge.refresh` |
+| (`kb` filters: `--project --source <id or name>… --under <path or document> --where Name=Value… --parent <document> --top-level --kind page\|row --database <id> --include-archived`) | `--source` and `--where` repeat; table `id`s go back into `kb get`, `--under` and `--parent` |
 | `atrium meetings list [--from --to \| --days N --account --project --kind --calendar --text --include-archived --limit]` | `meetings.list` |
 | `atrium meetings get <ref>` | `meetings.get` |
 | `atrium meetings create --title ... --calendar <ref> (--start <rfc3339> [--end] \| --date [--end-date]) [--timezone --kind --project --attendee --location --body \| --body-file - --idempotency-key]` | `meetings.create` |
@@ -208,6 +214,11 @@ atrium meetings list --days 7 --kind meeting | jq -r '.meetings[] | "\(.start_da
 atrium meetings create --title "Design review" --calendar notion:work:<calendar> \
   --start 2026-11-12T14:00:00+01:00 --end 2026-11-12T15:00:00+01:00
 
+# Every accepted decision, then one of them whole
+atrium kb list --source Decisions --where Status=Accepted --format table
+atrium kb list --source Decisions --where Status=Accepted \
+  | jq -r '.documents[].id' | head -1 | xargs atrium kb get --markdown
+
 # A long body from a file, safe to retry
 atrium tasks create --title "Write the M5 plan" --project atrium \
   --body-file notes.md --idempotency-key m5-plan
@@ -217,6 +228,8 @@ atrium tasks create --title "Write the M5 plan" --project atrium \
 
 - A new hub operation needs no CLI change: `atrium call` reaches it. Add a
   shortcut (and an `atrium-client` method) only when it is used often.
+- `atrium kb` lives in `apps/cli/src/kb.rs`: a new subcommand is a variant
+  of `KbCommand` and an arm in its `run`.
 - Keep output as the hub's JSON. Agents pipe it, so the CLI must not
   reformat or summarise it.
 

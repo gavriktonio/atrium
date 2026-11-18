@@ -2368,6 +2368,571 @@
           }
         ]
       },
+      "KnowledgeDatabase": {
+        "description": "A database a row belongs to.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "KnowledgeDocRef": {
+        "description": "A related document (parent or child), briefly.",
+        "properties": {
+          "id": {
+            "description": "Pass it to knowledge.get.",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "KnowledgeDocument": {
+        "description": "One document, whole (`knowledge.get`).",
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "children": {
+            "description": "Sub-pages, and rows of databases on the page, in path order (at\nmost 200; knowledge.list with `parent` pages through more).",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeDocRef"
+            },
+            "type": "array"
+          },
+          "database": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeDatabase"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The database of a row."
+          },
+          "headings": {
+            "description": "The body's headings, in order: pass one as `section`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "`notion:<account>:<page id>`. Pass it to knowledge.get.",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "markdown": {
+            "description": "The body as Markdown, or only the asked-for section.",
+            "type": "string"
+          },
+          "page_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeDocRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parent_id": {
+            "description": "The document it sits under, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Breadcrumb: titles from the source's root down to the document.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "properties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "A row's properties as readable values: names of selects, people\nand relations, dates, numbers, `Yes`/`No`.",
+            "type": "object"
+          },
+          "section": {
+            "description": "The heading asked for, when only its section is returned.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_id": {
+            "description": "The knowledge source it was found in (knowledge.sources).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last edited in Notion.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "The Notion page: link the title to it when you cite the document.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "path",
+          "properties",
+          "markdown",
+          "headings",
+          "children"
+        ],
+        "type": "object"
+      },
+      "KnowledgeDocumentList": {
+        "description": "`knowledge.list`.",
+        "properties": {
+          "documents": {
+            "description": "By source, then path: a parent before its children.",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeDocumentSummary"
+            },
+            "type": "array"
+          },
+          "next_offset": {
+            "description": "Pass it as `offset` for the next page; absent on the last.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "description": "Documents matching in all.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "More documents matched than this page holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "documents",
+          "total",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "KnowledgeDocumentSummary": {
+        "description": "One document in a listing.",
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "database": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeDatabase"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The database of a row."
+          },
+          "id": {
+            "description": "`notion:<account>:<page id>`. Pass it to knowledge.get.",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "page_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "description": "The document it sits under, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Breadcrumb: titles from the source's root down to the document.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "properties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "A row's properties as readable values: names of selects, people\nand relations, dates, numbers, `Yes`/`No`.",
+            "type": "object"
+          },
+          "source_id": {
+            "description": "The knowledge source it was found in (knowledge.sources).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last edited in Notion.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "The Notion page: link the title to it when you cite the document.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "path",
+          "properties"
+        ],
+        "type": "object"
+      },
+      "KnowledgeKind": {
+        "description": "The kind of a knowledge document.",
+        "oneOf": [
+          {
+            "const": "page",
+            "description": "A Notion page.",
+            "type": "string"
+          },
+          {
+            "const": "row",
+            "description": "A row of a Notion database.",
+            "type": "string"
+          }
+        ]
+      },
+      "KnowledgeOrigin": {
+        "description": "Where a knowledge source is defined.",
+        "oneOf": [
+          {
+            "const": "project",
+            "description": "A project's page (with its sub-pages).",
+            "type": "string"
+          },
+          {
+            "const": "config",
+            "description": "A `kb.sources` entry in the hub's config.",
+            "type": "string"
+          },
+          {
+            "const": "database",
+            "description": "A row of a Knowledge sources database in Notion.",
+            "type": "string"
+          }
+        ]
+      },
+      "KnowledgeRefreshReport": {
+        "description": "What `knowledge.refresh` did.",
+        "properties": {
+          "deleted": {
+            "description": "No longer reached, so removed.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "document_id": {
+            "description": "The document refreshed, for `document`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents": {
+            "description": "Documents reached.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "done": {
+            "description": "False when it is still running after the hub stopped waiting (about\n40 s): it carries on, and knowledge.sources shows its `last_crawl`.",
+            "type": "boolean"
+          },
+          "failed": {
+            "description": "Could not be read; their last version is kept.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rendered": {
+            "description": "Read again because they changed.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "description": "`all`, `sources` (the sources of the caller's accounts), `source`\nor `document`.",
+            "type": "string"
+          },
+          "sources": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unchanged": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scope",
+          "done",
+          "sources",
+          "documents",
+          "rendered",
+          "unchanged",
+          "deleted",
+          "failed"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSource": {
+        "description": "One knowledge source and how its last crawl went.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "documents": {
+            "description": "Documents indexed from it.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Pass it as `source` to knowledge.search, knowledge.list and\nknowledge.refresh.",
+            "type": "string"
+          },
+          "last_crawl": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "A crawl limit it hit, e.g. `stopped at 1000 pages`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "description": "The link as configured, or the root's URL.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/KnowledgeOrigin"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "description": "What lives there and what to write there. Read it before you rely\non or add to the source.",
+            "type": "string"
+          },
+          "root_id": {
+            "description": "The root page or database id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root_kind": {
+            "description": "`page` or `database`, once read.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "row_url": {
+            "description": "Its row in a Knowledge sources database, if it has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "`ok`, `disabled`, `problem`, `unreadable` (not shared with the\nintegration) or `failed` (read error; the last version is kept).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "account",
+          "origin",
+          "purpose",
+          "enabled",
+          "state",
+          "documents"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSourceList": {
+        "description": "`knowledge.sources`.",
+        "properties": {
+          "sources": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeSource"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "Always false: every source is listed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sources",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "Leaf": {
         "description": "What an email is: four labels that need the recipient, seven that don't.",
         "enum": [
@@ -3402,6 +3967,29 @@
         },
         "type": "object"
       },
+      "RefreshKnowledgeRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /v1/knowledge/refresh` (`knowledge.refresh`): give\n`source` or `document`, or neither for everything the caller may read.",
+        "properties": {
+          "document": {
+            "default": null,
+            "description": "A document id, Notion URL or page id: read again even if Notion\nsays it is unchanged.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "default": null,
+            "description": "A source id or name from knowledge.sources.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ReturnItemRequest": {
         "description": "`POST /v1/inbox/{id}/return`.",
         "properties": {
@@ -3655,9 +4243,36 @@
               "null"
             ]
           },
+          "document_id": {
+            "default": null,
+            "description": "The document's id: pass it to `knowledge.get` for the whole\ndocument (ADR 0040). Absent from hubs before it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "heading": {
             "description": "Heading path of the matching section, e.g. `Plan > Risks`.",
             "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "path": {
+            "default": [],
+            "description": "Breadcrumb: titles from the source's root down to the document.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "project": {
             "type": [
@@ -3665,8 +4280,34 @@
               "null"
             ]
           },
+          "properties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "default": {},
+            "description": "A database row's properties as readable values.",
+            "type": "object"
+          },
           "snippet": {
             "type": "string"
+          },
+          "source_id": {
+            "default": null,
+            "description": "The knowledge source it was found in (`knowledge.sources`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_name": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "text": {
             "description": "The whole matching section.",
@@ -6520,6 +7161,294 @@
         "x-atrium-scope": "inbox:review"
       }
     },
+    "/v1/knowledge/documents": {
+      "get": {
+        "description": "Scope: `search`. Effect: read.",
+        "operationId": "knowledge.list",
+        "parameters": [
+          {
+            "description": "Only rows of this database (its id or URL).",
+            "in": "query",
+            "name": "database",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Documents of archived projects are left out unless set, or unless\n`project` names one.",
+            "in": "query",
+            "name": "include_archived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Only pages or only database rows.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/KnowledgeKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "description": "Default 50, at most 200.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Where to start: a previous answer's `next_offset`.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only the direct children of this document (id, Notion URL or page id).",
+            "in": "query",
+            "name": "parent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only documents of this project (an id from projects.list).",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only these knowledge sources, by id or name from\nknowledge.sources. Repeatable.",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Only documents at the top of their source.",
+            "in": "query",
+            "name": "top_level",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Only documents at or below this: a document (id, Notion URL or page\nid) or a breadcrumb path of whole titles (`Wiki > Infra`, any case).",
+            "in": "query",
+            "name": "under",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Property equality, `Name=Value` (any case; `Yes`/`No` for\ncheckboxes). Repeatable; all must hold.",
+            "in": "query",
+            "name": "where",
+            "required": false,
+            "schema": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDocumentList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Browse knowledge documents in path order, paged, with the search filters: everything under a source, path or document, the children of one, or a database's rows with a property value",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "search"
+      }
+    },
+    "/v1/knowledge/documents/{document}": {
+      "get": {
+        "description": "Scope: `search`. Effect: read.",
+        "operationId": "knowledge.get",
+        "parameters": [
+          {
+            "description": "A knowledge document: its id (`notion:<account>:<page id>`) from knowledge.search or knowledge.list, a Notion page URL or a page id.",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the section under this heading (`Costs`, or `Plan > Risks`);\nthe document's `headings` list them.",
+            "in": "query",
+            "name": "section",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "One knowledge document by id, Notion URL or page id: its Markdown (or one heading's section), properties, path, source, parent, children and headings",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "search"
+      }
+    },
+    "/v1/knowledge/refresh": {
+      "post": {
+        "description": "Scope: `search`. Effect: local.",
+        "operationId": "knowledge.refresh",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshKnowledgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeRefreshReport"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Read a document, a source, or everything the token may read from Notion again now, instead of waiting for the next crawl (changes only the hub's index; waits up to about 40 s)",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "local",
+        "x-atrium-scope": "search"
+      }
+    },
+    "/v1/knowledge/sources": {
+      "get": {
+        "description": "Scope: `search`. Effect: read.",
+        "operationId": "knowledge.sources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSourceList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "The knowledge sources: what each holds and what to write there (purpose), its state, document count and last crawl",
+        "tags": [
+          "knowledge"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "search"
+      }
+    },
     "/v1/local-jobs": {
       "get": {
         "description": "Scope: `inbox:read`. Effect: read.",
@@ -7129,7 +8058,16 @@
         "operationId": "knowledge.search",
         "parameters": [
           {
-            "description": "Pages of archived projects are left out unless set, or unless\n`project` names one.",
+            "description": "Only rows of this database (its id or URL).",
+            "in": "query",
+            "name": "database",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Documents of archived projects are left out unless set, or unless\n`project` names one.",
             "in": "query",
             "name": "include_archived",
             "required": false,
@@ -7139,7 +8077,23 @@
             }
           },
           {
-            "description": "How many sections to return (default 5, at most 20).",
+            "description": "Only pages or only database rows.",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/KnowledgeKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "description": "How many hits to return, one per document (default 5, at most 20).",
             "in": "query",
             "name": "limit",
             "required": false,
@@ -7150,7 +8104,16 @@
             }
           },
           {
-            "description": "Only this project (an id from projects.list).",
+            "description": "Only the direct children of this document (id, Notion URL or page id).",
+            "in": "query",
+            "name": "parent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only documents of this project (an id from projects.list).",
             "in": "query",
             "name": "project",
             "required": false,
@@ -7165,6 +8128,51 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Only these knowledge sources, by id or name from\nknowledge.sources. Repeatable.",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Only documents at the top of their source.",
+            "in": "query",
+            "name": "top_level",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Only documents at or below this: a document (id, Notion URL or page\nid) or a breadcrumb path of whole titles (`Wiki > Infra`, any case).",
+            "in": "query",
+            "name": "under",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Property equality, `Name=Value` (any case; `Yes`/`No` for\ncheckboxes). Repeatable; all must hold.",
+            "in": "query",
+            "name": "where",
+            "required": false,
+            "schema": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           }
         ],
@@ -7190,7 +8198,7 @@
             "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
           }
         },
-        "summary": "Search the knowledge base (Notion project pages) for background",
+        "summary": "Search the knowledge base (Notion pages and databases of every knowledge source: decisions, plans, notes) for background; the best section of each document, with its id, path, source and properties. Filter by project, source, path or document (`under`), property (`where=Name=Value`, repeatable), parent, kind or database",
         "tags": [
           "knowledge"
         ],

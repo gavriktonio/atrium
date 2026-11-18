@@ -134,10 +134,13 @@ fn pages() -> crate::knowledge::fake::FakeNotion {
         "Harbor",
         "# Harbor\n\nThe berth pricing launch is planned for March.",
     );
+    knowledge::workspace(&n);
     n
 }
 
 struct Setup {
+    /// The invented Notion workspace the knowledge base reads.
+    notion: Arc<crate::knowledge::fake::FakeNotion>,
     server: MockServer,
     db: Db,
     api: Arc<Api>,
@@ -367,8 +370,11 @@ async fn setup() -> Setup {
     };
     hub.connector().set_directory(reg.directory());
 
-    let knowledge = Knowledge::open(db.clone(), &config).unwrap();
-    knowledge.crawl(&reg, &pages()).await.unwrap();
+    let knowledge = Knowledge::open(db.clone(), &config)
+        .unwrap()
+        .with_sources(knowledge::sources());
+    let notion = Arc::new(pages());
+    knowledge.crawl(&reg, notion.as_ref()).await.unwrap();
 
     // Both databases have an assignee field; tasks are cached directly.
     let today = Utc::now().date_naive();
@@ -394,6 +400,7 @@ async fn setup() -> Setup {
         .unwrap();
 
     let registry = Arc::new(RwLock::new(reg));
+    knowledge.attach(notion.clone(), registry.clone());
     let calendars = Arc::new(
         crate::calendar::Calendars::for_tests(
             hub.clone(),
@@ -431,6 +438,7 @@ async fn setup() -> Setup {
         mcp_allowed_origins: vec!["https://dashboard.example:443".into()],
     });
     Setup {
+        notion,
         server,
         db,
         api,
@@ -1631,6 +1639,8 @@ fn keys_page_ids_and_near_misses_parse() {
     assert!(one_edit("VOP", "VXP") && !one_edit("VOP", "VOP") && !one_edit("VOP", "XRI"));
 }
 
+mod knowledge;
+
 mod review {
     use super::super::{ReviewLimits, review_of};
     use super::*;
@@ -2375,7 +2385,11 @@ async fn mcp_tools_run_as_the_calling_token() {
             "create_meeting",
             "update_meeting",
             "delete_meeting",
-            "search_context"
+            "search_context",
+            "get_document",
+            "list_documents",
+            "list_knowledge_sources",
+            "refresh_knowledge"
         ]
     );
     let create = list["tools"]

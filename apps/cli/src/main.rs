@@ -6,7 +6,7 @@
 //! on stdout, so it pipes.
 //!
 //! - Shortcuts for the common operations: `today`, `tasks ...`,
-//!   `projects`, `inbox ...`, `search`, `meetings ...`, `calendars`,
+//!   `projects`, `inbox ...`, `search`, `kb ...`, `meetings ...`, `calendars`,
 //!   `events`.
 //! - `ops` lists every operation the hub offers, read live from
 //!   `/v1/openapi.json`, and `ops <id>` shows one with its types.
@@ -50,6 +50,8 @@ use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+
+mod kb;
 
 #[derive(Parser)]
 #[command(
@@ -137,6 +139,10 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// The knowledge base: search, read and browse documents, list the
+    /// sources, refresh (knowledge.*).
+    #[command(subcommand)]
+    Kb(kb::KbCommand),
     /// Hand tasks off to agents in T3 on any machine with the Atrium app.
     #[command(subcommand)]
     Handoff(HandoffCommand),
@@ -274,7 +280,7 @@ struct ReviewArgs {
     format: Format,
 }
 
-/// How `today`, `tasks list` and `tasks review` print their tasks.
+/// How `today`, `tasks list`, `tasks review` and the `kb` lists print.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Format {
     /// The hub's JSON, for `jq`.
@@ -1791,6 +1797,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             out.print(&hub.get_suggestion(id).await?)?;
         }
         Command::Inbox(c) => inbox(&hub, &out, c).await?,
+        Command::Kb(c) => kb::run(&hub, &out, c).await?,
         Command::Search {
             query,
             project,

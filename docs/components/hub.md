@@ -136,6 +136,14 @@ last edit, with no history, so "stale" means "not edited" and "recently
 done" means "edited recently while done". It leaves duplicates and
 matching tasks to notes to the agent.
 
+The knowledge base is read from the hub's own index, never from Notion:
+`knowledge.search`, `knowledge.list`, `knowledge.get` and
+`knowledge.sources` (scope `search`, the caller's readable accounts;
+[AI and knowledge base](ai-kb.md#reading)). `knowledge.refresh` (`POST
+/v1/knowledge/refresh`, effect `local`) crawls a document, a source or
+everything now. Search and list parse their own query strings
+(`api/knowledge.rs`), because `source` and `where` repeat.
+
 ### Parent tasks and subtasks
 A task's size and Notion sub-items are fields
 ([ADR 0022](../adr/0022-task-sizes-and-subtasks.md)). `service/family.rs`
@@ -192,13 +200,13 @@ keeps the ids; `projects.update` (`PATCH /v1/projects/{project}`,
 `tasks:write` for every account of the project) archives and restores,
 and announces `project.changed`. `service::hidden_projects` is the one
 rule: `projects.list`, `tasks.list`, `meetings.list` and
-`knowledge.search` leave archived projects (their databases, tasks,
-entries and pages) out unless `include_archived=true` or `project=`
-names one. Every knowledge-base read takes `service::knowledge_scope`
+`knowledge.search` and `knowledge.list` leave archived projects (their
+databases, tasks, entries and pages) out unless `include_archived=true` or
+`project=` names one. Every knowledge-base read takes `service::knowledge_scope`
 (readable accounts, archived projects out) the same way.
 `tasks.today`, `form_options.get` and the capture model's
 project list always leave them out. Reads by ref or id (`tasks.get`,
-`tasks.review`, `databases.get`) find them.
+`tasks.review`, `databases.get`, `knowledge.get`) find them.
 
 ### Hand-offs
 The Atrium app hands a task off to an agent in T3 and records the thread
