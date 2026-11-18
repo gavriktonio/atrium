@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::{Method, StatusCode};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep_until};
@@ -18,6 +19,20 @@ use crate::api::{
 };
 
 pub const NOTION_VERSION: &str = "2025-09-03";
+/// The version [`NotionClient::retrieve_page_markdown`] is sent with: the
+/// Markdown endpoint exists only from 2026-03-11 on (ADR 0040).
+pub const MARKDOWN_VERSION: &str = "2026-03-11";
+
+/// `GET /v1/pages/{id}/markdown`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PageMarkdown {
+    #[serde(default)]
+    pub markdown: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub unknown_block_ids: Vec<String>,
+}
 pub const DEFAULT_BASE_URL: &str = "https://api.notion.com";
 pub const CONNECTOR_ID: &str = "notion";
 
@@ -356,6 +371,22 @@ impl NotionClient {
         body: Option<&Value>,
         repeat: Repeat,
     ) -> NResult<T> {
+        self.send_as(NOTION_VERSION, method, path, query, body, repeat)
+            .await
+    }
+
+    /// [`Self::send`] under another `Notion-Version`, for the one endpoint
+    /// that needs a newer version than the rest of the client
+    /// ([`Self::retrieve_page_markdown`]).
+    async fn send_as<T: DeserializeOwned>(
+        &self,
+        version: &str,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+        repeat: Repeat,
+    ) -> NResult<T> {
         // Ids are interpolated into paths; refuse anything that could
         // re-route the request (e.g. `../`), for every client.
         if !is_plain_path(path) {
@@ -383,7 +414,7 @@ impl NotionClient {
                 .http
                 .request(method.clone(), &url)
                 .bearer_auth(&self.inner.token)
-                .header("Notion-Version", NOTION_VERSION);
+                .header("Notion-Version", version);
             if !query.is_empty() {
                 req = req.query(query);
             }
@@ -514,6 +545,54 @@ impl NotionClient {
             Repeat::Safe,
         )
         .await
+    }
+
+    /// A page's content as Markdown in one request (`GET
+    /// /v1/pages/{id}/markdown`, Notion-Version [`MARKDOWN_VERSION`],
+    /// `markdown_version=v2`). Child pages and databases appear as
+    /// `<page url="…">` / `<database url="…">` tags; see
+    /// [`crate::content::render_markdown_endpoint`].
+    pub async fn retrieve_page_markdown(&self, id: &str) -> NResult<PageMarkdown> {
+        self.send_as(
+            MARKDOWN_VERSION,
+            Method::GET,
+            &format!("/v1/pages/{id}/markdown"),
+            &[("markdown_version", "v2".to_owned())],
+            None,
+            Repeat::Safe,
+        )
+        .await
+    }
+
+    /// One page of `POST /v1/search` results, most recently edited first.
+    pub async fn search_page(
+        &self,
+        object: Option<&str>,
+        cursor: Option<&str>,
+        page_size: u32,
+    ) -> NResult<ListResponse<SearchResult>> {
+        let mut body = json!({
+            "page_size": page_size.clamp(1, 100),
+            "sort": { "timestamp": "last_edited_time", "direction": "descending" },
+        });
+        if let Some(o) = object {
+            body["filter"] = json!({ "property": "object", "value": o });
+        }
+        if let Some(c) = cursor {
+            body["start_cursor"] = c.into();
+        }
+        let page: ListResponse<Value> = self
+            .send(Method::POST, "/v1/search", &[], Some(&body), Repeat::Safe)
+            .await?;
+        Ok(ListResponse {
+            results: page
+                .results
+                .into_iter()
+                .filter_map(SearchResult::parse)
+                .collect(),
+            next_cursor: page.next_cursor,
+            has_more: page.has_more,
+        })
     }
 
     /// One page of query results. Non-page results (wiki data sources) are skipped.
@@ -843,6 +922,27 @@ mod tests {
             .await;
         let ds = client(&server).retrieve_data_source("ds1").await.unwrap();
         assert_eq!(ds.name(), "Tasks");
+    }
+
+    #[tokio::test]
+    async fn reads_page_markdown_under_its_own_version() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/pages/p1/markdown"))
+            .and(header("notion-version", MARKDOWN_VERSION))
+            .and(wiremock::matchers::query_param("markdown_version", "v2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "object": "page_markdown", "id": "p1",
+                "markdown": "# Invented\n\nText.", "truncated": true,
+                "unknown_block_ids": ["b9"]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let md = client(&server).retrieve_page_markdown("p1").await.unwrap();
+        assert_eq!(md.markdown, "# Invented\n\nText.");
+        assert!(md.truncated);
+        assert_eq!(md.unknown_block_ids, ["b9"]);
     }
 
     #[tokio::test]

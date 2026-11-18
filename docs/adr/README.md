@@ -46,6 +46,7 @@ that explain why.
 | [0037](0037-every-task-has-a-status.md) | Every task has a status: the hub and the Notion connector refuse a new task without one, and a change to a task that has none must give one; agents pick it or ask the user; the app sends To do; Review flags `no_status` | Accepted | [Hub](../components/hub.md), [Notion](../components/notion.md), [Atrium app](../components/edge.md), [Client and CLI](../components/cli.md), [Clients](../clients.md) |
 | [0038](0038-android-widget-background-refresh.md) | The Android widget refreshes in the background: a WorkManager job every 15 minutes, and one at once after a tap with the app not running, runs Rust's refresh over JNI with or without the app (taps sent through the write queue, views fetched, snapshot written); holds kept in `held.json` | Accepted, amends 0027 | [Atrium app](../components/edge.md#on-android) |
 | [0039](0039-shared-calendars.md) | Shared calendars controlled from Notion: a Recurring events database whose rows become occurrence pages 8 weeks ahead (series changes reach every future occurrence except parts changed by hand; removed ones stay removed), and a Calendar connections database whose rows send entries to someone's Google calendar (one-way or two-way: edits go to Notion, deletes hide it for them, new events become entries) or as an ICS subscribe link served by the hub on its one public port (443, TLS from Let's Encrypt, feeds only); the projection becomes the `config` connection | Accepted, amends 0002 and 0016 | [Calendars and meetings](../components/calendar.md) |
+| [0040](0040-knowledge-sources.md) | Knowledge sources: any Notion page (with sub-pages) or database, from a Knowledge sources database (rows get a status), `kb.sources` or project pages; a recursive crawl (dedup to the nearest source, 8 levels, 1000 pages per source), rendered with Notion's Markdown endpoint; documents carry source, path, parent, kind and properties; a 5-minute incremental pass; reads limited by account and archive; writes in three tiers (safe, risky with go-ahead and versions, destructive asked every time), never schema changes | Accepted, builds on 0008, 0012 and 0039 | [AI and knowledge base](../components/ai-kb.md), [Hub](../components/hub.md), [Notion](../components/notion.md) |
 
 ```mermaid
 flowchart LR
@@ -82,6 +83,7 @@ flowchart LR
   a16 -- "amended by" --> a39["0039 shared calendars:<br/>series, connections"]
   a12 --> a16
   a2["0002 hosting"] --> a7["0007 build and deploy"]
+  a8 & a12 & a39 --> a40["0040 knowledge sources"]
 ```
 
 Questions that are not decided yet are in [Open questions](../open-questions.md).

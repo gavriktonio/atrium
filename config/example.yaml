@@ -131,6 +131,18 @@ kb:
     #   url: https://api.deepinfra.com/v1/openai
     #   model: Qwen/Qwen3-Embedding-0.6B
     #   key_env: ATRIUM_DEEPINFRA_KEY
+  # Knowledge sources (ADR 0040), besides every project page and its
+  # sub-pages. A source is any Notion page (with all its sub-pages) or
+  # database (every row). Either a Knowledge sources database, whose rows
+  # are the sources and get an `Atrium` status text, or one source here.
+  sources:
+    - database: notion:personal/2f0e0000-0000-0000-0000-000000000010
+    - account: work
+      link: https://www.notion.so/acme/Team-wiki-2f0e0000000000000000000000000011
+      name: Team wiki                 # default: the page's title
+      purpose: How we run things; new runbooks go under Runbooks.
+      project: atrium                 # a project id or name (optional)
+      # enabled: false                # keeps it listed but not indexed
 
 # Toggl Track entries mirrored into three Notion databases every 30 minutes
 # (ADR 0026): one row per entry, project metadata, and Day/Week/Month

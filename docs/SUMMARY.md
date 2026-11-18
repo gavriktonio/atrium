@@ -72,6 +72,7 @@
   - [0037 Every task has a status](adr/0037-every-task-has-a-status.md)
   - [0038 The Android widget's background refresh](adr/0038-android-widget-background-refresh.md)
   - [0039 Shared calendars: series and connections](adr/0039-shared-calendars.md)
+  - [0040 Knowledge sources](adr/0040-knowledge-sources.md)
 - [Open questions](open-questions.md)
 
 # Background

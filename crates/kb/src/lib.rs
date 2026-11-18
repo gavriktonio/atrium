@@ -27,14 +27,22 @@ use sha2::{Digest, Sha256};
 
 pub mod chunk;
 pub mod ingest;
+pub mod meta;
 mod vec;
 
 pub use chunk::{Chunk, ChunkConfig, chunk_markdown};
+pub use meta::{DocFilter, DocMeta, Listing, StoredDocument};
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    name: "kb/0001_init",
-    sql: include_str!("../migrations/0001_init.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "kb/0001_init",
+        sql: include_str!("../migrations/0001_init.sql"),
+    },
+    Migration {
+        name: "kb/0002_document_meta",
+        sql: include_str!("../migrations/0002_document_meta.sql"),
+    },
+];
 
 /// Reciprocal rank fusion constant.
 const RRF_K: f32 = 60.0;
@@ -57,11 +65,34 @@ fn vector_bytes(v: &[f32]) -> Vec<u8> {
 }
 
 /// The text that is embedded for a chunk (and hashed to detect changes).
+#[cfg(test)]
 fn embed_text(title: &str, heading: &str, text: &str) -> String {
-    if heading.is_empty() || heading == title {
-        format!("{title}\n\n{text}")
+    embed_text_with(title, heading, "", text)
+}
+
+/// [`embed_text`] with the document's context (path and property header,
+/// [`DocMeta::context`]) after the title line. Without a context the text
+/// is what it always was, so cached vectors stay valid.
+fn embed_text_with(title: &str, heading: &str, context: &str, text: &str) -> String {
+    let head = if heading.is_empty() || heading == title {
+        title.to_owned()
     } else {
-        format!("{title} — {heading}\n\n{text}")
+        format!("{title} — {heading}")
+    };
+    if context.is_empty() {
+        format!("{head}\n\n{text}")
+    } else {
+        format!("{head}\n{context}\n\n{text}")
+    }
+}
+
+/// What goes into the FTS `heading` column: the chunk's heading and the
+/// document's context, so paths and properties are keyword-searchable.
+fn fts_heading(heading: &str, context: &str) -> String {
+    if context.is_empty() {
+        heading.to_owned()
+    } else {
+        format!("{heading}\n{context}")
     }
 }
 
@@ -98,6 +129,8 @@ pub struct ScopedHit {
     /// Heading path and full text of the best-matching chunk.
     pub heading: String,
     pub text: String,
+    /// The document's structure (source, path, properties).
+    pub meta: DocMeta,
 }
 
 #[derive(Clone)]
@@ -205,8 +238,10 @@ impl Kb {
             .blocking(move |conn| {
                 let mut stmt = conn
                     .prepare(&format!(
-                        "SELECT c.id, c.content_hash, d.title, c.heading, c.text
+                        "SELECT c.id, c.content_hash, d.title, c.heading, c.text,
+                             COALESCE(m.context, '')
                          FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
+                         LEFT JOIN kb_document_meta m ON m.document_id = d.id
                          WHERE c.id NOT IN (SELECT chunk_id FROM {table})
                          ORDER BY c.id"
                     ))
@@ -216,9 +251,10 @@ impl Kb {
                         Ok(PendingEmbedding {
                             chunk_id: r.get(0)?,
                             hash: r.get(1)?,
-                            text: embed_text(
+                            text: embed_text_with(
                                 &r.get::<_, String>(2)?,
                                 &r.get::<_, String>(3)?,
+                                &r.get::<_, String>(5)?,
                                 &r.get::<_, String>(4)?,
                             ),
                         })
@@ -319,12 +355,32 @@ impl Kb {
         query: &SearchQuery,
         accounts: Option<&[String]>,
     ) -> Result<Vec<ScopedHit>> {
-        let limit = if query.limit == 0 { 10 } else { query.limit };
+        let filter = DocFilter {
+            project: query.project.clone(),
+            exclude_projects: query.exclude_projects.clone(),
+            sources: query.sources.clone(),
+            accounts: accounts.map(<[String]>::to_vec),
+            ..DocFilter::default()
+        };
+        self.search_filtered(&query.text, query.limit, &filter)
+            .await
+    }
+
+    /// Hybrid search over the documents `filter` admits: the best chunk of
+    /// each, best first. Every filter applies inside both rankings, before
+    /// their candidate cut, so documents left out never crowd out others.
+    pub async fn search_filtered(
+        &self,
+        text: &str,
+        limit: usize,
+        filter: &DocFilter,
+    ) -> Result<Vec<ScopedHit>> {
+        let limit = if limit == 0 { 10 } else { limit };
         let candidates = (limit * CANDIDATES_PER_HIT).max(20);
 
         let query_vec = match &self.space {
-            Some(space) if !query.text.trim().is_empty() => {
-                match space.embedder.embed_query(&query.text).await {
+            Some(space) if !text.trim().is_empty() => {
+                match space.embedder.embed_query(text).await {
                     Ok(v) => Some((space.table.clone(), vector_bytes(&v))),
                     Err(e) => {
                         tracing::warn!("kb: vector search skipped: {e}");
@@ -334,45 +390,12 @@ impl Kb {
             }
             _ => None,
         };
-        let fts = Self::fts_query(&query.text);
-        let project = query.project.clone();
-        let excluded = query.exclude_projects.clone();
-        let sources = query.sources.clone();
-        let accounts = accounts.map(<[String]>::to_vec);
+        let fts = Self::fts_query(text);
+        let filter = filter.clone();
 
         self.blocking(move |conn| {
             // Filters shared by both rankings, applied on the joined document.
-            let mut filter = String::new();
-            let mut filter_params: Vec<String> = Vec::new();
-            if let Some(p) = &project {
-                filter.push_str(" AND d.project = ?");
-                filter_params.push(p.clone());
-            }
-            if !excluded.is_empty() {
-                filter.push_str(&format!(
-                    " AND (d.project IS NULL OR d.project NOT IN ({}))",
-                    vec!["?"; excluded.len()].join(", ")
-                ));
-                filter_params.extend(excluded.iter().cloned());
-            }
-            if !sources.is_empty() {
-                filter.push_str(&format!(
-                    " AND d.source IN ({})",
-                    vec!["?"; sources.len()].join(", ")
-                ));
-                filter_params.extend(sources.iter().cloned());
-            }
-            if let Some(accounts) = &accounts {
-                if accounts.is_empty() {
-                    filter.push_str(" AND 0");
-                } else {
-                    filter.push_str(&format!(
-                        " AND json_extract(d.metadata, '$.account') IN ({})",
-                        vec!["?"; accounts.len()].join(", ")
-                    ));
-                    filter_params.extend(accounts.iter().cloned());
-                }
-            }
+            let (cond, filter_params) = filter.sql();
 
             // chunk id -> (fused score, snippet)
             let mut scores: HashMap<i64, f32> = HashMap::new();
@@ -383,11 +406,12 @@ impl Kb {
                     "SELECT c.id, snippet(kb_fts, 2, '', '', '…', 32)
                      FROM kb_fts JOIN kb_chunks c ON c.id = kb_fts.rowid
                      JOIN kb_documents d ON d.id = c.document_id
-                     WHERE kb_fts MATCH ?{filter}
+                     WHERE kb_fts MATCH ?{cond}
                      ORDER BY bm25(kb_fts, 4.0, 2.0, 1.0) LIMIT {candidates}"
                 );
                 let mut stmt = conn.prepare(&sql).map_err(store_err)?;
-                let params = std::iter::once(fts.clone()).chain(filter_params.iter().cloned());
+                let params = std::iter::once(rusqlite::types::Value::from(fts.clone()))
+                    .chain(filter_params.iter().cloned());
                 let rows = stmt
                     .query_map(params_from_iter(params), |r| {
                         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
@@ -401,23 +425,32 @@ impl Kb {
             }
 
             if let Some((table, bytes)) = &query_vec {
+                // Project and sources run as vec0 metadata columns; the rest
+                // as one `chunk_id IN (...)` constraint inside the KNN.
+                let rest = DocFilter {
+                    project: None,
+                    sources: Vec::new(),
+                    ..filter.clone()
+                };
+                let (rest_cond, rest_params) = rest.sql();
                 let only = VectorFilter {
-                    project: project.as_deref(),
-                    excluded: &excluded,
-                    sources: &sources,
-                    accounts: accounts.as_deref(),
+                    project: filter.project.as_deref(),
+                    sources: &filter.sources,
+                    docs: (!rest_cond.is_empty())
+                        .then_some((rest_cond.as_str(), rest_params.as_slice())),
+                    ..VectorFilter::default()
                 };
                 let ids = vector_ranked(conn, table, bytes, only, candidates)?;
                 let mut check = conn
                     .prepare(&format!(
                         "SELECT 1 FROM kb_chunks c JOIN kb_documents d ON d.id = c.document_id
-                         WHERE c.id = ?{filter}"
+                         WHERE c.id = ?{cond}"
                     ))
                     .map_err(store_err)?;
                 let mut rank = 0;
                 for id in ids {
                     let params = std::iter::once(rusqlite::types::Value::from(id))
-                        .chain(filter_params.iter().cloned().map(Into::into));
+                        .chain(filter_params.iter().cloned());
                     let ok = check.exists(params_from_iter(params)).map_err(store_err)?;
                     if ok {
                         *scores.entry(id).or_default() += 1.0 / (RRF_K + rank as f32 + 1.0);
@@ -432,32 +465,27 @@ impl Kb {
             let mut seen = std::collections::HashSet::new();
             let mut hits = Vec::new();
             let mut stmt = conn
-                .prepare(
-                    "SELECT d.id, d.title, d.url, d.project, c.text, d.source,
-                         json_extract(d.metadata, '$.account'), c.heading
+                .prepare(&format!(
+                    "SELECT {}, c.text, c.heading
                      FROM kb_chunks c
                      JOIN kb_documents d ON d.id = c.document_id WHERE c.id = ?1",
-                )
+                    meta::DOC_COLUMNS
+                ))
                 .map_err(store_err)?;
             for (chunk_id, score) in ranked {
                 if hits.len() >= limit {
                     break;
                 }
-                let (doc_id, title, url, project, text, source, account, heading) = stmt
+                let (doc, text, heading) = stmt
                     .query_row([chunk_id], |r| {
                         Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                            r.get::<_, Option<String>>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, String>(5)?,
-                            r.get::<_, Option<String>>(6)?,
+                            meta::doc_from_row(r)?,
                             r.get::<_, String>(7)?,
+                            r.get::<_, String>(8)?,
                         ))
                     })
                     .map_err(store_err)?;
-                if !seen.insert(doc_id.clone()) {
+                if !seen.insert(doc.id.clone()) {
                     continue;
                 }
                 let snippet = snippets
@@ -465,20 +493,79 @@ impl Kb {
                     .unwrap_or_else(|| text.chars().take(240).collect());
                 hits.push(ScopedHit {
                     hit: SearchHit {
-                        document_id: doc_id,
-                        title,
+                        document_id: doc.id,
+                        title: doc.title,
                         snippet,
-                        url,
-                        project,
+                        url: doc.url,
+                        project: doc.project,
                         score,
                     },
-                    source,
-                    account,
+                    source: doc.source,
+                    account: doc.meta.account.clone(),
                     heading,
                     text,
+                    meta: doc.meta,
                 });
             }
             Ok(hits)
+        })
+        .await
+    }
+
+    /// One document with its body, or `None`.
+    pub async fn get_document(&self, id: &str) -> Result<Option<StoredDocument>> {
+        let id = id.to_owned();
+        self.blocking(move |conn| meta::get(conn, &id)).await
+    }
+
+    /// Ids of the documents made from Notion page `page_id` (any form of
+    /// the id), in any account.
+    pub async fn documents_for_page(&self, page_id: &str) -> Result<Vec<String>> {
+        let page_id = page_id.to_owned();
+        self.blocking(move |conn| {
+            let mut stmt = conn
+                .prepare("SELECT document_id FROM kb_document_meta WHERE page_id = ?1 ORDER BY document_id")
+                .map_err(store_err)?;
+            let rows = stmt
+                .query_map([page_id], |r| r.get(0))
+                .map_err(store_err)?
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .map_err(store_err)?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// Documents `filter` admits, ordered by source name, then path (a
+    /// parent before its children), without their bodies.
+    pub async fn list_documents(
+        &self,
+        filter: &DocFilter,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Listing> {
+        let filter = filter.clone();
+        self.blocking(move |conn| meta::list(conn, &filter, offset, limit))
+            .await
+    }
+
+    /// Document count per knowledge source (`source_id`).
+    pub async fn counts_by_source(&self) -> Result<HashMap<String, usize>> {
+        self.blocking(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT source_id, COUNT(*) FROM kb_document_meta
+                     WHERE source_id IS NOT NULL GROUP BY source_id",
+                )
+                .map_err(store_err)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+                })
+                .map_err(store_err)?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()
+                .map_err(store_err)?;
+            Ok(rows)
         })
         .await
     }
@@ -583,6 +670,8 @@ struct VectorFilter<'a> {
     excluded: &'a [String],
     sources: &'a [String],
     accounts: Option<&'a [String]>,
+    /// Further conditions over `kb_documents d` ([`DocFilter::sql`]).
+    docs: Option<(&'a str, &'a [rusqlite::types::Value])>,
 }
 
 /// Nearest chunks to the query vector, best first, at most `candidates`.
@@ -606,6 +695,7 @@ fn vector_ranked(
         excluded,
         sources,
         accounts,
+        docs,
     } = filter;
     if accounts.is_some_and(<[String]>::is_empty) {
         return Ok(Vec::new());
@@ -651,6 +741,13 @@ fn vector_ranked(
                 vec!["?"; accounts.len()].join(", ")
             ));
             params.extend(accounts.iter().map(|a| a.clone().into()));
+        }
+        if let Some((cond, values)) = docs {
+            sql.push_str(&format!(
+                " AND v.chunk_id IN (SELECT c.id FROM kb_chunks c
+                     JOIN kb_documents d ON d.id = c.document_id WHERE 1{cond})"
+            ));
+            params.extend(values.iter().cloned());
         }
         let mut stmt = conn.prepare(&sql).map_err(store_err)?;
         let rows = stmt
@@ -707,14 +804,19 @@ fn gc_embeddings(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn doc_hash(doc: &Document) -> String {
-    hex_sha256(&format!(
+fn doc_hash(doc: &Document, context: &str) -> String {
+    let mut s = format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}",
         doc.source,
         doc.title,
         doc.project.as_deref().unwrap_or(""),
         doc.body
-    ))
+    );
+    if !context.is_empty() {
+        s.push('\u{1f}');
+        s.push_str(context);
+    }
+    hex_sha256(&s)
 }
 
 #[async_trait]
@@ -727,7 +829,9 @@ impl KnowledgeBase for Kb {
                 text: doc.title.clone(),
             });
         }
-        let hash = doc_hash(&doc);
+        let meta = DocMeta::from_metadata(&doc.metadata);
+        let context = meta.context(&doc.title);
+        let hash = doc_hash(&doc, &context);
         let space = self.space.clone();
         let table = space.as_ref().map(|s| s.table.clone());
         let space_id = space.as_ref().map(|s| s.embedder.space().to_string());
@@ -762,6 +866,7 @@ impl KnowledgeBase for Kb {
                     ],
                 )
                 .map_err(store_err)?;
+                meta::store(&tx, &doc, &meta, &context)?;
                 if unchanged {
                     tx.commit().map_err(store_err)?;
                     return Ok(Vec::new());
@@ -770,7 +875,7 @@ impl KnowledgeBase for Kb {
                 delete_chunks(&tx, &doc.id)?;
                 let mut pending = Vec::new();
                 for (ord, c) in chunks.iter().enumerate() {
-                    let text = embed_text(&doc.title, &c.heading, &c.text);
+                    let text = embed_text_with(&doc.title, &c.heading, &context, &c.text);
                     let content_hash = hex_sha256(&text);
                     tx.execute(
                         "INSERT INTO kb_chunks (document_id, ord, heading, text, content_hash)
@@ -781,7 +886,7 @@ impl KnowledgeBase for Kb {
                     let chunk_id = tx.last_insert_rowid();
                     tx.execute(
                         "INSERT INTO kb_fts (rowid, title, heading, text) VALUES (?1, ?2, ?3, ?4)",
-                        params![chunk_id, doc.title, c.heading, c.text],
+                        params![chunk_id, doc.title, fts_heading(&c.heading, &context), c.text],
                     )
                     .map_err(store_err)?;
                     if let (Some(table), Some(space_id)) = (&table, &space_id) {
@@ -827,6 +932,7 @@ impl KnowledgeBase for Kb {
             delete_chunks(&tx, &id)?;
             tx.execute("DELETE FROM kb_documents WHERE id = ?1", [&id])
                 .map_err(store_err)?;
+            meta::remove(&tx, &id)?;
             gc_embeddings(&tx)?;
             tx.commit().map_err(store_err)?;
             Ok(())

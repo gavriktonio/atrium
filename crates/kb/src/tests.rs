@@ -639,3 +639,225 @@ async fn other_accounts_cannot_crowd_out_vector_results() {
         .is_empty()
     );
 }
+
+fn structured(
+    id: &str,
+    title: &str,
+    body: &str,
+    source_id: &str,
+    path: &[&str],
+    props: &[(&str, &[&str])],
+) -> Document {
+    let mut d = doc(id, "notion", None, title, body);
+    let meta = crate::DocMeta {
+        account: Some("personal".into()),
+        page_id: Some(id.rsplit(':').next().unwrap().into()),
+        source_id: Some(source_id.into()),
+        source_name: Some(path[0].into()),
+        kind: Some(if props.is_empty() { "page" } else { "row" }.into()),
+        parent_id: None,
+        path: path.iter().map(|s| s.to_string()).collect(),
+        database_id: None,
+        database_name: None,
+        properties: props
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
+            .collect(),
+    };
+    meta.write_to(&mut d.metadata);
+    d
+}
+
+async fn seed_structured(kb: &Kb) {
+    for d in [
+        structured(
+            "notion:personal:wiki",
+            "Wiki",
+            "# Wiki\n\nThe home of the notes.",
+            "src-wiki",
+            &["Wiki"],
+            &[],
+        ),
+        structured(
+            "notion:personal:infra",
+            "Infra",
+            "Servers and the network.",
+            "src-wiki",
+            &["Wiki", "Infra"],
+            &[],
+        ),
+        structured(
+            "notion:personal:vps",
+            "Rent a VPS",
+            "We rent a small machine in Falkenstein.",
+            "src-decisions",
+            &["Decisions", "Rent a VPS"],
+            &[("Status", &["Accepted"]), ("Tags", &["hosting", "cost"])],
+        ),
+        structured(
+            "notion:personal:colo",
+            "Colocation",
+            "Put our own box in a rack.",
+            "src-decisions",
+            &["Decisions", "Colocation"],
+            &[("Status", &["Rejected"]), ("Tags", &["hosting"])],
+        ),
+    ] {
+        kb.upsert(d).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn structured_documents_filter_by_source_path_and_properties() {
+    let (kb, _) = kb();
+    seed_structured(&kb).await;
+    let ids = |hits: Vec<crate::ScopedHit>| -> Vec<String> {
+        let mut v: Vec<String> = hits.into_iter().map(|h| h.hit.document_id).collect();
+        v.sort();
+        v
+    };
+
+    // The property header is keyword-searchable although not in the body.
+    let accepted = crate::DocFilter {
+        properties: vec![("status".into(), "accepted".into())],
+        ..Default::default()
+    };
+    let hits = kb.search_filtered("hosting", 5, &accepted).await.unwrap();
+    assert_eq!(ids(hits.clone()), ["notion:personal:vps"]);
+    assert_eq!(hits[0].meta.path, ["Decisions", "Rent a VPS"]);
+    assert_eq!(hits[0].meta.properties["Tags"], ["hosting", "cost"]);
+    let hosting = crate::DocFilter {
+        properties: vec![("Tags".into(), "Hosting".into())],
+        ..Default::default()
+    };
+    assert_eq!(
+        ids(kb
+            .search_filtered("rack machine", 5, &hosting)
+            .await
+            .unwrap()),
+        ["notion:personal:colo", "notion:personal:vps"]
+    );
+
+    let infra = crate::DocFilter {
+        path_prefix: crate::meta::parse_path("wiki > INFRA"),
+        ..Default::default()
+    };
+    assert_eq!(
+        ids(kb
+            .search_filtered("servers network notes", 5, &infra)
+            .await
+            .unwrap()),
+        ["notion:personal:infra"]
+    );
+    // Whole segments only: `Wik` is no prefix of `Wiki`.
+    let partial = crate::DocFilter {
+        path_prefix: vec!["Wik".into()],
+        ..Default::default()
+    };
+    assert!(
+        kb.search_filtered("notes", 5, &partial)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let wiki = crate::DocFilter {
+        source_ids: vec!["src-wiki".into()],
+        ..Default::default()
+    };
+    let listed = kb.list_documents(&wiki, 0, 10).await.unwrap();
+    assert_eq!(listed.total, 2);
+    let titles: Vec<&str> = listed.documents.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(titles, ["Wiki", "Infra"], "a parent sorts before its child");
+    assert!(listed.documents[0].body.is_none());
+    let page = kb
+        .list_documents(&crate::DocFilter::default(), 1, 2)
+        .await
+        .unwrap();
+    assert_eq!((page.total, page.documents.len()), (4, 2));
+
+    let counts = kb.counts_by_source().await.unwrap();
+    assert_eq!((counts["src-wiki"], counts["src-decisions"]), (2, 2));
+}
+
+#[tokio::test]
+async fn documents_are_read_back_whole_and_removed_with_their_structure() {
+    let (kb, _) = kb();
+    seed_structured(&kb).await;
+    let d = kb
+        .get_document("notion:personal:vps")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        d.body.as_deref(),
+        Some("We rent a small machine in Falkenstein.")
+    );
+    assert_eq!(d.meta.source_id.as_deref(), Some("src-decisions"));
+    assert_eq!(
+        kb.documents_for_page("vps").await.unwrap(),
+        ["notion:personal:vps"]
+    );
+
+    kb.delete("notion:personal:vps").await.unwrap();
+    assert!(
+        kb.get_document("notion:personal:vps")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let conn = kb.db().conn().unwrap();
+    let left: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM kb_document_meta WHERE document_id = 'notion:personal:vps')
+                  + (SELECT COUNT(*) FROM kb_properties WHERE document_id = 'notion:personal:vps')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn a_changed_property_reembeds_the_document() {
+    let (kb, embedder) = kb();
+    seed_structured(&kb).await;
+    let before = embedder.calls();
+    seed_structured(&kb).await;
+    assert_eq!(
+        embedder.calls(),
+        before,
+        "unchanged documents are not embedded again"
+    );
+    kb.upsert(structured(
+        "notion:personal:colo",
+        "Colocation",
+        "Put our own box in a rack.",
+        "src-decisions",
+        &["Decisions", "Colocation"],
+        &[("Status", &["Accepted"])],
+    ))
+    .await
+    .unwrap();
+    assert!(embedder.calls() > before);
+    let accepted = crate::DocFilter {
+        properties: vec![("Status".into(), "Accepted".into())],
+        ..Default::default()
+    };
+    assert_eq!(kb.list_documents(&accepted, 0, 10).await.unwrap().total, 2);
+}
+
+#[test]
+fn sections_are_cut_at_the_next_heading_of_their_level() {
+    let body = "# Plan\n\nIntro.\n\n## Risks\n\nFlood.\n\n```\n# not a heading\n```\n\n### Detail\n\nDeep.\n\n## Budget\n\nSmall.\n";
+    assert_eq!(
+        crate::meta::section(body, "risks").unwrap(),
+        "## Risks\n\nFlood.\n\n```\n# not a heading\n```\n\n### Detail\n\nDeep."
+    );
+    assert_eq!(
+        crate::meta::section(body, "Plan > Budget").unwrap(),
+        "## Budget\n\nSmall."
+    );
+    assert!(crate::meta::section(body, "Nope").is_none());
+    assert_eq!(crate::meta::value_key("TRUE"), "yes");
+}

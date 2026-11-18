@@ -17,7 +17,7 @@ flowchart LR
   m6["M6 Dashboard"]:::most
   m7["M7 Migrate from Hermes"]:::todo
   m8["M8 Email"]:::most
-  m9["M9 More knowledge"]:::todo
+  m9["M9 Knowledge base in Notion"]:::most
   m0 --> m1 & m2 & m3
   m1 & m2 --> m3
   m1 --> m4
@@ -71,7 +71,7 @@ Integration afterwards: `guess_task_properties` (B + C) and the form's Submit
 ## M2: AI layer + knowledge base foundation
 - [x] AI router: Qwen over tailnet → cloud fallback (ChatGPT subscription via Codex, or OpenAI API); structured output; prompt templates in the repo (ADR 0008)
 - [x] Knowledge base core: document model, ingestion interface (any source can push docs), chunking, FTS5 + `sqlite-vec`, embeddings provider (Qwen3-Embedding-0.6B on the Mac/PC, ADR 0008)
-- [x] First ingestion source: the Notion project pages, every account (`atrium-hub kb ingest|search|stats`)
+- [x] First ingestion source: the Notion project pages, every account (`atrium-hub kb ingest|search|stats`); grown into knowledge sources in M9
 - [x] Jobs: `guess_task_properties(selection, context, source_app)` → project, database, assignee, priority, due, title
 - [ ] Eval set built from real captures (harness + 14 invented cases done; add real, anonymised captures)
 
@@ -177,8 +177,17 @@ Both mailboxes become inbox items, classified on the Mac only ([email](component
 - [ ] Sort obvious Gmail on the VPS while the Mac is off (ADR 0033, later)
 - [ ] Notifications for important email
 
-## M9: More knowledge sources
-- [ ] Meeting notes, email summaries, repo docs, PDFs, a Markdown notes folder
+## M9: Knowledge base in Notion
+A freeform knowledge base stored in Notion, read and written by agents
+through Atrium ([ADR 0040](adr/0040-knowledge-sources.md)).
+- [x] Knowledge sources: any Notion page (with sub-pages) or database, from a Knowledge sources database (status written back to each row), `kb.sources` in config, or project pages
+- [x] Recursive crawl with dedup, limits and safe removal; Notion's Markdown endpoint for rendering (block renderer as fallback)
+- [x] Document metadata: source, breadcrumb path, parent, kind, database, readable properties; filters and listings in `atrium-kb`
+- [x] Freshness: full crawl every 6 hours, incremental pass every 5 minutes; refresh and re-index functions
+- [ ] Read operations, CLI and MCP tools: search with filters, get a document or section, list documents and sources, refresh (part 2)
+- [ ] Write operations in three tiers: create and append; replace, retitle, re-property and move with the user's go-ahead and versions; delete to the trash, asked every time (part 3)
+- [ ] A VPS embedder and a search eval harness (part 4)
+- [ ] Later: non-Notion sources (meeting notes, email summaries, repo docs, PDFs, a Markdown notes folder)
 
 ## Later
 Raycast extension, widgets, work Discord (own ADR), more capture paths

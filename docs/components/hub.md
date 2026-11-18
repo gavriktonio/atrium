@@ -34,7 +34,7 @@ flowchart TB
     reg[("registry + people<br/>registry.rs")]
     sug[("inbox items, Skipped log<br/>inbox.rs")]
     meet[("meeting cache<br/>meetings.rs")]
-    kb[("knowledge base<br/>knowledge.rs → atrium-kb")]
+    kb[("knowledge base<br/>knowledge/ → atrium-kb")]
     outbox[("outbox + audit log<br/>atrium-store")]
     tt[("time entries mirror<br/>time_tracking.rs")]
     msgs[("messages<br/>messages.rs")]
@@ -44,7 +44,7 @@ flowchart TB
     sync["task sync, 60 s<br/>sync.rs"]
     rr["registry refresh, 30 min"]
     flush["outbox flush, 1 min"]
-    ingest["knowledge ingest, 6 h"]
+    ingest["knowledge crawl, 6 h;<br/>edits every 5 min"]
     cal["calendars, 60 s<br/>calendar.rs"]
     time["time tracking, 30 min<br/>time_tracking.rs"]
     wake["snoozed items waking, 1 min<br/>service/inbox.rs"]
@@ -194,7 +194,9 @@ and announces `project.changed`. `service::hidden_projects` is the one
 rule: `projects.list`, `tasks.list`, `meetings.list` and
 `knowledge.search` leave archived projects (their databases, tasks,
 entries and pages) out unless `include_archived=true` or `project=`
-names one. `tasks.today`, `form_options.get` and the capture model's
+names one. Every knowledge-base read takes `service::knowledge_scope`
+(readable accounts, archived projects out) the same way.
+`tasks.today`, `form_options.get` and the capture model's
 project list always leave them out. Reads by ref or id (`tasks.get`,
 `tasks.review`, `databases.get`) find them.
 
@@ -323,7 +325,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `suggestions/0001_init`, `suggestions/0002_decided_by` | suggestions, read-only since `inbox/0002` copied them into inbox items |
 | `inbox/0001_init`, `inbox/0002_from_suggestions` | inbox items and the Skipped log ([ADR 0030](../adr/0030-inbox-items.md)) |
 | `tokens/0001_init` | tokens |
-| `knowledge/0001_pages`, `kb/0001_init` | knowledge base |
+| `knowledge/0001_pages`, `knowledge/0002_sources`, `kb/0001_init`, `kb/0002_document_meta` | knowledge base: crawl state, sources and cursors; documents, chunks, structure ([ADR 0040](../adr/0040-knowledge-sources.md)) |
 | `notion/0001_idempotency` | Notion idempotency store |
 | `meetings/0001_cache`, `meetings/0002_projection` | meeting cache and the Google projection ([calendars](calendar.md)) |
 | `projects/0001_archived` | archived projects |
@@ -344,7 +346,7 @@ Each module registers its own migrations in `atrium-store`, named
 | `tasks today\|list\|sync` | the task cache |
 | `notion discover\|draft-mapping\|tasks\|create-task` | Notion: discovery, mapping drafts, tasks; writes go through the outbox |
 | `registry` | what the capture form will offer |
-| `kb ingest\|search\|stats` | the knowledge base |
+| `kb ingest\|sources\|search\|get\|list\|refresh\|stats` | the knowledge base: crawl, sources, search with filters, one document, listings, refresh now ([AI and knowledge base](ai-kb.md#knowledge-base)) |
 | `calendar sync\|status\|list\|project\|flush` | calendars and the Google projection ([calendars](calendar.md)) |
 | `time sync [--dry-run] [--days N]\|status` | Toggl → Notion time tracking ([time tracking](time-tracking.md)) |
 

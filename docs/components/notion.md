@@ -101,6 +101,10 @@ strikethrough, underline, colour, code, links, inline equations and page,
 person and date mentions. Otherwise (an uploaded file, a sub-page, a
 database, columns, a synced block, a callout with a custom icon) it is
 read-only, with a `reason`, and rendered by `content.rs` for reading.
+The knowledge base renders pages with Notion's Markdown endpoint instead
+(`content::render_markdown_endpoint`, one request per page, sent with
+`Notion-Version: 2026-03-11`), falling back to `content.rs` where it is
+refused ([ADR 0040](../adr/0040-knowledge-sources.md)).
 Appending works on any body.
 
 The dialect is Notion-flavored Markdown, so it reads back exactly as

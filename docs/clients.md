@@ -205,7 +205,7 @@ REST reach all of them.
 | `inbox_add` | `inbox:add` | one `action` (`create_task`, `update_task` or `create_event`) or a `note`, `title`, `source`, `source_key`, `guesses`, `idempotency_key` | Proposes one thing the user did not ask for; three things make three items with the same `source_key` |
 | `inbox_complete` | `inbox:add` + the target's write scope | `id`, `action` (changed, same kind) | Applies an item handed off to the agent, through the outbox |
 | `inbox_return` | `inbox:add` | `id`, `reason` | Gives a handed-off item back to the Inbox |
-| `search_context` | `search` | `query`, `project`, `include_archived`, `limit` (default 5, max 20) | Searches the knowledge base (Notion project pages for now) |
+| `search_context` | `search` | `query`, `project`, `include_archived`, `limit` (default 5, max 20) | Searches the knowledge base (Notion knowledge sources: project pages and the sources in [AI and knowledge base](components/ai-kb.md#knowledge-sources)) |
 | `list_meetings` | `meetings:read` | `from`, `to` (dates, default the next 7 days), `account`, `project`, `kind`, `calendar`, `text`, `include_archived`, `limit` | Calendar entries from Notion calendars and shown Google calendars |
 | `list_calendars` | `meetings:read` | none | Calendars: `ref`, name, account, time zone, `writable`, optional `fields`; the projection |
 | `create_meeting` | `meetings:write:<account>` | `title`, `calendar` (a ref), `start`/`end` (RFC 3339 with offset) or `date`/`end_date`, `timezone`, `kind`, `project`, `attendees`, `location`, `body`, `idempotency_key` | Creates an entry the user asked for, through the outbox; nobody is invited |

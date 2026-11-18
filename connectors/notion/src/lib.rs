@@ -9,6 +9,7 @@
 //! - [`draft`]: mapping YAML skeletons for the mapping wizard.
 //! - [`content`]: page blocks as Markdown for the knowledge base.
 //! - [`idempotency`]: key → page records for idempotent creates.
+//! - [`knowledge`]: links to ids and readable properties, for the knowledge base.
 //!
 //! Owned by track M1.
 
@@ -22,6 +23,7 @@ pub mod discovery;
 pub mod draft;
 pub mod engine;
 pub mod idempotency;
+pub mod knowledge;
 pub mod recurrence;
 pub mod schema;
 pub mod series;

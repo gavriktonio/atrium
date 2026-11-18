@@ -365,6 +365,32 @@ pub struct KbConfig {
     /// (e.g. the Mac, then the desktop PC, then a cloud host).
     #[serde(default)]
     pub embedders: Vec<EmbedderEndpoint>,
+    /// Knowledge sources (ADR 0040): Knowledge sources databases, and
+    /// sources listed here directly. Project pages are sources anyway.
+    #[serde(default)]
+    pub sources: Vec<KbSource>,
+}
+
+/// One `kb.sources` entry: either a Knowledge sources database
+/// (`database: notion:<account>/<data_source_id>`), whose rows are the
+/// sources, or one source (`account` and `link`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KbSource {
+    /// A Knowledge sources database.
+    pub database: Option<String>,
+    /// The Notion account of a source listed here.
+    pub account: Option<String>,
+    /// A Notion page or database: its URL or id.
+    pub link: Option<String>,
+    /// Shown instead of the page's or database's title.
+    pub name: Option<String>,
+    /// What lives there and what to write there, for agents.
+    pub purpose: Option<String>,
+    /// A project id or name.
+    pub project: Option<String>,
+    /// Default true.
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +473,9 @@ impl Config {
         if let Some(c) = &config.calendars {
             config.check_calendars(c)?;
         }
+        if let Some(kb) = &config.kb {
+            config.check_kb_sources(&kb.sources)?;
+        }
         if let Some(t) = &config.time_tracking
             && !config.notion.iter().any(|n| n.id == t.notion_account)
         {
@@ -456,6 +485,50 @@ impl Config {
             )));
         }
         Ok(config)
+    }
+
+    fn check_kb_sources(&self, sources: &[KbSource]) -> Result<()> {
+        let known = |a: &str| self.notion.iter().any(|n| n.id == a);
+        for (i, s) in sources.iter().enumerate() {
+            let fail = |m: String| Err(Error::Config(format!("kb: sources[{i}]: {m}")));
+            match (&s.database, &s.account, &s.link) {
+                (Some(db), None, None) => {
+                    let Some((account, _)) = parse_notion_ref(db) else {
+                        return fail(format!(
+                            "database {db:?} is not of the form notion:<account>/<data_source_id>"
+                        ));
+                    };
+                    if !known(account) {
+                        return fail(format!("names unknown notion account {account:?}"));
+                    }
+                    if s.name.is_some()
+                        || s.purpose.is_some()
+                        || s.project.is_some()
+                        || s.enabled.is_some()
+                    {
+                        return fail(
+                            "a Knowledge sources database takes only `database`; its rows hold the rest"
+                                .into(),
+                        );
+                    }
+                }
+                (None, Some(account), Some(link)) => {
+                    if !known(account) {
+                        return fail(format!("names unknown notion account {account:?}"));
+                    }
+                    if link.trim().is_empty() {
+                        return fail("link is empty".into());
+                    }
+                }
+                _ => {
+                    return fail(
+                        "give `database` (a Knowledge sources database), or `account` and `link`"
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_calendars(&self, c: &CalendarsConfig) -> Result<()> {
@@ -630,6 +703,32 @@ mod tests {
             ]
         );
         assert_eq!((p.past_days, p.future_days), (7, 120));
+    }
+
+    #[test]
+    fn kb_sources_are_checked() {
+        let base = "hub: { bind: 127.0.0.1:7410, data_dir: d }\n\
+                    notion: [{ id: work, token_env: W }]\n";
+        let ok = Config::from_yaml(&format!(
+            "{base}kb: {{ sources: [{{ database: notion:work/ks }}, \
+             {{ account: work, link: 'https://www.notion.so/Wiki-0123', purpose: Notes, enabled: false }}] }}\n"
+        ))
+        .unwrap();
+        let sources = ok.kb.unwrap().sources;
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[1].enabled, Some(false));
+        for bad in [
+            "{ database: work/ks }",
+            "{ database: notion:home/ks }",
+            "{ database: notion:work/ks, purpose: x }",
+            "{ account: work }",
+            "{ account: home, link: x }",
+            "{ account: work, link: ' ' }",
+            "{ database: notion:work/ks, account: work, link: x }",
+        ] {
+            let err = Config::from_yaml(&format!("{base}kb: {{ sources: [{bad}] }}\n"));
+            assert!(err.is_err(), "{bad}");
+        }
     }
 
     #[test]

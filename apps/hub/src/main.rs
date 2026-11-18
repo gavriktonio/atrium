@@ -311,7 +311,10 @@ fn start_api(config: &Config, config_path: &Path, db: &Db) -> anyhow::Result<Sta
         Err(e) => tracing::warn!(error = %format!("{e:#}"), "time tracking unavailable"),
     }
     if let Some(k) = knowledge {
-        jobs.push(k.spawn(hub.clone(), registry.clone()));
+        jobs.push(k.spawn(
+            Arc::new(knowledge::NotionKnowledge::new(hub.clone())),
+            registry.clone(),
+        ));
     }
     let accounts = accounts(config);
     let refresher = {

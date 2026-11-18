@@ -9,12 +9,12 @@ hub's SQLite file: chunked documents with FTS5 keyword search and
 
 | | |
 |---|---|
-| Code | [`crates/ai`](../../crates/ai/), [`crates/kb`](../../crates/kb/), hub wiring in [`apps/hub/src/knowledge.rs`](../../apps/hub/src/knowledge.rs) |
+| Code | [`crates/ai`](../../crates/ai/), [`crates/kb`](../../crates/kb/), hub wiring in [`apps/hub/src/knowledge/`](../../apps/hub/src/knowledge/mod.rs) |
 | Track | C (M2) |
-| Decisions | [0003](../adr/0003-ai-policy.md) AI policy, amended by [0008](../adr/0008-subscription-fallback-and-portable-embeddings.md) |
+| Decisions | [0003](../adr/0003-ai-policy.md) AI policy, amended by [0008](../adr/0008-subscription-fallback-and-portable-embeddings.md); [0040](../adr/0040-knowledge-sources.md) knowledge sources |
 | Jobs | `guess_task_properties`; email classification (`email_triage`, `email_extract`, [email](email.md)) |
-| Knowledge sources | Notion project pages of every account |
-| Status | Router, job, KB and first source done; eval set needs real captures |
+| Knowledge sources | Any Notion page (with sub-pages) or database: project pages, a Knowledge sources database, `kb.sources` |
+| Status | Router, job, KB and Notion knowledge sources done; read and write operations next (M9); eval set needs real captures |
 
 ## AI router
 
@@ -59,12 +59,14 @@ cargo run -p atrium-ai --bin email-eval            # against the Mac's Ollama
 
 ```mermaid
 flowchart LR
-  src["Notion project pages<br/>(more sources in M9)"] --> md["rendered to Markdown"]
-  md --> chunk["heading-aware chunks<br/>~500–800 tokens"]
+  src["Knowledge sources:<br/>project pages, a Knowledge sources<br/>database, kb.sources"] --> crawl["recursive crawl<br/>pages, sub-pages, database rows"]
+  crawl --> md["Markdown<br/>(Notion's Markdown endpoint)"]
+  md --> chunk["heading-aware chunks<br/>~500–800 tokens,<br/>path + properties in front"]
   chunk --> fts[("FTS5")]
   chunk --> emb["embedders in order:<br/>Mac Ollama → PC Ollama"]
   emb --> vec[("sqlite-vec<br/>qwen3-embedding-0.6b@1024")]
-  fts & vec --> search["search_context<br/>hybrid, filtered by the token's accounts"]
+  crawl --> meta[("kb_document_meta,<br/>kb_properties")]
+  fts & vec & meta --> search["search, get, list<br/>filtered by the token's accounts"]
 ```
 
 - Any source pushes documents through the `KnowledgeBase` trait
@@ -75,9 +77,98 @@ flowchart LR
 - Changing model creates a new embedding space and re-embeds into it; the
   old vectors stay until removed.
 
+### Knowledge sources
+
+A source is any Notion page or database of a configured account
+([ADR 0040](../adr/0040-knowledge-sources.md)):
+
+| Source | Where it is defined | Id |
+|---|---|---|
+| A project page | the registry (every project with a Notion page) | `project:<project>` |
+| A row of a Knowledge sources database | `kb.sources: [{ database: notion:<account>/<data source> }]` | `row:<account>:<row page>` |
+| A config entry | `kb.sources: [{ account, link, name?, purpose?, project?, enabled? }]` | `config:<account>:<page or database>` |
+
+A Knowledge sources database has these columns. Names are matched
+without regard to case; the first four are also found by type when no
+name matches:
+
+| Column | Type | What |
+|---|---|---|
+| title | title | the source's name (default: the page's or database's title) |
+| `Link` (`Source`, `Page`, `URL`) | URL | a page, database or data source: its link or id (`notion.so`, `app.notion.com`, `notion.site`) |
+| `Enabled` (`Active`) | checkbox | off: listed, not indexed (no checkbox: on) |
+| `Purpose` (`Description`, `About`, `Notes`) | text | what lives there and what agents should write there |
+| `Project` | select, text or relation | a project id, name or alias, or the project page |
+| `Atrium` (`Status`) | text | written by Atrium: `✓ 42 pages indexed · 2026-11-18`, or what is wrong |
+
+The status text goes through the outbox (`knowledge:<account>`,
+`knowledge.source_status`) and the audit log, only when it changed and
+only in writable accounts. [Deploy](../deploy.md#knowledge-sources) has
+the setup steps.
+
+### The crawl
+
+- **Pages:** a page source is the page and every sub-page, one document
+  each; databases on a page give one document per row; rows' sub-pages
+  are followed. A database source is every row of every data source.
+- **Never entered:** task and calendar databases the registry knows,
+  calendar control and time-tracking databases, the Knowledge sources
+  databases, trashed pages.
+- **One document per page:** reached from two sources, a page goes to the
+  one whose root is nearest; on a tie explicit sources beat project pages.
+- **Limits:** 8 levels below a root (a database is a level) and 1000
+  documents per source, logged and shown on the source.
+- **Unchanged pages** (same `last_edited_time` and renderer) are not
+  rendered again.
+- **Failures keep the last version**, of a page and everything below it,
+  of a source whose root fails, or of every row source when its database
+  cannot be read.
+- **Removal:** a full crawl deletes what it no longer reaches, in accounts
+  whose inventory is known (discovery succeeded; every Knowledge sources
+  database read), never for a failed source.
+- **Rendering:** Notion's `GET /v1/pages/{id}/markdown` (one request, sent
+  with `Notion-Version: 2026-03-11`, `markdown_version=v2`); its `<page>`
+  and `<database>` tags become links and the child list. An account where
+  it is refused falls back to the block renderer (`content.rs`).
+
+| When | What |
+|---|---|
+| 30 s after the first registry refresh, then every 6 h | full crawl: every source, removals, statuses |
+| every 5 min | incremental: rows of known databases edited since the cursor; Notion search by `last_edited_time` for known pages and new pages under known ones; changed Knowledge sources rows are crawled at once |
+| on demand | `Knowledge::refresh` (all, a source, a document), `Knowledge::reindex_page` (after a write) |
+
+### Documents
+
+Each document is one page or row, id `notion:<account>:<page id>`, with
+its own Markdown as the body and, in `kb_document_meta` and
+`kb_properties`: account, page id, URL, source id and name, breadcrumb
+path (titles from the source's root down), parent document, kind (`page`
+or `row`), database (id and name) for rows, and every database property
+as readable values (option names, dates, people's names, relation titles
+when the crawl knows them, numbers, `Yes`/`No`, URLs). The path and a
+compact header (`Status: Accepted · Tags: hosting`) go in front of every
+chunk for embedding and keyword search, not into the body.
+
+### Reading
+
+The hub's `Knowledge` (in `apps/hub/src/knowledge/read.rs`) searches with
+filters (project, source, path prefix, property equality), gets one
+document by id, Notion URL or page id (whole or one heading's section,
+with its parent and children), lists documents in path order with paging,
+and lists sources with their purpose, state, counts and last crawl. Every
+read takes a `ReadScope` from `service::knowledge_scope`: the caller's
+readable accounts, archived projects left out. `knowledge.search`
+(`search_context`) is unchanged. Operations for the rest come next
+(M9).
+
 ```sh
+atrium-hub kb sources                          # sources, state, counts
+atrium-hub kb search "<query>" --property Status=Accepted --path "Wiki > Infra"
+atrium-hub kb get <notion url or id> [--section Costs]
+atrium-hub kb list --source <id> [--parent <doc id>]
+atrium-hub kb refresh [--source <id> | --document <id> | --page <account>:<url>]
+atrium-hub kb ingest                           # a full crawl now
 atrium-hub kb stats
-atrium-hub kb search "<query>"
 cargo run -p atrium-kb --bin kb-dev -- ingest-dir docs/    # local experiments
 ```
 
@@ -85,4 +176,4 @@ cargo run -p atrium-kb --bin kb-dev -- ingest-dir docs/    # local experiments
 
 - [Hub](hub.md): when ingest runs and where search is exposed
 - [Connecting clients](../clients.md#mcp-tools): the `search_context` tool
-- [Roadmap M2 and M9](../roadmap.md#m2-ai-layer--knowledge-base-foundation)
+- [Roadmap M2](../roadmap.md#m2-ai-layer--knowledge-base-foundation) and [M9](../roadmap.md#m9-knowledge-base-in-notion)

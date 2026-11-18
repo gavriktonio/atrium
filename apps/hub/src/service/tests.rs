@@ -6,14 +6,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use atrium_core::api::{HubEvent, WriteStatus, database_ref, task_ref};
 use atrium_core::config::Config;
 use atrium_core::model::{
     ContainerRef, Identity, Person, Priority, Project, SourceRef, Task, TaskSize, TaskStatus,
 };
 use atrium_notion::client::ClientOptions;
-use atrium_notion::content::{RenderLimits, Rendered};
 use atrium_notion::{NotionClient, NotionConnector, NotionOptions};
 use atrium_store::Db;
 use atrium_store::outbox::Status;
@@ -29,7 +27,7 @@ use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::api::{Api, routes};
-use crate::knowledge::{Knowledge, PageInfo, PageSource};
+use crate::knowledge::Knowledge;
 use crate::registry::{Registry, Target};
 use crate::tokens::Scope;
 
@@ -122,43 +120,21 @@ fn person(id: &str, accounts: &[&str]) -> Person {
 }
 
 /// Invented project pages for the knowledge base.
-struct Pages;
-
-#[async_trait]
-impl PageSource for Pages {
-    fn has_account(&self, _: &str) -> bool {
-        true
-    }
-
-    async fn page(&self, _: &str, page_id: &str) -> anyhow::Result<PageInfo> {
-        let title = if page_id == HOME_PAGE {
-            "Home"
-        } else {
-            "Harbor"
-        };
-        Ok(PageInfo {
-            title: title.into(),
-            url: Some(format!(
-                "https://www.notion.so/{}",
-                page_id.replace('-', "")
-            )),
-            last_edited: "2026-11-01T10:00:00Z".parse().unwrap(),
-            trashed: false,
-        })
-    }
-
-    async fn render(&self, _: &str, page_id: &str, _: RenderLimits) -> anyhow::Result<Rendered> {
-        let markdown = if page_id == HOME_PAGE {
-            "# Home\n\nThe roof launch plan: fix the gutter before winter."
-        } else {
-            "# Harbor\n\nThe berth pricing launch is planned for March."
-        };
-        Ok(Rendered {
-            markdown: markdown.into(),
-            blocks: 1,
-            truncated: false,
-        })
-    }
+fn pages() -> crate::knowledge::fake::FakeNotion {
+    let n = crate::knowledge::fake::FakeNotion::new(&["personal", "work"]);
+    n.page(
+        "personal",
+        HOME_PAGE,
+        "Home",
+        "# Home\n\nThe roof launch plan: fix the gutter before winter.",
+    );
+    n.page(
+        "work",
+        HARBOR_PAGE,
+        "Harbor",
+        "# Harbor\n\nThe berth pricing launch is planned for March.",
+    );
+    n
 }
 
 struct Setup {
@@ -392,7 +368,7 @@ async fn setup() -> Setup {
     hub.connector().set_directory(reg.directory());
 
     let knowledge = Knowledge::open(db.clone(), &config).unwrap();
-    knowledge.ingest(&projects, &[], &Pages).await.unwrap();
+    knowledge.crawl(&reg, &pages()).await.unwrap();
 
     // Both databases have an assignee field; tasks are cached directly.
     let today = Utc::now().date_naive();

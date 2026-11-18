@@ -403,11 +403,14 @@ always mounted; without any token they answer 401.
 - **Task sync** every 60 s into a local cache (hourly full pass to catch
   deleted or trashed pages). Check it with `atrium-hub tasks sync` (one
   pass) and `atrium-hub tasks today`.
-- **Knowledge ingest** of the Notion project pages, 30 s after the first
-  registry refresh and then every 6 h; embeddings are retried every 15 min
-  while the embedders (Mac, PC) are asleep. `atrium-hub kb stats`,
-  `kb search "<query>"`, `kb ingest`. Keyword search works without any
-  `kb:` config; vectors need the `kb.embedders` from `config/example.yaml`.
+- **Knowledge crawl** of every knowledge source (project pages and
+  [Knowledge sources](#knowledge-sources)), 30 s after the first registry
+  refresh and then every 6 h, with an incremental pass for edited and new
+  pages every 5 min; embeddings are retried every 15 min while the
+  embedders (Mac, PC) are asleep. `atrium-hub kb sources`, `kb stats`,
+  `kb search "<query>"`, `kb get <url>`, `kb refresh`, `kb ingest`.
+  Keyword search works without any `kb:` config; vectors need the
+  `kb.embedders` from `config/example.yaml`.
 
 ## Google Calendar
 
@@ -504,6 +507,45 @@ For each person who wants a Google calendar: they create a calendar (e.g.
 "TRL"), share it with the service account's address (*Make changes to
 events*), and add a row with its *Calendar ID*. Within a minute the row's
 `Atrium` text says whether it works.
+
+## Knowledge sources
+
+Any Notion page (with its sub-pages) or database can be a knowledge
+source ([ADR 0040](adr/0040-knowledge-sources.md),
+[how it works](components/ai-kb.md#knowledge-sources)). Project pages are
+sources already. To add others, once per workspace:
+
+1. **Knowledge sources database.** Create a database (anywhere, e.g. in
+   the wiki's top page) with: a title (the source's name), `Link` (URL),
+   `Enabled` (checkbox), `Purpose` (text: what lives there and what agents
+   should write there), `Project` (select or text with a project's name,
+   or a relation to the project pages; optional) and `Atrium` (text,
+   Atrium writes it). Columns may be named differently: Atrium finds the
+   link, checkbox and purpose by type too, but the `Atrium` column only by
+   that name (or `Status`).
+2. **Share it with the integration** (••• → Connections → the Atrium
+   integration), and share every page or database you list in it. Sharing
+   a page shares its sub-pages.
+3. **Config.** Add it to `/etc/atrium/hub.yaml`:
+   ```yaml
+   kb:
+     sources:
+       - database: notion:personal/<data source id>
+   ```
+   `atrium-hub notion discover personal` lists data source ids. Run
+   `atrium-hub --check-config`, then restart the hub.
+4. **Add rows.** Paste a page's or database's link (••• → Copy link) into
+   `Link`, tick `Enabled`, write a `Purpose`. Within 5 minutes the row is
+   crawled and its `Atrium` text says `✓ N pages indexed · <date>`, or
+   what is wrong (not shared, no link). The account must be `writable`
+   for the text; a read-only account is crawled all the same.
+5. **Check.** `atrium-hub kb sources` lists every source with its state,
+   document count and last crawl; `atrium-hub kb list --source <id>`
+   shows its documents in path order; `atrium-hub kb refresh --source <id>`
+   crawls one now.
+
+A source stops at 1000 pages and 8 levels below its root; the row says
+so. Split a larger tree into several sources.
 
 ## Gmail
 

@@ -1,11 +1,19 @@
-//! A page's blocks as Markdown, for the knowledge base.
+//! A page's content as Markdown, for the knowledge base (ADR 0040).
 //!
-//! Children are fetched recursively up to [`RenderLimits::max_depth`], and a
-//! page stops rendering after [`RenderLimits::max_blocks`] blocks or
-//! [`RenderLimits::max_chars`] characters, so one huge page cannot exhaust
-//! memory. `child_page` and `child_database` blocks become their title only
-//! and are never entered: child databases are task and calendar lists,
-//! which the task sync covers. Unknown block types are skipped.
+//! Two renderers, with the same output contract ([`Rendered`]):
+//!
+//! - [`render_markdown_endpoint`]: one request to Notion's page-as-Markdown
+//!   endpoint. Its `<page>` / `<database>` tags become links and are
+//!   reported as [`Rendered::children`]; `<unknown>` tags are dropped.
+//! - [`render_page`]: block by block. Children are fetched recursively up
+//!   to [`RenderLimits::max_depth`], and a page stops rendering after
+//!   [`RenderLimits::max_blocks`] blocks or [`RenderLimits::max_chars`]
+//!   characters, so one huge page cannot exhaust memory. Unknown block
+//!   types are skipped.
+//!
+//! Neither enters `child_page` or `child_database` blocks: they become a
+//! title line and a [`ChildRef`], and the knowledge crawl decides whether
+//! to follow them.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -16,9 +24,11 @@ use serde_json::Value;
 
 use crate::api::{Block, RichText};
 use crate::client::{NotionClient, NotionError};
+use crate::knowledge::notion_id;
+use crate::schema::normalize_id;
 
 /// Bump when the Markdown output changes, so stored renders are redone.
-pub const RENDER_VERSION: u32 = 1;
+pub const RENDER_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderLimits {
@@ -43,10 +53,29 @@ impl Default for RenderLimits {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Rendered {
     pub markdown: String,
-    /// Blocks fetched.
+    /// Blocks fetched (0 from the Markdown endpoint).
     pub blocks: usize,
     /// A limit cut the page short.
     pub truncated: bool,
+    /// Child pages and databases, in page order.
+    pub children: Vec<ChildRef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildKind {
+    Page,
+    Database,
+}
+
+/// A child page or database found in a page's content.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct ChildRef {
+    pub kind: ChildKind,
+    /// The page or database id, normalized.
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
 }
 
 /// Where block children come from: the Notion client, or a fake in tests.
@@ -85,6 +114,124 @@ pub async fn render_page<S: BlockSource + ?Sized>(
         r.out.markdown.push('\n');
     }
     Ok(r.out)
+}
+
+/// Renders page `page_id` through Notion's Markdown endpoint (one
+/// request). `limits.max_chars` still applies; the endpoint's own cut
+/// (about 20,000 blocks) sets `truncated` too.
+pub async fn render_markdown_endpoint(
+    client: &NotionClient,
+    page_id: &str,
+    limits: RenderLimits,
+) -> Result<Rendered, NotionError> {
+    let md = client.retrieve_page_markdown(page_id).await?;
+    let mut out = tidy_markdown(&md.markdown);
+    out.truncated |= md.truncated;
+    if out.markdown.chars().count() > limits.max_chars {
+        out.markdown = out.markdown.chars().take(limits.max_chars).collect();
+        out.truncated = true;
+    }
+    if !out.markdown.is_empty() && !out.markdown.ends_with('\n') {
+        out.markdown.push('\n');
+    }
+    Ok(out)
+}
+
+/// Turns Notion's enhanced Markdown into plain Markdown for indexing:
+/// `<page url="U">T</page>` and `<database url="U">T</database>` become
+/// `Page: [T](U)` / `Database: [T](U)` lines and [`ChildRef`]s; `<unknown …/>`
+/// tags (blocks the endpoint cannot render) are dropped. Other tags are
+/// left as they are: they are rare and still searchable text.
+pub fn tidy_markdown(md: &str) -> Rendered {
+    let mut out = Rendered::default();
+    let mut rest = md;
+    let mut text = String::with_capacity(md.len());
+    while let Some(i) = rest.find('<') {
+        text.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let tag = ["page", "database", "unknown"].into_iter().find(|t| {
+            tail[1..].starts_with(t)
+                && tail[1 + t.len()..]
+                    .starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        });
+        let Some(tag) = tag else {
+            text.push('<');
+            rest = &tail[1..];
+            continue;
+        };
+        let Some(open_end) = tail.find('>') else {
+            text.push_str(tail);
+            rest = "";
+            break;
+        };
+        let open = &tail[..=open_end];
+        let attr_url = attribute(open, "url");
+        let self_closing = open.ends_with("/>");
+        let close = format!("</{tag}>");
+        let (inner, after) = if self_closing {
+            ("", &tail[open_end + 1..])
+        } else {
+            match tail[open_end + 1..].find(&close) {
+                Some(j) => (
+                    &tail[open_end + 1..open_end + 1 + j],
+                    &tail[open_end + 1 + j + close.len()..],
+                ),
+                None => ("", &tail[open_end + 1..]),
+            }
+        };
+        rest = after;
+        if tag == "unknown" {
+            continue;
+        }
+        let title = inner.trim();
+        let kind = if tag == "page" {
+            ChildKind::Page
+        } else {
+            ChildKind::Database
+        };
+        let label = if tag == "page" { "Page" } else { "Database" };
+        match &attr_url {
+            Some(u) => text.push_str(&format!("{label}: [{title}]({u})")),
+            None => text.push_str(&format!("{label}: {title}")),
+        }
+        if let Some(id) = attr_url.as_deref().and_then(notion_id) {
+            out.children.push(ChildRef {
+                kind,
+                id,
+                title: title.to_owned(),
+            });
+        }
+    }
+    text.push_str(rest);
+    // Dropped tags can leave runs of blank lines.
+    let mut tidy = String::with_capacity(text.len());
+    let mut blank = 0;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        tidy.push_str(line.trim_end());
+        tidy.push('\n');
+    }
+    out.markdown = tidy.trim().to_owned();
+    out
+}
+
+/// The value of `name="…"` in an opening tag.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=\"");
+    let start = tag.find(&key)? + key.len();
+    let end = tag[start..].find('"')? + start;
+    let v = tag[start..end]
+        .trim()
+        .trim_start_matches("{{")
+        .trim_end_matches("}}");
+    (!v.is_empty()).then(|| v.to_owned())
 }
 
 struct Renderer<'a, S: ?Sized> {
@@ -295,6 +442,15 @@ impl<S: BlockSource + ?Sized> Renderer<'_, S> {
                 if !title.is_empty() {
                     self.write(indent, &format!("{kind}: {title}"), false);
                 }
+                self.out.children.push(ChildRef {
+                    kind: if block.kind == "child_page" {
+                        ChildKind::Page
+                    } else {
+                        ChildKind::Database
+                    },
+                    id: normalize_id(&block.id),
+                    title: title.to_owned(),
+                });
                 Children::Skip
             }
             // Containers without text of their own.
@@ -679,6 +835,50 @@ plain
         );
         let calls = f.calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "only the page itself is fetched: {calls:?}");
+        let kinds: Vec<(ChildKind, &str)> = r
+            .children
+            .iter()
+            .map(|c| (c.kind, c.title.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (ChildKind::Page, "Meeting notes"),
+                (ChildKind::Database, "Tasks")
+            ]
+        );
+    }
+
+    #[test]
+    fn enhanced_markdown_tags_become_links_and_children() {
+        let md = "# Wiki\n\nSee <mention-page url=\"https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"/> too.\n\n\
+                  <page url=\"https://www.notion.so/Infra-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\">Infra</page>\n\
+                  <database url=\"https://www.notion.so/cccccccccccccccccccccccccccccccc?v=dddddddddddddddddddddddddddddddd\" inline=\"true\">Decisions</database>\n\n\
+                  <unknown url=\"https://www.notion.so/x#y\" alt=\"breadcrumb\"/>\n\n\n\
+                  a < b, done.";
+        let r = tidy_markdown(md);
+        assert_eq!(
+            r.markdown,
+            "# Wiki\n\nSee <mention-page url=\"https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"/> too.\n\n\
+             Page: [Infra](https://www.notion.so/Infra-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)\n\
+             Database: [Decisions](https://www.notion.so/cccccccccccccccccccccccccccccccc?v=dddddddddddddddddddddddddddddddd)\n\n\
+             a < b, done."
+        );
+        assert_eq!(
+            r.children,
+            [
+                ChildRef {
+                    kind: ChildKind::Page,
+                    id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".into(),
+                    title: "Infra".into()
+                },
+                ChildRef {
+                    kind: ChildKind::Database,
+                    id: "cccccccc-cccc-cccc-cccc-cccccccccccc".into(),
+                    title: "Decisions".into()
+                },
+            ]
+        );
     }
 
     #[tokio::test]

@@ -1868,6 +1868,31 @@ pub fn create_suggestion(
         .ok_or_else(|| Error::Internal(anyhow::anyhow!("item {} creates no task", item.id)))
 }
 
+/// What a caller may read of the knowledge base (ADR 0040): documents of
+/// the accounts they may read, without those of archived projects unless
+/// `include_archived` (or the caller names a project). Every knowledge read
+/// takes this scope.
+pub async fn knowledge_scope(
+    api: &Api,
+    p: &Principal,
+    include_archived: bool,
+) -> Result<crate::knowledge::ReadScope> {
+    p.require(&Scope::Search)?;
+    let exclude_projects = if include_archived {
+        Vec::new()
+    } else {
+        let archive = api.archive.clone();
+        db::blocking(move || archive.ids())
+            .await?
+            .into_iter()
+            .collect()
+    };
+    Ok(crate::knowledge::ReadScope {
+        accounts: Some(p.readable_accounts(api.hub.accounts().iter().map(|a| a.id.as_str()))),
+        exclude_projects,
+    })
+}
+
 /// Searches the knowledge base, limited to documents of accounts the caller
 /// may read. Pages of archived projects are left out unless
 /// `include_archived` or `project` names one.
@@ -1893,19 +1918,11 @@ pub async fn search(
         ));
     };
     let project = project.filter(|p| !p.trim().is_empty());
-    let exclude_projects = if include_archived || project.is_some() {
-        Vec::new()
-    } else {
-        let archive = api.archive.clone();
-        db::blocking(move || archive.ids())
-            .await?
-            .into_iter()
-            .collect()
-    };
+    let scope = knowledge_scope(api, p, include_archived || project.is_some()).await?;
     let filter = SearchFilter {
         project,
-        exclude_projects,
-        accounts: Some(p.readable_accounts(api.hub.accounts().iter().map(|a| a.id.as_str()))),
+        exclude_projects: scope.exclude_projects,
+        accounts: scope.accounts,
         sources: Vec::new(),
     };
     let limit = limit.unwrap_or(DEFAULT_HITS).clamp(1, MAX_HITS);
