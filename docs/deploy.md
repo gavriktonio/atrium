@@ -117,7 +117,8 @@ The VPS is too small to compile on. Release builds come from CI:
   `.github/workflows/release.yml` builds `x86_64-unknown-linux-musl` with
   cargo-zigbuild on the Mac's Linux runner ([CI and the runners](ci.md)),
   checks the binary is static, and publishes a GitHub release
-  with `atrium-hub-x86_64-linux-musl` and its `.sha256`.
+  with `atrium-hub-x86_64-linux-musl`, the `atrium` CLI and the
+  Discord bot (`atrium-discord-x86_64-linux-musl`), each with a `.sha256`.
 - For a test build without a release, run the workflow manually
   (`gh workflow run release.yml --ref <branch>`) and download the artifact.
 
@@ -582,6 +583,133 @@ Toggl entries are mirrored into three Notion databases
    every 30 minutes after that. `atrium-hub time status` shows the last
    run, and the journal has one `time tracking synced` line per run.
 
+## Discord bot
+
+The work Discord bot ([Discord bot](components/discord.md),
+[ADR 0040](adr/0040-work-discord-bot.md)) runs next to the hub as its own
+user, `atrium-discord`, and only connects out: to Discord, to OpenAI
+through Codex, and to the hub on the tailnet IP.
+
+| Path | Owner, mode | What |
+|---|---|---|
+| user `atrium-discord` | system user, `/usr/sbin/nologin` | runs the bot |
+| `/etc/atrium-discord/discord.yaml` | `root:atrium-discord 0640` | config (no secrets) |
+| `/etc/atrium-discord/discord.env` | `root:root 0600` | the Discord and hub tokens |
+| `/var/lib/atrium-discord/` | `atrium-discord 0750` | home: Codex's login and threads (`.codex/`), `discord.sqlite`, `model-catalog.json`, `work/` |
+| `/opt/atrium-discord/releases/<version>/` | `root:root 0755` | `atrium-discord` and the `atrium` CLI |
+| `/opt/atrium-discord/current` | symlink | the active release |
+| `/opt/atrium-discord/codex/codex` | `root:root 0755` | the Codex CLI, one pinned version |
+| `/etc/systemd/system/atrium-discord.service` | | the service |
+
+1. **The Discord application.** In the
+   [developer portal](https://discord.com/developers/applications): New
+   Application ("Atrium"). Under **Bot**: reset and copy the token, untick
+   **Public Bot** (only you can add it to servers), and turn on **Message
+   Content Intent**. Add it to the work server with
+   `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot&permissions=309237713984`
+   (View Channels, Send Messages, Send Messages in Threads, Create Public
+   Threads, Read Message History, Add Reactions). For the ids, turn on
+   Discord's Settings → Advanced → Developer Mode, then right-click the
+   server, and yourself, → Copy ID.
+2. **The hub token**, work scopes only (as `atrium`, see
+   [Running hub commands](#running-hub-commands-on-the-vps)):
+   ```sh
+   atrium-hub --config /etc/atrium/hub.yaml token create discord-work \
+     --scope tasks:read:work --scope tasks:write:work \
+     --scope meetings:read:work --scope meetings:write:work --scope search
+   ```
+3. **The user and folders:**
+   ```sh
+   sudo useradd --system --home-dir /var/lib/atrium-discord --create-home \
+     --shell /usr/sbin/nologin atrium-discord
+   sudo chmod 0750 /var/lib/atrium-discord
+   sudo install -d -o root -g atrium-discord -m 0750 /etc/atrium-discord
+   sudo install -d -o root -g root -m 0755 /opt/atrium-discord/releases /opt/atrium-discord/codex
+   ```
+4. **Codex.** Download `codex-x86_64-unknown-linux-musl.tar.gz` of one
+   release from [openai/codex](https://github.com/openai/codex/releases),
+   check it against the release's checksum, unpack it and install it as
+   `/opt/atrium-discord/codex/codex` (`root:root 0755`). The bot runs it as
+   `codex app-server` with every tool of Codex's own off, so no other Codex
+   binary is needed. Pick `agent.model` from
+   `codex debug models` (step 6). Then sign in
+   with your ChatGPT account, as the bot's user; it prints a code to enter
+   at the URL it shows:
+   ```sh
+   sudo -u atrium-discord env HOME=/var/lib/atrium-discord \
+     /opt/atrium-discord/codex/codex login --device-auth
+   ```
+   Before moving to a new Codex version, compare its `codex features list`
+   with `DISABLED_FEATURES` in
+   [`apps/discord/src/codex.rs`](../apps/discord/src/codex.rs) (a new tool
+   feature must be added there), then run step 7: `check` fails if the
+   model reports any tool besides `atrium` and `request_user_input`.
+5. **The binaries and the unit**, built on the Mac (see [Build](#build))
+   and uploaded to a fresh folder, so nothing left in `/tmp` is ever
+   installed. Run each block only if the one before succeeded:
+   ```sh
+   cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p atrium-discord -p atrium-cli
+   out=target/x86_64-unknown-linux-musl/release
+   (cd "$out" && shasum -a 256 atrium-discord atrium) > /tmp/atrium-discord.sha256
+   cp deploy/systemd/atrium-discord.service /tmp/
+   dir=$(ssh hermes-live mktemp -d) && echo "$dir"
+   scp "$out/atrium-discord" "$out/atrium" /tmp/atrium-discord.sha256 \
+     /tmp/atrium-discord.service "hermes-live:$dir/"
+   ```
+   ```sh
+   ssh -t hermes-live "cd $dir && sha256sum -c atrium-discord.sha256 &&
+     v=\$(./atrium-discord --version | cut -d' ' -f2)-\$(sha256sum atrium-discord | cut -c1-8) &&
+     sudo install -d -m 0755 /opt/atrium-discord/releases/\$v &&
+     sudo install -m 0755 atrium-discord atrium /opt/atrium-discord/releases/\$v/ &&
+     sudo install -m 0644 atrium-discord.service /etc/systemd/system/ &&
+     sudo ln -sfn releases/\$v /opt/atrium-discord/current && cd && rm -r $dir"
+   ```
+   Each build gets its own release folder (version and checksum), so
+   `current` only ever points at files that passed the check.
+6. **Config and secrets.** Copy
+   [`deploy/discord.example.yaml`](../deploy/discord.example.yaml) to
+   `/etc/atrium-discord/discord.yaml` (`root:atrium-discord 0640`) and fill
+   in the server id, your user id and `discord.people`. Then
+   `sudo install -m 0600 /dev/null /etc/atrium-discord/discord.env` and
+   `sudoedit` it:
+   ```sh
+   ATRIUM_DISCORD_TOKEN=<the bot token from step 1>
+   ATRIUM_TOKEN=<the discord-work token from step 2>
+   ```
+7. **Check**, as the service would run:
+   ```sh
+   sudo systemd-run --pty --quiet --collect -p User=atrium-discord \
+     -p EnvironmentFile=/etc/atrium-discord/discord.env -E HOME=/var/lib/atrium-discord \
+     /opt/atrium-discord/current/atrium-discord check
+   sudo systemd-run --pty --quiet --collect -p User=atrium-discord \
+     -p EnvironmentFile=/etc/atrium-discord/discord.env -E HOME=/var/lib/atrium-discord \
+     /opt/atrium-discord/current/atrium-discord ask "What's on today?"
+   ```
+   `check` starts Codex with the patched catalog and the permission
+   profile, and asks the model which tools it has. `ask` runs one answer
+   as you, without Discord, and prints every CLI call it made (deletes are
+   listed, never run). Both run without the service's sandbox, so they
+   check Codex, the CLI and the hub, not the unit: step 8 does that. If
+   Codex fails to start with the permission profile on Linux, set
+   `agent.restrict_files: false` and say so in an issue: the model has no
+   file tools either way.
+8. **Start** (the unit was installed in step 5):
+   ```sh
+   sudo systemctl daemon-reload && sudo systemctl enable --now atrium-discord
+   journalctl -u atrium-discord -f
+   ```
+   A `connected` line with the bot's name means it is online. Mention it
+   in a channel and ask what's on today: an `answered` line in the journal
+   means Codex works inside the sandbox too. `systemd-analyze security
+   atrium-discord` shows the sandbox.
+
+Who may DM it: `atrium-discord dm list`, `dm approve <user id>`,
+`dm deny <user id>` (as above, with `systemd-run`), or the buttons it
+sends you. To update, repeat step 5 and `sudo systemctl restart
+atrium-discord`; to roll back, point `current` at an older folder in
+`releases/` and restart. To stop it reaching the hub, revoke
+`discord-work`.
+
 ## Troubleshooting
 
 - **A calendar shows an error in `calendar status`**: `403`/`404` from
@@ -603,6 +731,14 @@ Toggl entries are mirrored into three Notion databases
   in `/etc/atrium/hub.yaml` (`tailscale ip -4`).
 - **Killed with `oom-kill`**: it hit `MemoryMax=256M`. Look at
   `systemctl status atrium-hub` for peak memory before raising it.
+- **The Discord bot answers "Sorry, that didn't work"**: `journalctl -u
+  atrium-discord` has the error (`answer failed`). It says "sign-in has
+  expired": sign Codex in again (step 4). "usage limit": the ChatGPT plan's
+  limit is used up; it comes back on its own. "used a tool it must not
+  have": a Codex update added a tool; switch it off in `DISABLED_FEATURES`
+  (or the catalog patch in `codex.rs`), or go back to the pinned version.
+  "is not in Codex's catalog": the model in `agent.model` was retired; pick
+  another from `codex debug models`.
 - **`Operation not permitted` from a syscall**: the `SystemCallFilter`
   blocked it. Find it with `journalctl -k | grep -i audit` and widen the filter
   in `deploy/systemd/atrium-hub.service`.
@@ -611,3 +747,4 @@ Toggl entries are mirrored into three Notion databases
 
 - [Hub](components/hub.md): what runs inside the service
 - [Connecting clients](clients.md): tokens and MCP registration per client
+- [Discord bot](components/discord.md): the work Discord bot

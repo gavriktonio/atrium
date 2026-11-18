@@ -177,10 +177,20 @@ Both mailboxes become inbox items, classified on the Mac only ([email](component
 - [ ] Sort obvious Gmail on the VPS while the Mac is off (ADR 0033, later)
 - [ ] Notifications for important email
 
+## Work Discord bot
+Atrium's own bot in the team's server ([ADR 0040](adr/0040-work-discord-bot.md),
+[Discord bot](components/discord.md)).
+- [x] `apps/discord`: a `codex app-server` on the ChatGPT subscription whose only tool is the bot's `atrium` (the CLI, run by the bot: no shell, an allow-list, every event checked); Codex's own tools off and the model patched out of code mode; deletes wait for a button
+- [x] Answers mentions in every channel of the configured servers, in a thread per question; DMs approved by the owner per person with buttons
+- [x] Work-only token `discord-work`; per-person hourly limit, two answers at a time; runs and tool calls logged per Discord user
+- [ ] Set up on the VPS: the Discord application, the token, Codex signed in, the service ([runbook](deploy.md#discord-bot))
+- [ ] "Add to meeting" message command with a menu of upcoming meetings (TAS-364); needs `meetings.body` and an append on the hub
+- [ ] Slash commands, task cards with buttons; the person who asked in the hub's audit log
+
 ## M9: More knowledge sources
 - [ ] Meeting notes, email summaries, repo docs, PDFs, a Markdown notes folder
 
 ## Later
-Raycast extension, widgets, work Discord (own ADR), more capture paths
+Raycast extension, widgets, more capture paths
 (share sheet, screenshot OCR, voice), more connectors, a rules UI, weekly
 review.

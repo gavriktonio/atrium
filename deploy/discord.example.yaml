@@ -1,0 +1,37 @@
+# atrium-discord: the work Discord bot (ADR 0040, docs/components/discord.md).
+# On the VPS: /etc/atrium-discord/discord.yaml. Secrets come from the env vars
+# named by the *_env fields (/etc/atrium-discord/discord.env).
+
+discord:
+  token_env: ATRIUM_DISCORD_TOKEN
+  # The servers the bot serves (right-click the server → Copy Server ID).
+  # It answers in every channel of these and leaves any other server.
+  guilds: [222222222222222222]
+  # Your Discord user id: you approve who may DM the bot.
+  owner: 111111111111111111
+  # Optional: Discord user id → Atrium person id (from `atrium projects`),
+  # so the agent knows who "me" is for the person asking.
+  people:
+    "111111111111111111": anton-gavrilov
+
+atrium:
+  cli: /opt/atrium-discord/current/atrium
+  # The hub on the same VPS, by its tailnet address.
+  url: http://100.67.16.14:7410
+  # A token with work scopes only (docs/deploy.md#discord-bot).
+  token_env: ATRIUM_TOKEN
+  timeout_secs: 90
+
+agent:
+  codex: /opt/atrium-discord/codex/codex
+  # A slug from `codex debug models`; the bot patches its catalog entry
+  # so the model has no tools of its own.
+  model: gpt-6.2-sol
+  reasoning_effort: low
+  timeout_secs: 300
+  # Codex's tools may read only system files and the empty working folder.
+  restrict_files: true
+  max_concurrent: 2
+  runs_per_user_per_hour: 30
+
+state_dir: /var/lib/atrium-discord

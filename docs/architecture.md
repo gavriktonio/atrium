@@ -26,6 +26,7 @@ flowchart LR
       mcp["MCP /mcp"]
     end
     hermes["Hermes (client)"]
+    discord["Discord bot<br/>Codex + atrium CLI"]
   end
   subgraph mac["Mac (antons-macbook-pro)"]
     edge["Atrium app<br/>dashboard, capture hotkey,<br/>OpenWhispr and work-mail watchers"]
@@ -48,6 +49,8 @@ flowchart LR
   agents -- "/mcp" --> mcp
   pc -- "/mcp" --> mcp
   hermes -- "/mcp" --> mcp
+  discord -- "/v1 (CLI), work only" --> rest
+  discord -. "agent" .-> cloud
   phone -- "/v1 (Tailscale)" --> rest
   ai --> ollama
   ai -. "fallback" .-> cloud
@@ -219,7 +222,10 @@ the front end. The hub's operation catalog is the contract
   suggestion form (guessed project/assignee/priority/due as dropdowns) →
   Submit. macOS first, Windows later behind the same `Platform` trait
   (ADR 0009). It talks to the hub's `/v1` API (`atrium_core::api`).
-- Later: Discord, widgets, voice (OpenWhispr dictation → command).
+- **Discord bot** in the team's work server: an agent on a Codex
+  app-server whose one tool, `atrium`, the bot runs with a work-only token
+  ([Discord bot](components/discord.md), [ADR 0040](adr/0040-work-discord-bot.md)).
+- Later: widgets, voice (OpenWhispr dictation → command).
 
 ### Security model
 - The hub's API and MCP are reachable only over Tailscale. The one public

@@ -1,10 +1,11 @@
 name: Release
-# Builds static linux x86_64 (musl) binaries: the hub, and the `atrium` CLI
-# for agents on the VPS (Hermes). The VPS is too small to compile on, so this
-# is the only supported way to produce a deployable build (besides
-# cargo-zigbuild on the Mac, see docs/deploy.md). It cross-compiles with
-# cargo-zigbuild too, so it builds the same on an arm64 runner (docs/ci.md),
-# where the binaries' checks run under qemu.
+# Builds static linux x86_64 (musl) binaries: the hub, the `atrium` CLI
+# for agents on the VPS (Hermes), and the work Discord bot (ADR 0040). The
+# VPS is too small to compile on, so this is the only supported way to
+# produce a deployable build (besides cargo-zigbuild on the Mac, see
+# docs/deploy.md). It cross-compiles with cargo-zigbuild too, so it builds
+# the same on an arm64 runner (docs/ci.md), where the binaries' checks run
+# under qemu.
 # - tags v*: build and publish a GitHub release with the binaries + sha256
 # - manual run or a PR touching this file: build and upload a workflow artifact
 on:
@@ -21,6 +22,7 @@ env:
   TARGET: x86_64-unknown-linux-musl
   ASSET: atrium-hub-x86_64-linux-musl
   CLI_ASSET: atrium-x86_64-linux-musl
+  DISCORD_ASSET: atrium-discord-x86_64-linux-musl
 
 jobs:
   build:
@@ -40,7 +42,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           key: musl
-      - run: cargo zigbuild --release --locked --target "$TARGET" -p atrium-hub -p atrium-cli
+      - run: cargo zigbuild --release --locked --target "$TARGET" -p atrium-hub -p atrium-cli -p atrium-discord
       - name: Package and check
         run: |
           # The binaries are x86_64; an arm64 runner runs them under qemu.
@@ -58,7 +60,10 @@ jobs:
           cp "$out/atrium" "dist/$CLI_ASSET"
           file "dist/$CLI_ASSET" | grep -Eq 'statically linked|static-pie linked'
           x86 "dist/$CLI_ASSET" --version
-          (cd dist && sha256sum "$ASSET" > "$ASSET.sha256" && sha256sum "$CLI_ASSET" > "$CLI_ASSET.sha256")
+          cp "$out/atrium-discord" "dist/$DISCORD_ASSET"
+          file "dist/$DISCORD_ASSET" | grep -Eq 'statically linked|static-pie linked'
+          x86 "dist/$DISCORD_ASSET" --version
+          (cd dist && for a in "$ASSET" "$CLI_ASSET" "$DISCORD_ASSET"; do sha256sum "$a" > "$a.sha256"; done)
           cat dist/*.sha256
       - uses: actions/upload-artifact@v4
         with:

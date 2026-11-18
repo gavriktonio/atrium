@@ -21,6 +21,7 @@
 - [Calendars and meetings](components/calendar.md)
 - [Time tracking](components/time-tracking.md)
 - [Email](components/email.md)
+- [Discord bot](components/discord.md)
 
 # Guides
 
@@ -72,6 +73,7 @@
   - [0037 Every task has a status](adr/0037-every-task-has-a-status.md)
   - [0038 The Android widget's background refresh](adr/0038-android-widget-background-refresh.md)
   - [0039 Shared calendars: series and connections](adr/0039-shared-calendars.md)
+  - [0040 The work Discord bot](adr/0040-work-discord-bot.md)
 - [Open questions](open-questions.md)
 
 # Background

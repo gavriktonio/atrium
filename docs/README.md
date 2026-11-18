@@ -38,6 +38,7 @@ flowchart LR
   end
   subgraph vps["VPS hermes-live (tailnet only)"]
     hermes["Hermes"]
+    discord["Discord bot<br/>Codex + atrium CLI"]
     hub["Hub<br/>sync, store, API, MCP"]
   end
   subgraph sor["Systems of record"]
@@ -47,6 +48,7 @@ flowchart LR
   edge -- "/v1" --> hub
   agents -- "/v1 (CLI), /mcp" --> hub
   hermes -- "/mcp" --> hub
+  discord -- "/v1 (CLI), work only" --> hub
   ollama -- "AI jobs, embeddings" --> hub
   hub <--> notion
   hub <--> google
@@ -63,6 +65,7 @@ flowchart LR
 | Calendars, the Google projection | [Calendars and meetings](components/calendar.md) | `connectors/google`, `apps/hub/src/calendar.rs` | M5 |
 | Toggl → Notion time tracking | [Time tracking](components/time-tracking.md) | `connectors/toggl`, `apps/hub/src/time_tracking.rs` | M7 |
 | Gmail and work mail into the Inbox | [Email](components/email.md) | `connectors/google`, `apps/hub/src/gmail.rs` | M8 |
+| The team's Discord bot | [Discord bot](components/discord.md) | `apps/discord` | surfaces |
 | Shared contracts | [Glossary](glossary.md), [Architecture](architecture.md#core-concepts) | `crates/core` | all |
 | Running it | [Deploy runbook](deploy.md), [Connecting clients](clients.md) | `deploy/`, `integrations/` | M0, M4 |
 | Why it is this way | [Decision records](adr/README.md) | | |

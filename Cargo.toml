@@ -11,6 +11,7 @@ members = [
     "connectors/toggl",
     "apps/hub",
     "apps/cli",
+    "apps/discord",
     "apps/edge/capture",
     "apps/edge/client",
     "apps/edge/app",

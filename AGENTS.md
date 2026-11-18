@@ -20,6 +20,7 @@ connectors/google  Google Calendar (service account, Calendar v3, projection bod
 connectors/toggl   Toggl Track connector, read-only, for time tracking (M7, ADR 0026)
 apps/hub           the VPS service: API, MCP, sync, deploy (track M0); ops.rs is the API contract (ADR 0012)
 apps/cli           the `atrium` CLI: the API from a shell, for agents and scripts
+apps/discord       the work Discord bot (ADR 0040): a Codex app-server whose one tool, atrium, the bot runs; on the VPS
 apps/edge          the Atrium app (M3, M6; ADR 0009, 0013): dashboard on desktop and Android, menu bar capture;
                    capture/ (OS backends), client/ (store, queues, sync), app/ (Tauri 2), ui/, dev/fake_hub.py,
                    widget/macos (the Today widget, WidgetKit; ADR 0027; on Android it is in
