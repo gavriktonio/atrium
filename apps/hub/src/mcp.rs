@@ -508,8 +508,29 @@ struct UpdateMeetingArgs {
     /// Remove the location.
     #[serde(default)]
     clear_location: bool,
+    /// The whole new page body in Markdown, edited from
+    /// get_meeting_body's `markdown` (only when it is `editable`).
+    /// Unchanged blocks are kept.
+    body: Option<String>,
+    /// The `version` from get_meeting_body, so the change is refused if
+    /// someone edited the body in the meantime. Pass it with `body`.
+    body_version: Option<String>,
+    /// Markdown to add to the page body (an agenda point, a note); works
+    /// on any body, no need to read it first.
+    append_body: Option<String>,
+    /// With append_body: add it at the end of the section under this
+    /// heading, e.g. "Agenda" (made at the end of the page if missing).
+    append_under: Option<String>,
     /// Reuse the same key when retrying.
     idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GetMeetingArgs {
+    /// The entry's ref, from list_meetings.
+    #[serde(rename = "ref")]
+    meeting_ref: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -557,6 +578,7 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("inbox_return", "inbox.return"),
     ("search_context", "knowledge.search"),
     ("list_meetings", "meetings.list"),
+    ("get_meeting_body", "meetings.body"),
     ("list_calendars", "calendar.status"),
     ("create_meeting", "meetings.create"),
     ("update_meeting", "meetings.update"),
@@ -784,6 +806,16 @@ fn tools() -> Vec<Tool> {
              when it is `writable`.",
         )
         .with_annotations(read_only()),
+        tool::<GetMeetingArgs>(
+            "get_meeting_body",
+            "A Notion calendar entry's page body (agenda, notes, the meeting summary) as \
+             Markdown, read from Notion now, in the same Notion-flavored Markdown as \
+             get_task_body. `editable` says whether update_meeting can replace it with `body`; \
+             pass the `version` along as `body_version`. To add a point to a meeting's agenda, \
+             use update_meeting with append_body and append_under \"Agenda\" instead: it keeps \
+             what is there. Google calendar entries have no page body.",
+        )
+        .with_annotations(read_only()),
         tool::<NoArgs>(
             "list_calendars",
             "The user's calendars: each `ref` (pass it to create_meeting as `calendar`), name, \
@@ -805,9 +837,12 @@ fn tools() -> Vec<Tool> {
         tool::<UpdateMeetingArgs>(
             "update_meeting",
             "Change a calendar entry the user asked you to change: title, time (start/end or \
-             date/end_date), kind, project, attendees or location. Only entries with `writable` \
-             can be changed (not other people's invitations); for one with `repeats`, only that \
-             occurrence changes. Returns `sent`, `queued` or `failed` like create_meeting.",
+             date/end_date), kind, project, attendees, location or the page body of a Notion \
+             entry (append_body adds, at the end or under append_under, e.g. \"Agenda\"; body \
+             replaces it, with body_version from get_meeting_body). Only entries with \
+             `writable` can be changed (not other people's invitations); for one with \
+             `repeats`, only that occurrence changes. Returns `sent`, `queued` or `failed` like \
+             create_meeting.",
         )
         .with_annotations(writes().idempotent(true)),
         tool::<DeleteMeetingArgs>(
@@ -1039,6 +1074,10 @@ impl Server {
                 args::<NoArgs>(req)?;
                 json_result(self.blocking(p, service::meetings::calendar_status).await)
             }
+            "get_meeting_body" => {
+                let a: GetMeetingArgs = args(req)?;
+                json_result(service::meetings::get_meeting_body(api, p, &a.meeting_ref).await)
+            }
             "create_meeting" => {
                 let a: CreateMeetingArgs = args(req)?;
                 let r = CreateMeetingRequest {
@@ -1073,6 +1112,10 @@ impl Server {
                     attendees: a.attendees,
                     location: a.location,
                     clear_location: a.clear_location,
+                    body: a.body,
+                    body_version: a.body_version,
+                    append_body: a.append_body,
+                    append_under: a.append_under,
                     idempotency_key: a.idempotency_key,
                 };
                 json_result(service::meetings::update_meeting(api, p, &a.meeting_ref, r).await)

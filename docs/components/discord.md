@@ -93,6 +93,10 @@ sequenceDiagram
    `--token-*`, `--keychain-*`, `--*-file`). Deletes are held for a button
    ([`agent.rs`](../../apps/discord/src/agent.rs)). Output is read up to
    60,000 characters; each call may take 90 s, and an answer 24 calls.
+   Asked to add something to a meeting, the agent finds the next one and
+   adds a short point under its Agenda heading with who raised it
+   (`meetings update <ref> --append "- ..." --under Agenda`,
+   [ADR 0041](../adr/0041-meeting-bodies.md)).
 5. The bot checks every event of the turn as it comes. A message,
    reasoning, a compaction or a call of `atrium` is fine; any other item
    means a tool ran, so the turn is interrupted and the conversation starts
@@ -143,8 +147,8 @@ atrium-discord dm approve <user id>        # or deny
 ## Next
 
 - "Add to meeting": a message command that adds a message to an upcoming
-  meeting's agenda, picked from a menu. Needs `meetings.body` and an append
-  on the hub first.
+  meeting's agenda, picked from a menu. The hub has what it needs
+  (`append_under`); today the same works by asking the bot.
 - Slash commands, and task cards with Done, Assign to me and Due buttons.
 - The person who asked in the hub's audit log, and Discord users matched to
   Notion people without config.

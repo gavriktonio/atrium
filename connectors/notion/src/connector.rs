@@ -1062,6 +1062,10 @@ impl NotionConnector {
         let client = self.client(&source.container.account)?;
         let dir = self.directory();
         let props = mapper.patch_properties(patch, &dir)?;
+        // The body first, as for tasks: it is the part that can conflict.
+        if let Some(edit) = &patch.body {
+            edit_body(client, &source.external_id, edit).await?;
+        }
         let page = if props.is_empty() {
             client.retrieve_page(&source.external_id).await?
         } else {
@@ -1103,9 +1107,7 @@ impl NotionConnector {
         {
             return Ok(());
         }
-        let under = blocks.iter().find(|b| {
-            b.kind.starts_with("heading_") && b.text().trim().eq_ignore_ascii_case(heading)
-        });
+        let under = find_heading(&blocks, heading).map(|i| &blocks[i]);
         match under {
             Some(h) => insert_blocks(client, &source.external_id, Some(&h.id), &nodes).await,
             None => {
@@ -1114,6 +1116,13 @@ impl NotionConnector {
                 insert_blocks(client, &source.external_id, None, &all).await
             }
         }
+    }
+
+    /// A calendar entry's page body, like a task's ([`TaskSink::task_body`]).
+    pub async fn event_body(&self, source: &SourceRef) -> Result<PageBody> {
+        self.event_mapper(&source.container).await?;
+        let client = self.client(&source.container.account)?;
+        read_body(client, &source.external_id).await
     }
 
     /// Moves a calendar entry's page to the trash (it can be restored in
@@ -1379,32 +1388,34 @@ impl TaskSink for NotionConnector {
 
     async fn task_body(&self, task: &SourceRef) -> Result<PageBody> {
         let client = self.client(&task.container.account)?;
-        let loaded = crate::body::load(client, &task.external_id).await?;
-        if loaded.blocker.is_none() {
-            let markdown = crate::body::render(&loaded.nodes());
-            return Ok(PageBody {
-                version: crate::body::version(&markdown),
-                markdown,
-                editable: true,
-                reason: None,
-                truncated: false,
-            });
-        }
-        let r = crate::content::render_page(
-            client,
-            &task.external_id,
-            crate::content::RenderLimits::default(),
-        )
-        .await?;
-        let markdown = crate::body::without_marker(&r.markdown);
-        Ok(PageBody {
+        read_body(client, &task.external_id).await
+    }
+}
+
+/// Page `page_id`'s body: editable Markdown when every block is in the
+/// dialect, else the knowledge-base rendering, read-only, with the reason.
+async fn read_body(client: &NotionClient, page_id: &str) -> Result<PageBody> {
+    let loaded = crate::body::load(client, page_id).await?;
+    if loaded.blocker.is_none() {
+        let markdown = crate::body::render(&loaded.nodes());
+        return Ok(PageBody {
             version: crate::body::version(&markdown),
             markdown,
-            editable: false,
-            reason: loaded.blocker,
-            truncated: r.truncated,
-        })
+            editable: true,
+            reason: None,
+            truncated: false,
+        });
     }
+    let r = crate::content::render_page(client, page_id, crate::content::RenderLimits::default())
+        .await?;
+    let markdown = crate::body::without_marker(&r.markdown);
+    Ok(PageBody {
+        version: crate::body::version(&markdown),
+        markdown,
+        editable: false,
+        reason: loaded.blocker,
+        truncated: r.truncated,
+    })
 }
 
 /// Applies a body edit to page `page_id` (see [`crate::body`]). A replace
@@ -1417,6 +1428,9 @@ async fn edit_body(client: &NotionClient, page_id: &str, edit: &BodyEdit) -> Res
         BodyEdit::Append { markdown } => {
             let nodes = body::limit_depth(body::parse(markdown), body::MAX_DEPTH);
             insert_blocks(client, page_id, None, &nodes).await
+        }
+        BodyEdit::AppendUnder { heading, markdown } => {
+            append_under(client, page_id, heading, markdown).await
         }
         BodyEdit::Replace { markdown, base } => {
             let loaded = body::load(client, page_id).await?;
@@ -1459,6 +1473,98 @@ async fn edit_body(client: &NotionClient, page_id: &str, edit: &BodyEdit) -> Res
     }
 }
 
+/// A heading's text as [`find_heading`] compares it: trimmed, spaces
+/// collapsed, without a trailing colon, in lower case.
+fn heading_key(text: &str) -> String {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    t.trim_end_matches(':').trim_end().to_lowercase()
+}
+
+/// The heading level (1–3) of a block, if it is a heading.
+fn heading_level(b: &crate::api::Block) -> Option<u8> {
+    b.kind.strip_prefix("heading_")?.parse().ok()
+}
+
+/// The first top-level heading of `blocks` named `heading`.
+fn find_heading(blocks: &[crate::api::Block], heading: &str) -> Option<usize> {
+    let want = heading_key(heading);
+    blocks
+        .iter()
+        .position(|b| heading_level(b).is_some() && heading_key(&b.text()) == want)
+}
+
+/// Whether one of `blocks` reads `text` (trimmed), so adding it again
+/// would repeat it.
+fn holds(blocks: &[crate::api::Block], text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && blocks.iter().any(|b| b.text().trim() == text)
+}
+
+/// [`BodyEdit::AppendUnder`]: `markdown` at the end of the section under
+/// `heading` on page `page_id` (before the next heading of the same or a
+/// higher level, after its last non-empty block), inside it when it is a
+/// toggle heading, or at the end of the page under a new `##` heading.
+async fn append_under(
+    client: &NotionClient,
+    page_id: &str,
+    heading: &str,
+    markdown: &str,
+) -> Result<()> {
+    use crate::body;
+    let heading = heading.trim();
+    if heading.is_empty() {
+        return Err(Error::Mapping("the heading to add under is empty".into()));
+    }
+    let nodes = body::limit_depth(body::parse(markdown), body::MAX_DEPTH);
+    let Some(first) = nodes.first() else {
+        return Ok(());
+    };
+    let first: String = first.text.iter().map(|r| r.text.as_str()).collect();
+    let blocks = client
+        .block_children_up_to(page_id, body::MAX_BLOCKS)
+        .await?;
+    let Some(i) = find_heading(&blocks, heading) else {
+        let mut all = body::parse(&format!("## {heading}"));
+        all.extend(nodes);
+        return insert_blocks(client, page_id, None, &all).await;
+    };
+    let h = &blocks[i];
+    let toggle = h
+        .rest
+        .get(&h.kind)
+        .and_then(|v| v.get("is_toggleable"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if toggle {
+        let inside = if h.has_children {
+            client.block_children_up_to(&h.id, body::MAX_BLOCKS).await?
+        } else {
+            Vec::new()
+        };
+        if holds(&inside, &first) {
+            return Ok(());
+        }
+        return insert_blocks(client, &h.id, None, &nodes).await;
+    }
+    let level = heading_level(h).unwrap_or(1);
+    let section: Vec<_> = blocks[i + 1..]
+        .iter()
+        .take_while(|b| heading_level(b).is_none_or(|l| l > level))
+        .cloned()
+        .collect();
+    if holds(&section, &first) {
+        return Ok(());
+    }
+    // After the section's last block with something in it, so the
+    // spacing paragraphs before the next heading stay below.
+    let after = section
+        .iter()
+        .rev()
+        .find(|b| b.kind != "paragraph" || b.has_children || !b.text().trim().is_empty())
+        .unwrap_or(h);
+    insert_blocks(client, page_id, Some(&after.id), &nodes).await
+}
+
 /// Adds `nodes` to page `page_id` after block `after` (at the end when None).
 async fn insert_blocks(
     client: &NotionClient,
@@ -1499,7 +1605,7 @@ mod tests {
     use crate::idempotency::Resolution;
     use chrono::NaiveDate;
     use std::time::Duration;
-    use wiremock::matchers::{body_partial_json, method, path, query_param};
+    use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     const DS: &str = "d5000000-0000-4000-8000-000000000001";
@@ -1573,6 +1679,99 @@ mod tests {
     fn text_block(id: &str, kind: &str, text: &str) -> Value {
         json!({ "object": "block", "id": id, "type": kind, "has_children": false,
             kind: { "rich_text": [{ "type": "text", "plain_text": text, "text": { "content": text } }] } })
+    }
+
+    #[tokio::test]
+    async fn append_under_finds_the_end_of_the_section() {
+        let server = MockServer::start().await;
+        let client = NotionClient::with_options(
+            "t",
+            ClientOptions {
+                base_url: server.uri(),
+                min_interval: Duration::ZERO,
+                ..ClientOptions::default()
+            },
+        );
+        let block = |id: &str, kind: &str, text: &str, extra: Value| {
+            let mut inner = json!({ "rich_text": [{ "type": "text", "plain_text": text,
+                "text": { "content": text }, "annotations": {} }] });
+            if let (Some(o), Some(e)) = (inner.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            json!({ "object": "block", "id": id, "type": kind,
+                    "has_children": extra.get("is_toggleable").is_some(), kind: inner })
+        };
+        let list = |results: Vec<Value>| {
+            ResponseTemplate::new(200).set_body_json(
+                json!({ "object": "list", "has_more": false, "next_cursor": null, "results": results }),
+            )
+        };
+        // An h1 section holds its h2s; the next h1 ends it.
+        Mock::given(method("GET"))
+            .and(path("/v1/blocks/p1/children"))
+            .respond_with(list(vec![
+                block("a", "heading_1", "Meeting agenda", json!({})),
+                block("b", "heading_2", "Tech", json!({})),
+                block("c", "bulleted_list_item", "Builds", json!({})),
+                block("d", "heading_1", "Notes", json!({})),
+            ]))
+            .mount(&server)
+            .await;
+        // A toggle heading takes the points inside it.
+        Mock::given(method("GET"))
+            .and(path("/v1/blocks/p2/children"))
+            .respond_with(list(vec![block(
+                "t",
+                "heading_2",
+                "Agenda",
+                json!({ "is_toggleable": true }),
+            )]))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/blocks/t/children"))
+            .respond_with(list(vec![block("u", "to_do", "Old point", json!({}))]))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path_regex(r"^/v1/blocks/[^/]+/children$"))
+            .respond_with(list(vec![]))
+            .mount(&server)
+            .await;
+        let sent = || async {
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.method.as_str() == "PATCH")
+                .map(|r| {
+                    (
+                        r.url.path().to_owned(),
+                        serde_json::from_slice::<Value>(&r.body).unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        append_under(&client, "p1", "meeting AGENDA", "- New point")
+            .await
+            .unwrap();
+        let s = sent().await;
+        assert_eq!(s[0].0, "/v1/blocks/p1/children");
+        assert_eq!(s[0].1["after"], "c");
+        append_under(&client, "p2", "Agenda", "- [ ] New point")
+            .await
+            .unwrap();
+        let s = sent().await;
+        assert_eq!(s[1].0, "/v1/blocks/t/children");
+        assert!(s[1].1.get("after").is_none());
+        assert_eq!(s[1].1["children"][0]["type"], "to_do");
+        // Already inside: nothing is sent.
+        append_under(&client, "p2", "Agenda", "- [ ] Old point")
+            .await
+            .unwrap();
+        assert_eq!(sent().await.len(), 2);
+        assert!(append_under(&client, "p2", " ", "x").await.is_err());
     }
 
     #[tokio::test]

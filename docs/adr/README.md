@@ -47,6 +47,7 @@ that explain why.
 | [0038](0038-android-widget-background-refresh.md) | The Android widget refreshes in the background: a WorkManager job every 15 minutes, and one at once after a tap with the app not running, runs Rust's refresh over JNI with or without the app (taps sent through the write queue, views fetched, snapshot written); holds kept in `held.json` | Accepted, amends 0027 | [Atrium app](../components/edge.md#on-android) |
 | [0039](0039-shared-calendars.md) | Shared calendars controlled from Notion: a Recurring events database whose rows become occurrence pages 8 weeks ahead (series changes reach every future occurrence except parts changed by hand; removed ones stay removed), and a Calendar connections database whose rows send entries to someone's Google calendar (one-way or two-way: edits go to Notion, deletes hide it for them, new events become entries) or as an ICS subscribe link served by the hub on its one public port (443, TLS from Let's Encrypt, feeds only); the projection becomes the `config` connection | Accepted, amends 0002 and 0016 | [Calendars and meetings](../components/calendar.md) |
 | [0040](0040-work-discord-bot.md) | The work Discord bot is Atrium's own (`apps/discord`), not Hermes: a `codex app-server` on the owner's ChatGPT subscription whose only tool is the bot's own `atrium` (a dynamic tool; Codex's tools off and the model patched out of code mode), run by the bot without a shell; deletes wait for a button; the `discord-work` token reaches the work account only; everyone in the server has the same access, in any channel (a thread per question); DMs need the owner's approval per person; runs and tool calls logged per Discord user | Accepted, builds on 0004, 0008, 0010 and 0012 | [Discord bot](../components/discord.md), [Deploy](../deploy.md#discord-bot) |
+| [0041](0041-meeting-bodies.md) | A Notion calendar entry's page body is read (`meetings.body`) and written through `meetings.update` with the task body's code: `append_body`, `body` with `body_version`, and `append_under` to add at the end of a heading's section (an agenda point, once only); Google entries have none; the Discord bot adds points under Agenda | Accepted, amends 0016 and 0017 | [Calendars and meetings](../components/calendar.md#page-bodies) |
 
 ```mermaid
 flowchart LR
@@ -82,6 +83,7 @@ flowchart LR
   a1["0001 systems of record"] -- "amended by" --> a16["0016 calendars,<br/>Google projection"]
   a2 -- "amended by" --> a39
   a16 -- "amended by" --> a39["0039 shared calendars:<br/>series, connections"]
+  a16 & a17 -- "amended by" --> a41["0041 meeting<br/>page bodies"]
   a12 --> a16
   a2["0002 hosting"] --> a7["0007 build and deploy"]
 ```

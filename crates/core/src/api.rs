@@ -33,6 +33,7 @@
 //! | `GET /v1/messages/{ref}` | | [`MessageItem`] with `body` |
 //! | `GET /v1/meetings?from=&to=&account=&project=&kind=&calendar=&text=&limit=` | | [`MeetingList`] |
 //! | `GET /v1/meetings/{ref}` | | [`MeetingItem`] |
+//! | `GET /v1/meetings/{ref}/body` | | [`MeetingBody`] |
 //! | `POST /v1/meetings` | [`CreateMeetingRequest`] | [`MeetingWriteResult`] |
 //! | `PATCH /v1/meetings/{ref}` | [`UpdateMeetingRequest`] | [`MeetingWriteResult`] |
 //! | `DELETE /v1/meetings/{ref}?idempotency_key=` | | [`MeetingWriteResult`] |
@@ -608,6 +609,28 @@ pub struct TaskBody {
     /// Whether `body` in `tasks.update` can replace it. A body with blocks
     /// Markdown cannot hold (images, tables, toggles, sub-pages, ...) is
     /// read-only here; `append_body` still works.
+    pub editable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Pass as `body_version` with `body` to refuse the change if the body
+    /// changed in the meantime.
+    pub version: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// A calendar entry's page body (`GET /v1/meetings/{ref}/body`): the
+/// Notion page's body, in the same Markdown as [`TaskBody`]. Google
+/// entries have none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MeetingBody {
+    #[serde(rename = "ref")]
+    pub meeting_ref: String,
+    /// The body as Markdown (Notion-flavored, as `tasks.body` returns it).
+    pub markdown: String,
+    /// Whether `body` in `meetings.update` can replace it. `append_body`
+    /// works whatever this says, as long as the entry is `writable`.
     pub editable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -1282,6 +1305,20 @@ pub struct UpdateMeetingRequest {
     pub location: Option<String>,
     /// Removes the location (`location` must then be absent).
     pub clear_location: bool,
+    /// Replaces the page body (Markdown, as `meetings.body` returns it;
+    /// Notion entries only). Blocks that did not change are kept.
+    pub body: Option<String>,
+    /// The `version` from `meetings.body`: with `body`, the change is
+    /// refused if the body changed since.
+    pub body_version: Option<String>,
+    /// Markdown added to the page body: at the end, or under the heading
+    /// `append_under` names.
+    pub append_body: Option<String>,
+    /// With `append_body`: add it at the end of the section under this
+    /// heading (e.g. `Agenda`, any level, ignoring case), making the
+    /// heading at the end of the page when there is none. A section that
+    /// already holds the text's first line is left as it is.
+    pub append_under: Option<String>,
     pub idempotency_key: Option<String>,
 }
 

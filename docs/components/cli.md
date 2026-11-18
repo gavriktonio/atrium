@@ -109,6 +109,16 @@ atrium tasks update VOP-42 --append "- [ ] Ask Sam about the build"
 atrium tasks update VOP-42 --set Estimate=3 --set 'Tags=["UX","API"]' --unset Sprint
 ```
 
+A Notion meeting's page works the same way with `atrium meetings body`
+and `atrium meetings update`. `--under` adds the appended text at the end
+of the section under that heading, making it at the end of the page when
+there is none, so an agenda keeps its order
+([ADR 0041](../adr/0041-meeting-bodies.md)):
+
+```sh
+atrium meetings update "$ref" --append "- Budget for the pilot (Zak)" --under Agenda
+```
+
 Read the version before you edit the file, so a change made in Notion in
 the meantime is refused instead of overwritten.
 
@@ -177,8 +187,9 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium search <words> [--project --include-archived --limit]` | `knowledge.search` |
 | `atrium meetings list [--from --to \| --days N --account --project --kind --calendar --text --include-archived --limit]` | `meetings.list` |
 | `atrium meetings get <ref>` | `meetings.get` |
+| `atrium meetings body <ref> [--markdown]` | `meetings.body`: a Notion entry's page body |
 | `atrium meetings create --title ... --calendar <ref> (--start <rfc3339> [--end] \| --date [--end-date]) [--timezone --kind --project --attendee --location --body \| --body-file - --idempotency-key]` | `meetings.create` |
-| `atrium meetings update <ref> [--title --start --end --date --end-date --kind --project \| --clear-project --location \| --clear-location --attendee \| --clear-attendees]` | `meetings.update` |
+| `atrium meetings update <ref> [--title --start --end --date --end-date --kind --project \| --clear-project --location \| --clear-location --attendee \| --clear-attendees --append \| --append-file [--under <heading>] \| --body \| --body-file [--body-version]]` | `meetings.update` |
 | `atrium meetings delete <ref>` | `meetings.delete` |
 | `atrium calendars` | `calendar.status`: calendar refs, writability, fields, the projection |
 | `atrium events` | `events.stream`, one JSON line per event |

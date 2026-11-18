@@ -618,10 +618,30 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change a calendar entry's title, time, kind, project, attendees or location (through the outbox)
+         * Change a calendar entry's title, time, kind, project, attendees, location or (Notion entries) page body: append, under a heading such as Agenda, or replace (through the outbox)
          * @description Scope: `meetings:write:<account>`. Effect: external.
          */
         patch: operations["meetings.update"];
+        trace?: never;
+    };
+    "/v1/meetings/{ref}/body": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A Notion calendar entry's page body (agenda, notes) as Markdown, read from Notion now, and whether it can be replaced; Google entries have none
+         * @description Scope: `meetings:read`. Effect: read.
+         */
+        get: operations["meetings.body"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/messages": {
@@ -2011,6 +2031,28 @@ export interface components {
             /** @description Online machines first, then by when they were last used. */
             machines: components["schemas"]["HandoffMachine"][];
         };
+        /**
+         * @description A calendar entry's page body (`GET /v1/meetings/{ref}/body`): the
+         *     Notion page's body, in the same Markdown as [`TaskBody`]. Google
+         *     entries have none.
+         */
+        MeetingBody: {
+            /**
+             * @description Whether `body` in `meetings.update` can replace it. `append_body`
+             *     works whatever this says, as long as the entry is `writable`.
+             */
+            editable: boolean;
+            /** @description The body as Markdown (Notion-flavored, as `tasks.body` returns it). */
+            markdown: string;
+            reason?: string | null;
+            ref: string;
+            truncated?: boolean;
+            /**
+             * @description Pass as `body_version` with `body` to refuse the change if the body
+             *     changed in the meantime.
+             */
+            version: string;
+        };
         /** @description A calendar entry as the meeting routes and MCP tools return it. */
         MeetingItem: {
             account: string;
@@ -2854,10 +2896,36 @@ export interface components {
          */
         UpdateMeetingRequest: {
             /**
+             * @description Markdown added to the page body: at the end, or under the heading
+             *     `append_under` names.
+             * @default null
+             */
+            append_body: string | null;
+            /**
+             * @description With `append_body`: add it at the end of the section under this
+             *     heading (e.g. `Agenda`, any level, ignoring case), making the
+             *     heading at the end of the page when there is none. A section that
+             *     already holds the text's first line is left as it is.
+             * @default null
+             */
+            append_under: string | null;
+            /**
              * @description Replaces the attendees; an empty list removes them all.
              * @default null
              */
             attendees: string[] | null;
+            /**
+             * @description Replaces the page body (Markdown, as `meetings.body` returns it;
+             *     Notion entries only). Blocks that did not change are kept.
+             * @default null
+             */
+            body: string | null;
+            /**
+             * @description The `version` from `meetings.body`: with `body`, the change is
+             *     refused if the body changed since.
+             * @default null
+             */
+            body_version: string | null;
             /**
              * @description Removes the location (`location` must then be absent).
              * @default false
@@ -4215,6 +4283,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MeetingWriteResult"];
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "meetings.body": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A ref, `<connector>:<account>:<container>:<id>`: a task's from tasks.list or tasks.today, a meeting's from meetings.list. Tasks also take their key (`VOP-42`), a Notion page URL or a page id. Pass it unchanged. */
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeetingBody"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

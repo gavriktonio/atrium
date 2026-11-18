@@ -737,6 +737,8 @@ function App() {
     if (c.kind !== undefined) inv = x.kind ? { ...inv, kind: x.kind } : null;
     if (inv && (c.project !== undefined || c.clear_project)) Object.assign(inv, x.project ? { project: x.project } : { clear_project: true });
     if (inv && (c.location !== undefined || c.clear_location)) Object.assign(inv, x.location ? { location: x.location } : { clear_location: true });
+    // What was added to the page is not taken back.
+    if (c.append_body !== undefined || c.body !== undefined) inv = null;
     const back = inv;
     const entry = act(msg, back ? () => api.updateMeeting(x.ref, back).catch((e) => say(message(e), true)) : null);
     api.updateMeeting(x.ref, c).then((id) => entry && ((entry.write = id), byWrite.current.set(id, entry)), (e) => say(message(e), true));

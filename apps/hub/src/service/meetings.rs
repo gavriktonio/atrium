@@ -11,15 +11,15 @@
 //! the days it covers is.
 
 use atrium_core::api::{
-    CalendarInfo, CalendarStatus, CreateMeetingRequest, DeleteMeetingQuery, MeetingItem,
-    MeetingList, MeetingListQuery, MeetingWriteResult, UpdateMeetingRequest, WriteStatus,
-    database_ref, parse_database_ref, parse_meeting_ref,
+    CalendarInfo, CalendarStatus, CreateMeetingRequest, DeleteMeetingQuery, MeetingBody,
+    MeetingItem, MeetingList, MeetingListQuery, MeetingWriteResult, UpdateMeetingRequest,
+    WriteStatus, database_ref, parse_database_ref, parse_meeting_ref,
 };
 use atrium_core::model::{Event, EventDraft, EventPatch, EventTime, SourceRef};
 use atrium_store::outbox::Enqueued;
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, TimeZone, Utc};
 
-use super::{Error, MAX_TITLE, Result, bad, write_key};
+use super::{Error, MAX_TITLE, Result, bad, body_edit, body_view, source_error, write_key};
 use crate::api::Api;
 use crate::calendar::{CalendarWrite, Calendars};
 use crate::db;
@@ -179,6 +179,55 @@ pub fn get_meeting(api: &Api, p: &Principal, r: &str) -> Result<MeetingItem> {
         return Err(Error::NotFound(format!("no calendar entry {r}")));
     }
     Ok(item(api, &cached(api, &source)?))
+}
+
+/// Why an entry has no page body Atrium can read or change, if it has
+/// none: only Notion entries are pages. A Google event's description is
+/// not a page body (it may be HTML, and invitations are someone else's),
+/// so it is neither shown nor written as one.
+fn no_body(e: &Event) -> Option<String> {
+    (e.source.container.connector != atrium_notion::client::CONNECTOR_ID).then(|| {
+        format!(
+            "{} is a {} calendar entry: only entries in Notion calendars have a page body",
+            atrium_core::api::meeting_ref(&e.source),
+            e.source.container.connector
+        )
+    })
+}
+
+/// A Notion entry's page body, read from Notion now (ADR 0041).
+pub async fn get_meeting_body(api: &Api, p: &Principal, r: &str) -> Result<MeetingBody> {
+    let source = source_of(r)?;
+    let accounts = readable(api, p)?;
+    if !accounts.contains(&source.container.account) {
+        return Err(Error::NotFound(format!("no calendar entry {r}")));
+    }
+    let (cals, s) = (api.calendars.clone(), source.clone());
+    let event = db::blocking(move || cals.cache().get(&s))
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("no calendar entry {r}")))?;
+    if let Some(why) = no_body(&event) {
+        return bad(why);
+    }
+    let body = api
+        .hub
+        .connector()
+        .event_body(&event.source)
+        .await
+        .map_err(source_error)?;
+    let body = body_view(
+        body,
+        api.calendars.event_writable(&event),
+        "the entry is read-only in Atrium",
+    );
+    Ok(MeetingBody {
+        meeting_ref: atrium_core::api::meeting_ref(&event.source),
+        markdown: body.markdown,
+        editable: body.editable,
+        reason: body.reason,
+        version: body.version,
+        truncated: body.truncated,
+    })
 }
 
 pub fn calendar_status(api: &Api, p: &Principal) -> Result<CalendarStatus> {
@@ -582,7 +631,19 @@ pub async fn update_meeting(
         &database_ref(c),
     )?;
     check_project(api, req.project.as_deref())?;
+    let body = body_edit(
+        req.body,
+        req.body_version,
+        req.append_body,
+        req.append_under,
+    )?;
+    if body.is_some()
+        && let Some(why) = no_body(&current)
+    {
+        return bad(why);
+    }
     let patch = EventPatch {
+        body,
         title,
         time: when(req.start, req.end, req.date, req.end_date, Some(&current))?,
         timezone: req.timezone,

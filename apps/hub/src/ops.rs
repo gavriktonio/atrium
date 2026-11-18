@@ -19,11 +19,11 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
-    LlmInputRequest, LocalJobsStatus, MachineReport, MachinesResponse, MeetingItem, MeetingList,
-    MeetingListQuery, MeetingWriteResult, MessageItem, MessageList, MessageListQuery, ProjectInfo,
-    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
-    UpdateTaskRequest, WriteResult,
+    LlmInputRequest, LocalJobsStatus, MachineReport, MachinesResponse, MeetingBody, MeetingItem,
+    MeetingList, MeetingListQuery, MeetingWriteResult, MessageItem, MessageList, MessageListQuery,
+    ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList,
+    TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
+    UpdateProjectRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, FeedbackRequest, InboxDecision,
@@ -698,6 +698,15 @@ pub const OPS: &[Op] = &[
         Json(s::<MeetingItem>),
         "One calendar entry by its ref",
     ),
+    op(
+        "meetings.body",
+        Get,
+        "/v1/meetings/{ref}/body",
+        "meetings:read",
+        Read,
+        Json(s::<MeetingBody>),
+        "A Notion calendar entry's page body (agenda, notes) as Markdown, read from Notion now, and whether it can be replaced; Google entries have none",
+    ),
     query(
         op(
             "messages.list",
@@ -751,7 +760,7 @@ pub const OPS: &[Op] = &[
             "meetings:write:<account>",
             External,
             Json(s::<MeetingWriteResult>),
-            "Change a calendar entry's title, time, kind, project, attendees or location (through the outbox)",
+            "Change a calendar entry's title, time, kind, project, attendees, location or (Notion entries) page body: append, under a heading such as Agenda, or replace (through the outbox)",
         ),
         s::<UpdateMeetingRequest>,
     ),

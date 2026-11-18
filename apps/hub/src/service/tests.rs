@@ -2395,6 +2395,7 @@ async fn mcp_tools_run_as_the_calling_token() {
             "inbox_complete",
             "inbox_return",
             "list_meetings",
+            "get_meeting_body",
             "list_calendars",
             "create_meeting",
             "update_meeting",

@@ -1850,3 +1850,211 @@ async fn connections_from_notion_fill_calendars_feeds_and_take_edits_back() {
     );
     assert_eq!(after[before + 2], ok);
 }
+
+#[tokio::test]
+async fn meeting_bodies_read_and_take_agenda_points() {
+    let s = setup().await;
+    s.sync().await;
+    let block = |id: &str, kind: &str, text: &str| {
+        json!({ "object": "block", "id": id, "type": kind, "has_children": false,
+                kind: { "rich_text": if text.is_empty() { json!([]) } else {
+                    json!([{ "type": "text", "plain_text": text, "text": { "content": text },
+                             "annotations": {} }]) } } })
+    };
+    // The standup's page: an agenda with one point, a spacing line, then
+    // the summary of an earlier meeting.
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/blocks/{STANDUP}/children")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "has_more": false, "next_cursor": null, "results": [
+                block("b0000000-0000-4000-8000-000000000001", "heading_2", "Agenda:"),
+                block("b0000000-0000-4000-8000-000000000002", "bulleted_list_item", "Budget"),
+                block("b0000000-0000-4000-8000-000000000003", "paragraph", ""),
+                block("b0000000-0000-4000-8000-000000000004", "heading_2", "AI Summary"),
+                block("b0000000-0000-4000-8000-000000000005", "paragraph", "We met.")
+            ]
+        })))
+        .mount(&s.notion)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/v1/blocks/{STANDUP}/children")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list", "has_more": false, "next_cursor": null, "results": []
+        })))
+        .mount(&s.notion)
+        .await;
+    let tomorrow = day(1);
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/pages/{STANDUP}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            STANDUP,
+            "Standup",
+            json!({ "start": format!("{tomorrow}T10:00:00.000"), "end": format!("{tomorrow}T10:15:00.000"), "time_zone": "Europe/Amsterdam" }),
+            "Meeting",
+        )))
+        .mount(&s.notion)
+        .await;
+    let standup = meeting_ref(&SourceRef {
+        container: s.cal.clone(),
+        external_id: STANDUP.into(),
+    });
+    let dentist = meeting_ref(&SourceRef {
+        container: s.shown.clone(),
+        external_id: "dentist".into(),
+    });
+    let reader = s.token("reader", &["meetings:read:work"]);
+    let bot = s.token(
+        "discord-work",
+        &["meetings:read:work", "meetings:write:work"],
+    );
+    let tasks_only = s.token("tasks", &["tasks:read"]);
+    let mine = s.token("me", &["meetings:read", "meetings:write"]);
+
+    // Read: Markdown, editable, a version; scoped like meetings.get.
+    let (status, body) = s
+        .call(
+            "GET",
+            &format!("/v1/meetings/{standup}/body"),
+            &reader,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ref"], standup.as_str());
+    assert_eq!(
+        body["markdown"],
+        "## Agenda:\n\n- Budget\n\n## AI Summary\n\nWe met.\n"
+    );
+    assert_eq!(body["editable"], true);
+    assert!(!body["version"].as_str().unwrap().is_empty());
+    let (status, _) = s
+        .call(
+            "GET",
+            &format!("/v1/meetings/{standup}/body"),
+            &tasks_only,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let personal_only = s.token("personal", &["meetings:read:personal"]);
+    let (status, _) = s
+        .call(
+            "GET",
+            &format!("/v1/meetings/{standup}/body"),
+            &personal_only,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "another account's entry");
+    // Google entries have no page body.
+    let (status, e) = s
+        .call("GET", &format!("/v1/meetings/{dentist}/body"), &mine, None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("page body"), "{e}");
+
+    let appends = || async {
+        s.notion
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.method.as_str() == "PATCH"
+                    && r.url.path() == format!("/v1/blocks/{STANDUP}/children")
+            })
+            .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    // An agenda point goes at the end of the Agenda section, above the
+    // spacing line and the summary.
+    let (status, w) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{standup}"),
+            &bot,
+            Some(json!({ "append_body": "- Discord: add to meeting", "append_under": "agenda" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{w}");
+    assert_eq!(w["status"], "sent", "{w}");
+    assert_eq!(w["meeting"]["title"], "Standup");
+    let sent = appends().await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["after"], "b0000000-0000-4000-8000-000000000002");
+    assert_eq!(sent[0]["children"][0]["type"], "bulleted_list_item");
+    let audit = s.audited();
+    assert_eq!(audit["actor"], "discord-work");
+    // A point already on the agenda is not added again.
+    let (status, w) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{standup}"),
+            &bot,
+            Some(json!({ "append_body": "- Budget", "append_under": "Agenda" })),
+        )
+        .await;
+    assert_eq!(
+        (status, w["status"].as_str()),
+        (StatusCode::OK, Some("sent"))
+    );
+    assert_eq!(appends().await.len(), 1);
+    // No such heading: it is made at the end, with the text under it.
+    let (status, _) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{standup}"),
+            &bot,
+            Some(json!({ "append_body": "- Ship", "append_under": "Decisions" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = appends().await;
+    assert_eq!(sent.len(), 2);
+    assert!(sent[1].get("after").is_none(), "{}", sent[1]);
+    assert_eq!(sent[1]["children"][0]["type"], "heading_2");
+    assert_eq!(sent[1]["children"][1]["type"], "bulleted_list_item");
+    // A plain append goes at the end.
+    let (status, _) = s
+        .call(
+            "PATCH",
+            &format!("/v1/meetings/{standup}"),
+            &bot,
+            Some(json!({ "append_body": "A note." })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = appends().await;
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2]["children"][0]["type"], "paragraph");
+
+    // Refused before anything is queued.
+    for (token, r, req) in [
+        (&reader, &standup, json!({ "append_body": "- x" })),
+        (&mine, &dentist, json!({ "append_body": "- x" })),
+        (&bot, &standup, json!({ "body": "x", "append_body": "y" })),
+        (&bot, &standup, json!({ "append_under": "Agenda" })),
+        (&bot, &standup, json!({ "append_body": "  " })),
+        (&bot, &standup, json!({ "body_version": "v1" })),
+        (
+            &bot,
+            &standup,
+            json!({ "append_body": "- x", "append_under": " " }),
+        ),
+    ] {
+        let (status, e) = s
+            .call(
+                "PATCH",
+                &format!("/v1/meetings/{r}"),
+                token,
+                Some(req.clone()),
+            )
+            .await;
+        assert!(
+            status == StatusCode::BAD_REQUEST || status == StatusCode::FORBIDDEN,
+            "{req}: {status} {e}"
+        );
+    }
+    assert_eq!(appends().await.len(), 3);
+}

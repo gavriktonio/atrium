@@ -120,6 +120,7 @@ Calendars are in ([ADR 0016](adr/0016-calendars-and-google-projection.md),
 - [x] Google Calendar connector (service account): shown calendars read, written where `writable`
 - [x] Project Notion entries into a Google calendar Atrium owns (one way, outbox, drift check, mass-delete guard)
 - [x] `meetings.list|get|create|update|delete` and `calendar.status`; scopes `meetings:read|write`; `atrium meetings`; MCP tools
+- [x] Meeting page bodies ([ADR 0041](adr/0041-meeting-bodies.md)): `meetings.body`, body writes on `meetings.update` with `append_under` (an agenda point), `atrium meetings body`, `get_meeting_body`; the page in the app's meeting pane
 - [x] The app: Schedule on Today, Calendar view with New entry, edit and delete
 - [ ] Set up on the VPS: service account, the "Atrium" calendar, the TRL Calendar mapping, `writable: true` for work ([runbook](deploy.md#google-calendar))
 - [x] Edge app: OpenWhispr watcher (read-only DB), past notes too, corrections followed until pushed ([ADR 0031](adr/0031-meeting-notes.md))
@@ -184,7 +185,8 @@ Atrium's own bot in the team's server ([ADR 0040](adr/0040-work-discord-bot.md),
 - [x] Answers mentions in every channel of the configured servers, in a thread per question; DMs approved by the owner per person with buttons
 - [x] Work-only token `discord-work`; per-person hourly limit, two answers at a time; runs and tool calls logged per Discord user
 - [x] Set up on the VPS: the Discord application, the token, Codex signed in, the service ([runbook](deploy.md#discord-bot)); live since 2026-11-18
-- [ ] "Add to meeting" message command with a menu of upcoming meetings (TAS-364); needs `meetings.body` and an append on the hub
+- [x] "Add to the next meeting" by asking the bot: `meetings.body` allowed, a rule to add a short point under Agenda (TAS-364, [ADR 0041](adr/0041-meeting-bodies.md))
+- [ ] "Add to meeting" message command with a menu of upcoming meetings (TAS-364); the hub side is done
 - [ ] Slash commands, task cards with buttons; the person who asked in the hub's audit log
 
 ## M9: More knowledge sources

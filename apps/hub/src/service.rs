@@ -25,7 +25,7 @@ use atrium_core::api::{
     UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus, database_ref,
     parse_database_ref, parse_task_ref, task_ref,
 };
-use atrium_core::connector::{BodyEdit, TaskSink};
+use atrium_core::connector::{BodyEdit, PageBody, TaskSink};
 use atrium_core::model::{
     ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
 };
@@ -209,7 +209,7 @@ fn items<'a>(api: &Api, tasks: impl IntoIterator<Item = &'a Task>) -> Result<Vec
 }
 
 /// How a connector's error reads to the caller.
-fn source_error(e: atrium_core::Error) -> Error {
+pub(crate) fn source_error(e: atrium_core::Error) -> Error {
     use atrium_core::Error as E;
     match e {
         E::NotFound(m) => Error::NotFound(m),
@@ -793,19 +793,79 @@ pub async fn get_task_body(api: &Api, p: &Principal, r: &str) -> Result<TaskBody
         .task_body(&source)
         .await
         .map_err(source_error)?;
+    let writable = api.hub.is_writable(&source.container.account);
+    let body = body_view(body, writable, "the account is read-only");
     Ok(TaskBody {
         task_ref: task_ref(&source),
         markdown: body.markdown,
-        editable: body.editable && api.hub.is_writable(&source.container.account),
-        reason: match body.reason {
-            None if body.editable && !api.hub.is_writable(&source.container.account) => {
-                Some("the account is read-only".into())
-            }
-            reason => reason,
-        },
+        editable: body.editable,
+        reason: body.reason,
         version: body.version,
         truncated: body.truncated,
     })
+}
+
+/// A body as a caller sees it: not editable where the hub cannot write,
+/// for the reason `read_only`.
+pub(crate) fn body_view(body: PageBody, writable: bool, read_only: &str) -> PageBody {
+    PageBody {
+        editable: body.editable && writable,
+        reason: match body.reason {
+            None if body.editable && !writable => Some(read_only.into()),
+            reason => reason,
+        },
+        ..body
+    }
+}
+
+/// The body change a `tasks.update` or `meetings.update` asks for: `body`
+/// (with its `body_version`) replaces, `append_body` adds, at the end or
+/// under the heading `under`.
+pub(crate) fn body_edit(
+    body: Option<String>,
+    version: Option<String>,
+    append: Option<String>,
+    under: Option<String>,
+) -> Result<Option<BodyEdit>> {
+    let under = under.map(|h| h.trim().to_owned());
+    let edit = match (body, append) {
+        (Some(_), Some(_)) => return bad("give either body or append_body, not both"),
+        (Some(_), None) if under.is_some() => {
+            return bad("append_under goes with append_body");
+        }
+        (Some(markdown), None) => Some(BodyEdit::Replace {
+            markdown,
+            base: version.filter(|v| !v.trim().is_empty()),
+        }),
+        (None, Some(markdown)) if markdown.trim().is_empty() => {
+            return bad("append_body is empty");
+        }
+        (None, Some(_)) if under.as_deref() == Some("") => {
+            return bad("append_under is empty: name a heading, e.g. Agenda");
+        }
+        (None, Some(markdown)) => Some(match under {
+            Some(heading) if heading.chars().count() > MAX_TITLE => {
+                return bad(format!("append_under is over {MAX_TITLE} characters"));
+            }
+            Some(heading) => BodyEdit::AppendUnder { heading, markdown },
+            None => BodyEdit::Append { markdown },
+        }),
+        (None, None) if version.is_some() => {
+            return bad("body_version goes with body");
+        }
+        (None, None) if under.is_some() => return bad("append_under goes with append_body"),
+        (None, None) => None,
+    };
+    if let Some(
+        BodyEdit::Replace { markdown, .. }
+        | BodyEdit::Append { markdown }
+        | BodyEdit::AppendUnder { markdown, .. },
+    ) = &edit
+        && markdown.chars().count() > MAX_BODY
+    {
+        return bad(format!("the body is over {MAX_BODY} characters"));
+    }
+    Ok(edit)
 }
 
 /// One task database with its properties, as `list_projects` shows it.
@@ -1490,26 +1550,7 @@ pub async fn update_task(
         .status_option
         .map(|o| o.trim().to_owned())
         .filter(|o| !o.is_empty());
-    let body = match (req.body, req.append_body) {
-        (Some(_), Some(_)) => return bad("give either body or append_body, not both"),
-        (Some(markdown), None) => Some(BodyEdit::Replace {
-            markdown,
-            base: req.body_version.filter(|v| !v.trim().is_empty()),
-        }),
-        (None, Some(markdown)) if markdown.trim().is_empty() => {
-            return bad("append_body is empty");
-        }
-        (None, Some(markdown)) => Some(BodyEdit::Append { markdown }),
-        (None, None) if req.body_version.is_some() => {
-            return bad("body_version goes with body");
-        }
-        (None, None) => None,
-    };
-    if let Some(BodyEdit::Replace { markdown, .. } | BodyEdit::Append { markdown }) = &body
-        && markdown.chars().count() > MAX_BODY
-    {
-        return bad(format!("the body is over {MAX_BODY} characters"));
-    }
+    let body = body_edit(req.body, req.body_version, req.append_body, None)?;
     if title.is_none()
         && req.status.is_none()
         && status_option.is_none()

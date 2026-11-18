@@ -15,6 +15,7 @@ import {
 } from "./format.js";
 import { Empty, Head, ICON, None, PendingTag, pcolor, PMark, stepLabel, TaskRow } from "./parts.js";
 import { isParent, sizeName, StatusIcon } from "./sizes.js";
+import { Markdown } from "./notes.js";
 
 /**
  * @typedef {import("../types/views").MeetingItem} MeetingItem
@@ -22,6 +23,7 @@ import { isParent, sizeName, StatusIcon } from "./sizes.js";
  * @typedef {import("../types/views").EventKind} EventKind
  * @typedef {import("../types/views").CreateMeetingRequest} CreateMeetingRequest
  * @typedef {import("../types/views").UpdateMeetingRequest} UpdateMeetingRequest
+ * @typedef {import("../types/views").MeetingBody} MeetingBody
  * @typedef {import("../types/views").TaskItem} TaskItem
  * @typedef {import("./parts.js").Ctx} Ctx
  * @typedef {{ mode: "week"|"month"|"agenda", week: string, day: string }} CalState
@@ -636,6 +638,7 @@ export function MeetingPane({ m, ctx, calendars, onClose }) {
           ? html`<dt class="caps">With</dt><dd>${m.attendees.map((a) => html`<span class="person" key=${a}>${a.startsWith("email:") ? a.slice(6) : ctx.m.person(a)}${a === ctx.m.me ? " (me)" : ""}</span>`)}</dd>`
           : null}
       </dl>
+      ${!google && !m.ref.startsWith("new:") && html`<${MeetingNotes} m=${m} ro=${ro} ctx=${ctx} />`}
       ${due.length > 0 &&
       html`<section><h4 class="caps" style="margin:0 0 8px">Due that day${P ? " in this project" : ""}</h4>
         <div class="sheet">${due.map((t) => html`<${TaskRow} key=${t.ref} t=${t} ctx=${ctx} noProject=${!!P} />`)}</div></section>`}
@@ -648,6 +651,48 @@ export function MeetingPane({ m, ctx, calendars, onClose }) {
       </div>`}
     </div>
     <div class="dfoot"><span>${google ? "Google Calendar" : "Notion calendar"}</span><span class="grow">Edited ${ago(m.updated_at)}</span></div>`;
+}
+
+/**
+ * A Notion entry's page (agenda, notes, the meeting's summary), read-only,
+ * with a box that adds a point at the end of its Agenda section (ADR 0041).
+ * Read again when the entry changes or its pending write finishes.
+ * @param {{ m: MeetingItem, ro: boolean, ctx: Ctx }} p
+ */
+function MeetingNotes({ m, ro, ctx }) {
+  const [body, setBody] = useState(/** @type {MeetingBody|null} */ (null));
+  const [error, setError] = useState(/** @type {string|null} */ (null));
+  const [point, setPoint] = useState("");
+  const pending = !!ctx.mark(m.ref);
+  useEffect(() => {
+    if (pending) return;
+    let live = true;
+    api.meetingBody(m.ref).then(
+      (b) => live && (setBody(b), setError(null)),
+      (e) => live && setError(message(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [m.ref, m.updated_at, pending]);
+  const add = () => {
+    const v = point.trim();
+    if (!v) return;
+    ctx.updateMeeting(m, { append_body: `- ${v}`, append_under: "Agenda" }, "Added to the agenda");
+    setPoint("");
+  };
+  const text = body?.markdown ?? "";
+  return html`<section class="notes"><h4 class="caps">Page</h4>
+    ${!body
+      ? html`<p class="none">${error ? `The page could not be read${ctx.offline ? " while the hub is unreachable" : ""}: ${error}` : "Reading the page…"}</p>`
+      : text.trim()
+        ? html`<${Markdown} md=${text} ctx=${ctx} />`
+        : html`<p class="none">Nothing on the page yet.</p>`}
+    ${!ro &&
+    html`<div class="append"><input id="meeting-agenda" value=${point} placeholder="Add a point to the agenda…" onInput=${(/** @type {any} */ e) => setPoint(e.currentTarget.value)}
+        onKeyDown=${(/** @type {KeyboardEvent} */ e) => e.key === "Enter" && add()} />
+      <button class="btn" disabled=${!point.trim()} onClick=${add}>Add</button></div>`}
+  </section>`;
 }
 
 /**

@@ -13,10 +13,10 @@ use atrium_core::api::{
     CreateMeetingRequest, CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo,
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
-    LlmInputRequest, MachineReport, MachinesResponse, MeetingItem, MeetingList, MeetingListQuery,
-    MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
-    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
-    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
+    LlmInputRequest, MachineReport, MachinesResponse, MeetingBody, MeetingItem, MeetingList,
+    MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse,
+    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
+    TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
@@ -353,6 +353,12 @@ impl HubClient {
     /// `meetings.get`
     pub async fn get_meeting(&self, meeting_ref: &str) -> Result<MeetingItem> {
         self.get(&format!("/v1/meetings/{}", segment(meeting_ref)))
+            .await
+    }
+
+    /// `meetings.body`
+    pub async fn meeting_body(&self, meeting_ref: &str) -> Result<MeetingBody> {
+        self.get(&format!("/v1/meetings/{}/body", segment(meeting_ref)))
             .await
     }
 
