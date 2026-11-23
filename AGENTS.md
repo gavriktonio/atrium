@@ -41,7 +41,7 @@ docs/              the wiki (mdBook): architecture, components, guides, ADRs
 - Any write to an external system (Notion, Google, email) goes through the outbox and the audit log.
 - New API operations start in the hub's operation catalog (`apps/hub/src/ops.rs`); regenerate `docs/api/openapi.json` with `ATRIUM_UPDATE_OPENAPI=1 cargo test -p atrium-hub openapi` (ADR 0012).
 - Treat the OpenWhispr SQLite DB and Apple Mail's store as read-only.
-- The hub deploys to the VPS `hermes-live` (tailnet) as the dedicated `atrium` user. Never touch Hermes's files, services or config.
+- The hub deploys to the VPS `hermes-live` (tailnet) as the dedicated `atrium` user.
 - Record significant decisions as ADRs in `docs/adr/` ([how](docs/adr/README.md#writing-one)).
 
 ## Docs

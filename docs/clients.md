@@ -116,8 +116,7 @@ a user environment variable.
 
 ### Hermes
 Optional: Hermes already uses the CLI and the skill
-([step 5](#hermes-cli-and-skill)). Atrium never edits Hermes's files
-(AGENTS.md), so add this yourself. Hermes
+([step 5](#hermes-cli-and-skill)). Hermes
 runs on the same VPS, so it reaches the hub on the tailnet address. In
 Hermes's config, under `mcp_servers`:
 
@@ -151,8 +150,8 @@ alone) runs its terminal in persistent Docker
 sandboxes. They can reach the hub by tailnet IP but cannot resolve
 `hermes-live`. Changing `docker_volumes` would recreate those containers
 and lose the bot's browser logins, so the binary travels with the skill,
-whose folder Hermes already mounts into every sandbox. Do this by hand
-(Atrium never edits Hermes's files on its own):
+whose folder Hermes already mounts into every sandbox. When the skill
+or the CLI changes, repeat steps 1 and 2 (back up the old files first):
 
 1. Build the CLI: `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p atrium-cli`
    (or take `atrium-x86_64-linux-musl` from a release).

@@ -94,7 +94,7 @@ Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](c
 - [x] MCP server at `/mcp` (Streamable HTTP): `today`, `list_tasks`, `review_tasks`, `get_task`, `get_task_body`, `get_database`, `list_projects`, `create_task`, `update_task`, `create_suggestion`, `search_context`
 - [x] T3 skill (`integrations/skills/atrium`)
 - [ ] Register it in Claude Code / Codex on the Mac and PC (needs port 7410 in the tailnet policy, and a token per client)
-- [ ] Hermes `mcp_servers` entry pointing at Atrium (the user adds it; Atrium never edits Hermes's config)
+- [ ] Hermes `mcp_servers` entry pointing at Atrium
 - [x] `upcoming_events`: as `meetings.list` and the MCP tool `list_meetings` (ADR 0016)
 
 ## M4b: Connection layer and code mode

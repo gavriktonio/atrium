@@ -4,8 +4,9 @@ How the hub is built, provisioned, deployed, rolled back and backed up on the
 VPS `hermes-live`. The decisions behind it are in
 [ADR 0007](adr/0007-build-and-deploy.md).
 
-> The VPS also runs Hermes. Nothing here touches `/opt/hermes`, the `hermes`
-> user or its services. Every path below belongs to Atrium.
+> The VPS also runs Hermes. Every path below belongs to Atrium; Hermes's
+> copy of the CLI and skill is updated as
+> [Clients](clients.md#hermes-cli-and-skill) says.
 
 ## Layout on the VPS
 
