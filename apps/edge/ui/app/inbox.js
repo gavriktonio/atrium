@@ -367,7 +367,7 @@ function Body({ s, ctx }) {
     return html`<${Quote} s=${s} />
       <div class="guesses">
         ${chip("project", "t-pr", "Project", d.project ? m.project(d.project).name : "None", ctl)}
-        ${(d.assignees?.length || m.project(d.project).people.length > 0) && chip("assignees", "t-who", "For", d.assignees?.length ? `${m.first(d.assignees[0])}${d.assignees[0] === m.me ? " (me)" : ""}` : "Nobody", ctl)}
+        ${(d.assignees?.length || m.project(d.project).people.length > 0) && chip("assignees", "t-who", "For", d.assignees?.length ? d.assignees.map((x) => `${m.first(x)}${x === m.me ? " (me)" : ""}`).join(", ") : "Nobody", ctl)}
         ${chip("due", "t-due", "Due", d.due ? dueLabel(d.due, m.today) : "No date", ctl)}
         ${chip("priority", "t-pri", "Priority", PRIORITY[d.priority ?? "none"], ctl)}
       </div>`;

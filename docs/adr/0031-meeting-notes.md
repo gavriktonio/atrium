@@ -70,6 +70,12 @@ offer adding the meeting to Notion, choosing where.
   it), each quoting the passage it comes from (`--quote`, kept as the
   source's `excerpt`), checking existing tasks first. It never writes to
   Notion.
+- Every next step becomes an item, whoever it is assigned to, not only
+  the user's: a task is assigned to the person the note names (their
+  person id from `atrium projects`), unassigned when nobody is named or
+  the person can't be matched, and the user's when nobody owns it and it
+  plausibly falls to them. The user still decides each item. Points that
+  are only information stay out.
 - The agent finishes with `inbox.complete` without an action: the note is
   ticked processed, with the number of items added since processing
   began. `inbox.return` stops the processing with a reason.

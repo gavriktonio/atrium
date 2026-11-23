@@ -173,7 +173,7 @@ Agenda, never under AI Summary. Google calendar entries have no page:
 | wants a task's notes or details, or asks you to add to them | `atrium tasks body <id>`; `atrium tasks update <id> --append "..."` |
 | didn't ask, but you noticed a follow-up, a TODO, an action item, a task to change or a meeting to set up | `atrium inbox add task`, `change` or `event`: one item each |
 | handed an inbox item off to you | `atrium inbox get <id>`, then `atrium inbox complete <id>` with the changes in its comment, or `atrium inbox return` |
-| asks you to process a meeting note | one `atrium inbox add ... --source-key note:<note_id> --quote "..."` per action, then `atrium inbox complete <id>` with no changes |
+| asks you to process a meeting note | one `atrium inbox add ... --source-key note:<note_id> --quote "..."` per next step, whoever it is for, then `atrium inbox complete <id>` with no changes |
 | wants background on a project | `atrium search` |
 | asks what's on their calendar, or when something is | `atrium meetings list` (add `--text`, `--days`) |
 | asks you to add something to a meeting or its agenda | [Adding to a meeting](#adding-to-a-meeting) |
@@ -193,11 +193,16 @@ Agenda, never under AI Summary. Google calendar entries have no page:
   and nothing else; if you can't, `atrium inbox return` with the reason.
   Never accept, dismiss or snooze items: those are the user's.
 - A meeting note handed to you is processed, not applied: add one item per
-  action the meeting asks of the user, with the note's `--source-key`
-  (`note:<note_id>`) and `--quote` with the passage of the summary it
-  comes from, word for word, checking existing tasks first so a change isn't a
-  duplicate. Then `atrium inbox complete <id>` ticks it processed. Pushing
-  the summary to Notion is the user's step.
+  next step the meeting produced, whoever it is assigned to (the user or
+  someone else), with the note's `--source-key` (`note:<note_id>`) and
+  `--quote` with the passage of the summary it comes from, word for word,
+  checking existing tasks first so a change isn't a duplicate. Assign each
+  task to the person the note names (`--assignee`, a person id from
+  `atrium projects`); leave it unassigned if nobody is named or the person
+  can't be matched, and give an unowned step that plausibly falls to the
+  user to the user. Leave out what is only information (findings,
+  recommendations, open questions). Then `atrium inbox complete <id>`
+  ticks it processed. Pushing the summary to Notion is the user's step.
 
 ## Rules
 
