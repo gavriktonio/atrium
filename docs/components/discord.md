@@ -38,7 +38,7 @@ CLI with a hub token that reaches only the work account
   only the person who asked (or the owner) can click them, once.
 - `discord.people` in the config maps Discord users to Atrium people, so
   "my tasks" and "assign it to me" mean the person asking. Without an
-  entry, the agent looks the person up by name in `atrium projects`, and
+  entry, the agent looks the person up by name in `atrium people`, and
   asks when it is not sure.
 
 ## How an answer works

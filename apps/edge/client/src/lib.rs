@@ -24,6 +24,7 @@ pub mod handoff;
 #[cfg(feature = "mail")]
 pub mod ollama_gate;
 pub mod openwhispr;
+pub mod openwhispr_attendees;
 pub mod prefs;
 mod queue;
 mod settings;

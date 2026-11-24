@@ -704,6 +704,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Who's who: everyone in the Notion workspaces the caller may read, guests on tasks and meetings included, with their person id, name and accounts. Attendees and assignees are these ids
+         * @description Scope: `tasks:read`. Effect: read.
+         */
+        get: operations["people.list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/projects": {
         parameters: {
             query?: never;
@@ -2256,6 +2276,24 @@ export interface components {
             client: string;
             /** @constant */
             kind: "agent";
+        };
+        /**
+         * @description `GET /v1/people` (`people.list`): who's who, from the people in every
+         *     Notion workspace the caller may read, guests on tasks and meetings
+         *     included. Attendees and assignees are these ids.
+         */
+        PeopleResponse: {
+            /** @description The user's own person id, when the hub's config names them. */
+            me?: string | null;
+            people: components["schemas"]["PersonInfo"][];
+        };
+        /** @description One person, as [`PeopleResponse`] lists them. */
+        PersonInfo: {
+            /** @description The accounts (workspaces) they are in, as a member or a guest. */
+            accounts: string[];
+            id: string;
+            /** @description Their name in Notion. */
+            name: string;
         };
         /** @description One person's open tasks in a [`TaskReview`]. */
         PersonLoad: {
@@ -4413,6 +4451,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    "people.list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeopleResponse"];
                 };
             };
             /** @description An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable */

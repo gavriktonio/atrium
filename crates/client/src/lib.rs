@@ -14,9 +14,10 @@ use atrium_core::api::{
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
     LlmInputRequest, MachineReport, MachinesResponse, MeetingBody, MeetingItem, MeetingList,
-    MeetingListQuery, MeetingWriteResult, ProjectInfo, ProjectsQuery, ProjectsResponse,
-    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
-    TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
+    MeetingListQuery, MeetingWriteResult, PeopleResponse, ProjectInfo, ProjectsQuery,
+    ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview,
+    TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest,
+    WriteResult,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
@@ -244,6 +245,11 @@ impl HubClient {
     pub async fn list_projects(&self, q: &ProjectsQuery) -> Result<ProjectsResponse> {
         self.call::<_, (), _>(Method::GET, "/v1/projects", Some(q), None)
             .await
+    }
+
+    /// `people.list`: who's who, with the user's own id.
+    pub async fn people(&self) -> Result<PeopleResponse> {
+        self.get("/v1/people").await
     }
 
     /// `projects.update`: archive or restore a project.

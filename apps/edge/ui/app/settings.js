@@ -49,6 +49,16 @@ export const SNAV = /** @type {const} */ ([
 const Row = ({ label, desc, children }) =>
   html`<div class="srow"><div class="grow"><b>${label}</b>${desc && html`<span>${desc}</span>`}</div><div class="sctl">${children}</div></div>`;
 
+/**
+ * The meeting-note settings as saved, with the defaults filled in.
+ * @param {any} d
+ * @returns {{ enabled: boolean; db: string; attendees: boolean }}
+ */
+function meetingNotes(d) {
+  const m = d.meeting_notes ?? {};
+  return { enabled: m.enabled ?? true, db: m.db ?? OPENWHISPR_DB, attendees: m.attendees ?? true };
+}
+
 /** Where OpenWhispr keeps its notes on a Mac (`meeting_notes.db`'s default). */
 const OPENWHISPR_DB = "~/Library/Application Support/open-whispr/transcriptions.db";
 
@@ -387,10 +397,13 @@ function CapturePane({ ctx, info, error, save }) {
     <p class="sp">Finished OpenWhispr notes on this computer come into the Inbox, read-only: correct the summary in OpenWhispr, then push it to Notion or have an agent process it.</p>
     <${Row} label="Bring OpenWhispr notes into the Inbox">
       <${Switch} on=${s.meeting_notes?.enabled !== false} label="OpenWhispr notes" set=${(/** @type {boolean} */ v) =>
-        save((d) => (d.meeting_notes = { db: d.meeting_notes?.db ?? OPENWHISPR_DB, enabled: v }), v ? "OpenWhispr notes come into the Inbox" : "OpenWhispr notes stay out of the Inbox")} /><//>
+        save((d) => (d.meeting_notes = { ...meetingNotes(d), enabled: v }), v ? "OpenWhispr notes come into the Inbox" : "OpenWhispr notes stay out of the Inbox")} /><//>
+    <${Row} label="Give notes their meeting's attendees" desc="A note you record during a Notion meeting gets its attendees as participants, by first name, so OpenWhispr can tell the speakers apart and name them.">
+      <${Switch} on=${s.meeting_notes?.attendees !== false} label="Meeting attendees" set=${(/** @type {boolean} */ v) =>
+        save((d) => (d.meeting_notes = { ...meetingNotes(d), attendees: v }), v ? "Notes get their meeting's attendees" : "Notes keep only OpenWhispr's participants")} /><//>
     <${Row} label="OpenWhispr's database" desc="Where OpenWhispr keeps its notes; ~/ is your home folder.">
       <${Commit} id="openwhispr-db" value=${s.meeting_notes?.db ?? OPENWHISPR_DB} label="OpenWhispr's database" onCommit=${(/** @type {string} */ v) =>
-        v && save((d) => (d.meeting_notes = { enabled: d.meeting_notes?.enabled ?? true, db: v }), "OpenWhispr database changed")} /><//>
+        v && save((d) => (d.meeting_notes = { ...meetingNotes(d), db: v }), "OpenWhispr database changed")} /><//>
     ${info.capture && html`<${WorkMail} ctx=${ctx} s=${s} save=${save} />`}
     <p class="sp sfile" style="margin-top:14px">Kept in <code>${info.file}</code>.</p>`;
 }

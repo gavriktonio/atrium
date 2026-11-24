@@ -954,6 +954,28 @@ pub struct ProjectsResponse {
     pub me: Option<PersonId>,
 }
 
+/// `GET /v1/people` (`people.list`): who's who, from the people in every
+/// Notion workspace the caller may read, guests on tasks and meetings
+/// included. Attendees and assignees are these ids.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PeopleResponse {
+    pub people: Vec<PersonInfo>,
+    /// The user's own person id, when the hub's config names them.
+    pub me: Option<PersonId>,
+}
+
+/// One person, as [`PeopleResponse`] lists them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PersonInfo {
+    pub id: PersonId,
+    /// Their name in Notion.
+    pub name: String,
+    /// The accounts (workspaces) they are in, as a member or a guest.
+    pub accounts: Vec<AccountId>,
+}
+
 /// A new task, written through the outbox.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -191,9 +191,12 @@ with config/UI later.
   A project's people are who its task databases can take as assignee; the
   capture form and `guess_task_properties` only assign from that list.
   Notion's user list leaves out guests, so the hub also collects the users
-  already assigned to tasks in each writable task database. They are cached
-  in SQLite and rescanned incrementally (only pages edited since the last
-  scan). A guest is offered only in the projects they were assigned in.
+  already assigned to tasks in each writable task database, and the
+  attendees of each Notion calendar. They are cached in SQLite and
+  rescanned incrementally (only pages edited since the last scan). A guest
+  is offered only in the projects they were assigned in; one found only
+  in meetings just gets a name. `people.list` (`atrium people`) is the
+  who's who for agents and the app (ADR 0042).
 - **Index**: SQLite FTS5 + `sqlite-vec` over Notion pages, meeting notes,
   email summaries, repo docs and a atrium-owned Markdown notes folder.
   Exposed as a `search_context` tool to the AI router and over MCP.

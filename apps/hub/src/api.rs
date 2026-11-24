@@ -31,10 +31,10 @@ use atrium_core::api::{
     DeleteMeetingQuery, DeleteTaskQuery, FinishHandoffJob, FormOptions, HandoffJob,
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, LlmInput, LlmInputRequest,
     LocalJobsStatus, MachineReport, MachinesResponse, MeetingBody, MeetingItem, MeetingList,
-    MeetingListQuery, MeetingWriteResult, MessageItem, MessageList, MessageListQuery, ProjectInfo,
-    ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery,
-    TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest, UpdateProjectRequest,
-    UpdateTaskRequest, WriteResult, WriteStatus,
+    MeetingListQuery, MeetingWriteResult, MessageItem, MessageList, MessageListQuery,
+    PeopleResponse, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
+    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus,
 };
 use atrium_core::capture::CapturePayload;
 use atrium_core::inbox::{
@@ -157,6 +157,7 @@ fn handler(op: &ops::Op) -> MethodRouter<Arc<Api>> {
         "handoff.jobs.finish" => on(m, finish_job),
         "projects.list" => on(m, list_projects),
         "projects.update" => on(m, update_project),
+        "people.list" => on(m, list_people),
         "databases.get" => on(m, get_database),
         "suggestions.list" => on(m, list_suggestions),
         "suggestions.get" => on(m, get_suggestion),
@@ -1057,6 +1058,12 @@ async fn list_projects(
     let Query(q) = q?;
     Ok(Json(
         db::blocking(move || service::list_projects(&api, &caller, q)).await?,
+    ))
+}
+
+async fn list_people(State(api): State<Arc<Api>>, caller: Principal) -> ApiResult<PeopleResponse> {
+    Ok(Json(
+        db::blocking(move || service::list_people(&api, &caller)).await?,
     ))
 }
 

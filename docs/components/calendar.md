@@ -19,7 +19,7 @@ Google calendar, two-way if they like, or as a subscribe link).
 |---|---|
 | Code | [`connectors/google`](../../connectors/google/) (`atrium-google`), [`connectors/notion/src/engine/events.rs`](../../connectors/notion/src/engine/events.rs), [`series.rs`](../../connectors/notion/src/series.rs), [`recurrence.rs`](../../connectors/notion/src/recurrence.rs) and [`connections.rs`](../../connectors/notion/src/connections.rs) in the Notion connector, [`apps/hub/src/calendar.rs`](../../apps/hub/src/calendar.rs) with [`writes`](../../apps/hub/src/calendar/writes.rs), [`series`](../../apps/hub/src/calendar/series.rs), [`connections`](../../apps/hub/src/calendar/connections.rs) and [`feeds`](../../apps/hub/src/calendar/feeds.rs), [`apps/hub/src/meetings.rs`](../../apps/hub/src/meetings.rs), [`apps/hub/src/service/meetings.rs`](../../apps/hub/src/service/meetings.rs) |
 | Track | M5 (meetings) |
-| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0039](../adr/0039-shared-calendars.md) recurring series and calendar connections, [0041](../adr/0041-meeting-bodies.md) meeting page bodies |
+| Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0016](../adr/0016-calendars-and-google-projection.md) calendars and the Google projection, [0031](../adr/0031-meeting-notes.md) meeting notes, [0042](../adr/0042-meeting-attendees-in-openwhispr.md) meeting attendees in OpenWhispr, [0036](../adr/0036-process-a-note-again.md) processing a note again, [0039](../adr/0039-shared-calendars.md) recurring series and calendar connections, [0041](../adr/0041-meeting-bodies.md) meeting page bodies |
 | Operations | `meetings.list`, `meetings.get`, `meetings.body`, `meetings.create`, `meetings.update`, `meetings.delete`, `calendar.status` |
 | Status | Reads, writes, projection, CLI, MCP, the app's Calendar and the OpenWhispr meeting notes done; series, connections (Google, two-way, subscribe links) built, to be set up on the VPS |
 
@@ -96,7 +96,7 @@ atrium-hub notion draft-mapping work <data_source_id> > /etc/atrium/mappings/wor
 | `end` | date | only when the end is kept in a separate property |
 | `kind` | select, status, multi-select | `values` map options to `meeting`, `time_off`, `deadline`, `other`; without them, names like *Meeting* and *Holiday* are recognised |
 | `project` | relation, select, multi-select | options match project names; the project page that holds the calendar is used otherwise |
-| `attendees` | people | Notion users, resolved through the people directory |
+| `attendees` | people | Notion users, resolved through the people directory (guests too: the registry reads their names from here) |
 | `location` | rich text, select, URL | |
 
 - **Time zone:** `timezone:` in the mapping (default `hub.timezone`).
@@ -353,6 +353,11 @@ sequenceDiagram
   H-->>A: Process: hand-off to an agent, one item per action, then inbox.complete
 ```
 
+- **Attendees go to OpenWhispr** before the note is finished: the app
+  gives a note being recorded the attendees of the Notion meeting it
+  overlaps, by name, so OpenWhispr can tell the speakers apart and name
+  them ([Atrium app](edge.md#meeting-attendees-into-openwhispr),
+  [ADR 0042](../adr/0042-meeting-attendees-in-openwhispr.md)).
 - **The match:** among the Notion entries the caller may read, the one the
   recording (start plus length, 30 minutes when unknown) overlaps most;
   words shared with the note's title break ties. Google entries never

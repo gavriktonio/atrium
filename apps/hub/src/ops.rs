@@ -21,9 +21,9 @@ use atrium_core::api::{
     HandoffJobRequest, HandoffJobs, HandoffMachine, HandoffRequest, HubEvent, LlmInput,
     LlmInputRequest, LocalJobsStatus, MachineReport, MachinesResponse, MeetingBody, MeetingItem,
     MeetingList, MeetingListQuery, MeetingWriteResult, MessageItem, MessageList, MessageListQuery,
-    ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody, TaskItem, TaskList,
-    TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse, UpdateMeetingRequest,
-    UpdateProjectRequest, UpdateTaskRequest, WriteResult,
+    PeopleResponse, ProjectInfo, ProjectsQuery, ProjectsResponse, SearchResponse, TaskBody,
+    TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TodayResponse,
+    UpdateMeetingRequest, UpdateProjectRequest, UpdateTaskRequest, WriteResult,
 };
 use atrium_core::inbox::{
     AcceptItemRequest, AddInboxItemRequest, CompleteItemRequest, FeedbackRequest, InboxDecision,
@@ -367,6 +367,15 @@ pub const OPS: &[Op] = &[
             "Archive or restore a project the user asked to: an archived project, its tasks, calendar entries and pages are hidden from every list unless asked for (Notion is not changed)",
         ),
         s::<UpdateProjectRequest>,
+    ),
+    op(
+        "people.list",
+        Get,
+        "/v1/people",
+        "tasks:read",
+        Read,
+        Json(s::<PeopleResponse>),
+        "Who's who: everyone in the Notion workspaces the caller may read, guests on tasks and meetings included, with their person id, name and accounts. Attendees and assignees are these ids",
     ),
     op(
         "databases.get",

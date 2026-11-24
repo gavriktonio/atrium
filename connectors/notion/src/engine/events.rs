@@ -291,6 +291,15 @@ impl EventMapper {
             && self.end.as_ref().is_none_or(plain_date)
     }
 
+    /// The people property attendees are read from, when they are mapped
+    /// to one (the registry reads guests' names from it).
+    pub fn attendee_people_property(&self) -> Option<&str> {
+        self.attendees
+            .as_ref()
+            .filter(|b| matches!(b.schema.kind, PropertyKind::People))
+            .map(Bound::name)
+    }
+
     /// The optional fields entries here can have and that can be written:
     /// `kind`, `project`, `attendees`, `location`.
     pub fn fields(&self) -> Vec<&'static str> {
@@ -766,6 +775,13 @@ mod tests {
 
     fn mapper(m: &Mapping) -> EventMapper {
         EventMapper::new(container(), m, schema(), chrono_tz::Europe::Amsterdam).unwrap()
+    }
+
+    #[test]
+    fn attendees_name_the_people_property_the_registry_scans() {
+        assert_eq!(mapper(&full()).attendee_people_property(), Some("People"));
+        let none = mapping("  when: { property: Date }\n");
+        assert_eq!(mapper(&none).attendee_people_property(), None);
     }
 
     fn dir() -> Directory {

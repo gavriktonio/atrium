@@ -75,6 +75,7 @@
   - [0039 Shared calendars: series and connections](adr/0039-shared-calendars.md)
   - [0040 The work Discord bot](adr/0040-work-discord-bot.md)
   - [0041 Meeting page bodies](adr/0041-meeting-bodies.md)
+  - [0042 Meeting attendees in OpenWhispr](adr/0042-meeting-attendees-in-openwhispr.md)
 - [Open questions](open-questions.md)
 
 # Background

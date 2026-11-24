@@ -236,7 +236,7 @@ export type EdgeSettings = {
   };
   handoff: { targets: HandoffTarget[]; no_project: string; roots: string[] };
   /** The OpenWhispr watcher (M5). */
-  meeting_notes?: { enabled: boolean; db: string };
+  meeting_notes?: { enabled: boolean; db: string; attendees?: boolean };
   /** Work mail from Apple Mail, classified on this Mac (M8). */
   work_mail?: WorkMailSettings;
   /** The gate other machines reach this machine's Ollama through. */

@@ -165,6 +165,7 @@ atrium tasks update TAS-278 --no-blockers
 | `atrium tasks update <key or ref> [--title --status \| --status-option --priority --due \| --clear-due --assignee \| --clear-assignees --project <id> --size \| --clear-size --parent <key> \| --no-parent --subtasks <keys> --blocked-by <keys> \| --add-blocker <key> --remove-blocker <key> \| --no-blockers --set N=V --unset N --body \| --body-file - [--body-version] \| --append \| --append-file - --expect-title]` | `tasks.update` |
 | `atrium tasks delete <key or ref> [--expect-title --idempotency-key]` | `tasks.delete`: to Notion's trash |
 | `atrium projects [--include-archived]` | `projects.list` (with each database's `statuses`; archived projects only when asked) |
+| `atrium people [text]` | `people.list`: who's who, each person's id, name and accounts, and `me`; `text` keeps those whose name or id contains it |
 | `atrium projects archive\|restore <id>` | `projects.update`: hide a project on every device and from agents, or show it again |
 | `atrium projects repo <id> <repo> [--base]` | `projects.update`: the repository its hand-offs run in (`""` clears it) |
 | `atrium handoff machines` | `handoff.machines`: machines with the Atrium app and T3, online or not, their models and repositories |
