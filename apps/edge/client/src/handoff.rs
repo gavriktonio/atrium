@@ -495,7 +495,7 @@ fn note_message(item: &InboxItem, note: &MeetingNote, comment: &str) -> String {
         "\n## How to work\n\
          - Find every next step the meeting produced, whoever it is assigned to (me or someone else): things to do, changes to existing tasks, meetings to plan. Check what exists first (`atrium tasks list`, `atrium meetings list`), so a change to an existing task becomes a change, not a duplicate.\n\
          - Add one inbox item per next step with `--source-key {key}`, so they show under this note, and `--quote` with the passage of the summary it comes from, word for word, so I see why: `atrium inbox add task|change|event ... --source-key {key} --quote \"...\"`. One item, one action; leave out what is only information (findings, recommendations, open questions).\n\
-         - Assign each task to the person the note names (`--assignee` with their person id from `atrium projects`; repeat for several). If the note names nobody, or the person isn't in `atrium projects`, leave it unassigned; a step nobody owns that plausibly falls to me is mine.\n\
+         - Assign each task to the person the note names (`--assignee` with their person id from `atrium people`; repeat for several). If the note names nobody, or the person isn't in `atrium people`, leave it unassigned; a step nobody owns that plausibly falls to me is mine.\n\
          - Don't write anything to Notion or the calendar yourself: I decide on each item in the Inbox.\n\
          - The whole transcript is in OpenWhispr on my Mac (note `{}`), if the summary isn't enough; read it, never change it.\n\
          - If something is unclear, ask me here. If the note can't be processed, run `atrium inbox return {id} --reason \"...\"`.\n\

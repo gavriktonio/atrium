@@ -5,9 +5,11 @@
 //! project relations resolve on write.
 //!
 //! Notion's user list leaves out guests, so the assignee property of every
-//! writable task database is scanned too. The users found are cached in
-//! `registry_assignees`, and each scan only reads pages edited since the
-//! last one.
+//! writable task database, and the attendees of every Notion calendar, are
+//! scanned too. The users found are cached in `registry_assignees`, and each
+//! scan only reads pages edited since the last one. Guests found only in a
+//! calendar get a name and an id, so a meeting's attendees all have names,
+//! but they are never offered as assignees.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -59,7 +61,8 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// A user assigned to some task in `container`.
+/// A user assigned to some task in `container`, or invited to a meeting in
+/// it.
 #[derive(Debug, Clone)]
 struct Assignee {
     container: ContainerRef,
@@ -436,7 +439,9 @@ impl Registry {
 
         for (container, mapper) in &mappers {
             let scanned = match connector.client(&container.account) {
-                Ok(client) => scan_assignees(client, db, container, mapper).await,
+                Ok(client) => {
+                    scan_people(client, db, container, mapper.assignee_people_property()).await
+                }
                 Err(e) => Err(e.into()),
             };
             if let Err(e) = scanned {
@@ -448,9 +453,32 @@ impl Registry {
                 );
             }
         }
+        // Meetings name guests that no task does (people from other
+        // organisations), and Notion's user list leaves them out.
+        let calendars = connector.event_containers();
+        for container in &calendars {
+            let scanned = async {
+                let mapper = connector.event_mapper(container).await?;
+                let client = connector.client(&container.account)?;
+                scan_people(client, db, container, mapper.attendee_people_property()).await
+            };
+            if let Err(e) = scanned.await {
+                tracing::warn!(
+                    account = container.account,
+                    id = container.container_id,
+                    error = %e,
+                    "registry: cannot scan attendees; using the cached ones"
+                );
+            }
+        }
         let store = db.clone();
-        let assignees: Vec<Assignee> = db::blocking(move || load_assignees(&store))
-            .await?
+        let cached = db::blocking(move || load_assignees(&store)).await?;
+        let attendees: Vec<Assignee> = cached
+            .iter()
+            .filter(|a| calendars.contains(&a.container))
+            .cloned()
+            .collect();
+        let assignees: Vec<Assignee> = cached
             .into_iter()
             .filter(|a| reg.targets.iter().any(|t| t.container == a.container))
             .collect();
@@ -458,10 +486,12 @@ impl Registry {
             .iter()
             .map(|(account, u)| (account.clone(), normalize_id(&u.id)))
             .collect();
-        // Members first, so their ids win when a name is ambiguous.
+        // Members first, so their ids win when a name is ambiguous; then
+        // people assigned to tasks, then meeting guests.
         users.extend(
             assignees
                 .iter()
+                .chain(&attendees)
                 .map(|a| (a.container.account.clone(), a.user.clone())),
         );
         reg.people = people_from_users(&users);
@@ -471,16 +501,17 @@ impl Registry {
     }
 }
 
-/// Remembers the users assigned to tasks in `container`, reading only pages
-/// edited since the last scan (all tasks with an assignee the first time).
+/// Remembers the users in the people `property` of `container` (a task
+/// database's assignees, a calendar's attendees), reading only pages edited
+/// since the last scan (every page with someone in it the first time).
 /// Returns how many pages were read.
-async fn scan_assignees(
+async fn scan_people(
     client: &NotionClient,
     db: &Db,
     container: &ContainerRef,
-    mapper: &TaskMapper,
+    property: Option<&str>,
 ) -> anyhow::Result<usize> {
-    let Some(property) = mapper.assignee_people_property() else {
+    let Some(property) = property else {
         return Ok(0);
     };
     let (store, c) = (db.clone(), container.clone());
@@ -826,8 +857,15 @@ mod tests {
         };
         let m = mapper(&plan, Some("Owner"));
 
-        assert_eq!(scan_assignees(&client, &db, &plan, &m).await.unwrap(), 2);
-        scan_assignees(&client, &db, &plan, &m).await.unwrap();
+        assert_eq!(
+            scan_people(&client, &db, &plan, m.assignee_people_property())
+                .await
+                .unwrap(),
+            2
+        );
+        scan_people(&client, &db, &plan, m.assignee_people_property())
+            .await
+            .unwrap();
         let cached = load_assignees(&db).unwrap();
         let found: Vec<_> = cached
             .iter()
@@ -854,7 +892,7 @@ mod tests {
         // Without an assignee people property there is nothing to scan.
         let unmapped = mapper(&plan, None);
         assert_eq!(
-            scan_assignees(&client, &db, &plan, &unmapped)
+            scan_people(&client, &db, &plan, unmapped.assignee_people_property())
                 .await
                 .unwrap(),
             0

@@ -19,15 +19,15 @@ use std::fmt;
 
 use atrium_core::api::{
     CreateSuggestionRequest, CreateTaskRequest, DatabaseInfo, DeleteTaskQuery, HubEvent,
-    LocalJobsStatus, PersonLoad, PersonOption, ProjectInfo, ProjectRepo, ProjectsQuery,
-    ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit, SearchResponse, TaskBody, TaskItem,
-    TaskList, TaskListQuery, TaskReview, TaskReviewQuery, TaskWarning, TodayResponse,
-    UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus, database_ref,
-    parse_database_ref, parse_task_ref, task_ref,
+    LocalJobsStatus, PeopleResponse, PersonInfo, PersonLoad, PersonOption, ProjectInfo,
+    ProjectRepo, ProjectsQuery, ProjectsResponse, ReviewCounts, ReviewedTask, SearchHit,
+    SearchResponse, TaskBody, TaskItem, TaskList, TaskListQuery, TaskReview, TaskReviewQuery,
+    TaskWarning, TodayResponse, UpdateProjectRequest, UpdateTaskRequest, WriteResult, WriteStatus,
+    database_ref, parse_database_ref, parse_task_ref, task_ref,
 };
 use atrium_core::connector::{BodyEdit, PageBody, TaskSink};
 use atrium_core::model::{
-    ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
+    AccountId, ContainerRef, PersonId, Priority, ProjectId, SourceRef, Task, TaskDraft, TaskStatus,
 };
 
 use atrium_core::inbox::AddInboxItemRequest;
@@ -1030,6 +1030,33 @@ pub fn list_projects(api: &Api, p: &Principal, q: ProjectsQuery) -> Result<Proje
     Ok(ProjectsResponse {
         projects,
         databases,
+        people,
+        me: me(api, &reg),
+    })
+}
+
+/// Who's who: everyone in an account the caller may read, by name.
+pub fn list_people(api: &Api, p: &Principal) -> Result<PeopleResponse> {
+    let accounts = readable(api, p)?;
+    let reg = api.registry();
+    let people = reg
+        .people
+        .iter()
+        .filter_map(|person| {
+            let mut seen: Vec<AccountId> = Vec::new();
+            for i in &person.identities {
+                if accounts.contains(&i.account) && !seen.contains(&i.account) {
+                    seen.push(i.account.clone());
+                }
+            }
+            (!seen.is_empty()).then(|| PersonInfo {
+                id: person.id.clone(),
+                name: person.name.clone(),
+                accounts: seen,
+            })
+        })
+        .collect();
+    Ok(PeopleResponse {
         people,
         me: me(api, &reg),
     })

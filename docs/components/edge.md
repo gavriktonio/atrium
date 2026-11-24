@@ -578,6 +578,39 @@ On the desktop the app watches OpenWhispr's database
   database the same way and prints the Notion entry each note matches,
   from the hub's `meetings.list`, without adding anything.
 
+### Meeting attendees into OpenWhispr
+
+In the same pass, a note being recorded, or just recorded, gets the
+attendees of the Notion meeting it overlaps as its participants
+(`client/src/openwhispr_attendees.rs`, [ADR 0042](../adr/0042-meeting-attendees-in-openwhispr.md)),
+so OpenWhispr expects the right number of speakers and offers their names
+when a speaker is labelled.
+
+```mermaid
+sequenceDiagram
+  participant W as OpenWhispr
+  participant A as Atrium app (every minute)
+  participant H as Hub
+  A->>W: meeting notes of the last 24 h (database, read-only)
+  A->>H: meetings.list around them, people.list
+  A->>A: the Notion meeting each note overlaps; its attendees but you, by first name
+  A->>W: PATCH /v1/notes/{id} participants (local API)
+```
+
+- Only meeting notes with nobody but you among their participants: a list
+  OpenWhispr took from a calendar invite is left alone.
+- Names only, no emails: the first name, or the full name when two
+  attendees share one (OpenWhispr's voice profiles go by first names).
+  Attendees the hub has no name for are left out.
+- Each note once: `openwhispr-attendees.json` in the app's data folder
+  remembers the notes filled, so a participant you remove stays removed. A
+  note with no meeting yet is tried again while it is recent.
+- The write goes through OpenWhispr's local API, whose port and token it
+  writes to `~/.openwhispr/cli-bridge.json` while it runs; the database is
+  never written. Without OpenWhispr running, nothing happens.
+- `meeting_notes.attendees` in `edge.yaml` (Settings → Meeting notes →
+  *Give notes their meeting's attendees*) turns it off.
+
 ## Work mail from Apple Mail
 
 The work Microsoft 365 account can't be read from the hub, so the app on

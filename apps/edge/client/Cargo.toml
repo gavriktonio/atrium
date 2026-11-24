@@ -12,14 +12,15 @@ workspace = true
 [features]
 # Work mail from Apple Mail, classified on the Mac, and the gate in front of
 # its Ollama (the desktop app turns it on).
-mail = ["dep:atrium-ai", "dep:axum", "dep:anyhow", "dep:chrono-tz", "dep:reqwest"]
+mail = ["dep:atrium-ai", "dep:axum", "dep:anyhow", "dep:chrono-tz"]
 
 [dependencies]
 anyhow = { version = "1.0.104", optional = true }
 atrium-ai = { workspace = true, optional = true }
 axum = { version = "0.8.9", optional = true }
 chrono-tz = { version = "0.10.4", optional = true }
-reqwest = { version = "0.13.5", default-features = false, optional = true }
+# Work mail's Ollama gate, and OpenWhispr's local API (meeting attendees).
+reqwest = { version = "0.13.5", default-features = false }
 chrono = "0.4.45"
 atrium-client.workspace = true
 atrium-core.workspace = true

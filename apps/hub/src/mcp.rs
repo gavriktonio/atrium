@@ -567,6 +567,7 @@ pub const TOOL_OPS: &[(&str, &str)] = &[
     ("get_database", "databases.get"),
     ("list_projects", "projects.list"),
     ("update_project", "projects.update"),
+    ("list_people", "people.list"),
     ("create_task", "tasks.create"),
     ("update_task", "tasks.update"),
     ("delete_task", "tasks.delete"),
@@ -676,6 +677,14 @@ fn tools() -> Vec<Tool> {
              options it uses, with what each means. Call this before create_task when you don't \
              know which database a task belongs in. Archived projects (and their databases) \
              are left out unless include_archived; they come with `archived: true`.",
+        )
+        .with_annotations(read_only()),
+        tool::<NoArgs>(
+            "list_people",
+            "Who's who: everyone in the user's Notion workspaces, guests on tasks and meetings \
+             included, with their person id, name and the accounts they are in, and `me` (the \
+             user's own id). Meeting attendees and task assignees are these ids; use it to turn \
+             an id into a name, or a name someone mentions into the id to assign or invite.",
         )
         .with_annotations(read_only()),
         tool::<UpdateProjectArgs>(
@@ -971,6 +980,10 @@ impl Server {
                     self.blocking(p, move |api, p| service::list_projects(api, p, q))
                         .await,
                 )
+            }
+            "list_people" => {
+                args::<NoArgs>(req)?;
+                json_result(self.blocking(p, service::list_people).await)
             }
             "update_project" => {
                 let a: UpdateProjectArgs = args(req)?;

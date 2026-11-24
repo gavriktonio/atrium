@@ -3120,6 +3120,53 @@
           }
         ]
       },
+      "PeopleResponse": {
+        "description": "`GET /v1/people` (`people.list`): who's who, from the people in every\nNotion workspace the caller may read, guests on tasks and meetings\nincluded. Attendees and assignees are these ids.",
+        "properties": {
+          "me": {
+            "description": "The user's own person id, when the hub's config names them.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/PersonInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "people"
+        ],
+        "type": "object"
+      },
+      "PersonInfo": {
+        "description": "One person, as [`PeopleResponse`] lists them.",
+        "properties": {
+          "accounts": {
+            "description": "The accounts (workspaces) they are in, as a member or a guest.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "description": "Their name in Notion.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "accounts"
+        ],
+        "type": "object"
+      },
       "PersonLoad": {
         "description": "One person's open tasks in a [`TaskReview`].",
         "properties": {
@@ -7133,6 +7180,40 @@
         ],
         "x-atrium-effect": "read",
         "x-atrium-scope": "any token"
+      }
+    },
+    "/v1/people": {
+      "get": {
+        "description": "Scope: `tasks:read`. Effect: read.",
+        "operationId": "people.list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeopleResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "An error: 400 bad input, 401 bad token, 403 missing scope, 404 unknown, 409 read-only account or unwritable database, 503 unavailable"
+          }
+        },
+        "summary": "Who's who: everyone in the Notion workspaces the caller may read, guests on tasks and meetings included, with their person id, name and accounts. Attendees and assignees are these ids",
+        "tags": [
+          "people"
+        ],
+        "x-atrium-effect": "read",
+        "x-atrium-scope": "tasks:read"
       }
     },
     "/v1/projects": {

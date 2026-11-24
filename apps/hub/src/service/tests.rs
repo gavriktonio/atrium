@@ -578,6 +578,24 @@ async fn a_personal_only_token_sees_no_work_tasks_anywhere() {
         .collect();
     assert_eq!(people, ["anton"], "sam is only in work");
 
+    // Who's who: the people in the accounts the token reads, with those
+    // accounts only.
+    let (status, body) = s.call("GET", "/v1/people", &t, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "people": [{ "id": "anton", "name": "ANTON", "accounts": ["personal"] }],
+            "me": "anton",
+        })
+    );
+    let (_, body) = s.call("GET", "/v1/people", TOKEN, None).await;
+    assert_eq!(body["people"][0]["accounts"], json!(["personal", "work"]));
+    assert_eq!(body["people"][1]["id"], "sam");
+    let calendar = s.token("calendar-only", &["meetings:read:work"]);
+    let (status, _) = s.call("GET", "/v1/people", &calendar, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     let (_, body) = s.call("GET", "/v1/sync-status", &t, None).await;
     assert_eq!(body.as_array().unwrap().len(), 1);
     assert_eq!(body[0]["container"]["account"], "personal");
@@ -2384,6 +2402,7 @@ async fn mcp_tools_run_as_the_calling_token() {
             "get_task_body",
             "get_database",
             "list_projects",
+            "list_people",
             "update_project",
             "create_task",
             "update_task",

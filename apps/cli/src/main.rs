@@ -104,6 +104,12 @@ enum Command {
         #[command(subcommand)]
         command: Option<ProjectsCommand>,
     },
+    /// Who's who: every person's id, name and accounts, guests on tasks
+    /// and meetings included, and `me` (people.list).
+    People {
+        /// Only people whose name or id contains this (any case).
+        text: Option<String>,
+    },
     /// One task database with every property: type, field, writability
     /// and options (databases.get).
     Database {
@@ -1689,6 +1695,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 expect_title,
             };
             out.print(&hub.delete_task(&task_ref, &q).await?)?;
+        }
+        Command::People { text } => {
+            let mut people = hub.people().await?;
+            if let Some(text) = text.map(|t| t.trim().to_lowercase()) {
+                people.people.retain(|p| {
+                    p.name.to_lowercase().contains(&text) || p.id.to_lowercase().contains(&text)
+                });
+            }
+            out.print(&people)?;
         }
         Command::Projects {
             include_archived,

@@ -36,6 +36,9 @@ pub struct MeetingNoteSettings {
     pub enabled: bool,
     /// OpenWhispr's database (`~` is the home folder).
     pub db: String,
+    /// Give a note being recorded the attendees of the Notion meeting it
+    /// overlaps, by name, through OpenWhispr's local API (ADR 0042).
+    pub attendees: bool,
 }
 
 impl Default for MeetingNoteSettings {
@@ -43,6 +46,7 @@ impl Default for MeetingNoteSettings {
         Self {
             enabled: true,
             db: "~/Library/Application Support/open-whispr/transcriptions.db".into(),
+            attendees: true,
         }
     }
 }
@@ -165,7 +169,7 @@ pub fn read_notes(path: &Path) -> Result<Vec<Found>, String> {
 }
 
 /// OpenWhispr's `CURRENT_TIMESTAMP` times, which are UTC.
-fn utc(s: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn utc(s: &str) -> Option<DateTime<Utc>> {
     NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
         .ok()
         .map(|t| t.and_utc())
@@ -242,9 +246,22 @@ pub async fn sync_once(hub: &SharedClient, db: &Path, seen_path: &Path) -> Resul
 pub async fn run(hub: Arc<SharedClient>, settings: PathBuf, data_dir: PathBuf, home: PathBuf) {
     let seen = data_dir.join(SEEN_FILE);
     let mut warned = String::new();
+    let mut warned_attendees = String::new();
     loop {
         let s = Settings::load_or_create(&settings).unwrap_or_default();
         let db = PathBuf::from(expand_home(&s.meeting_notes.db, &home));
+        // Attendees first, so a finished note goes to the Inbox with them.
+        if s.meeting_notes.attendees && db.is_file() {
+            match crate::openwhispr_attendees::pass(&hub, &db, &home, &data_dir).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(notes = n, "meeting attendees given to OpenWhispr"),
+                Err(e) if e != warned_attendees => {
+                    tracing::warn!(error = %e, "OpenWhispr attendees");
+                    warned_attendees = e;
+                }
+                Err(_) => {}
+            }
+        }
         if s.meeting_notes.enabled && db.is_file() {
             match sync_once(&hub, &db, &seen).await {
                 Ok(0) => {}

@@ -30,7 +30,7 @@ pub struct DiscordConfig {
     pub guilds: Vec<u64>,
     /// The owner's Discord user id: approves who may DM the bot.
     pub owner: u64,
-    /// Discord user id → Atrium person id (from `atrium projects`), so the
+    /// Discord user id → Atrium person id (from `atrium people`), so the
     /// agent knows who is asking.
     #[serde(default)]
     pub people: BTreeMap<String, String>,

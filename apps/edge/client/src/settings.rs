@@ -87,8 +87,10 @@ selection_chars: 10000
 #   t3: { command: ~/.t3/bin/t3, project: ~/Atrium/chats }
 # Hand off (H on a task) uses the same models and t3; handoff.targets maps a
 # project to its repository (Settings → Capture and keys → Hand off to T3).
-# meeting_notes: finished OpenWhispr notes go to the Inbox (read-only).
-#   Defaults: { enabled: true, db: ~/Library/Application Support/open-whispr/transcriptions.db }
+# meeting_notes: finished OpenWhispr notes go to the Inbox (read-only), and a
+#   note being recorded gets its Notion meeting's attendees, by name, through
+#   OpenWhispr's local API (attendees). Defaults: { enabled: true,
+#   db: ~/Library/Application Support/open-whispr/transcriptions.db, attendees: true }
 # work_mail: work email from Apple Mail, classified on this Mac; bodies stay
 #   here (Settings → Capture and keys → Work mail). Off until an account is chosen.
 # ollama_gate: other machines reach this machine's Ollama only through it,
