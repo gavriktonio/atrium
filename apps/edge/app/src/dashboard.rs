@@ -218,7 +218,8 @@ pub fn dash_create_task(app: AppHandle, request: CreateTaskRequest) -> Result<Uu
     if request.title.trim().is_empty() {
         return Err("give the task a title".into());
     }
-    if request.database.is_none() && request.project.is_none() {
+    // A subtask goes in its parent's database, with its parent's project.
+    if request.database.is_none() && request.project.is_none() && request.parent.is_none() {
         return Err("choose a project for the task".into());
     }
     let id = state(&app).dash.create_task(request);

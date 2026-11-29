@@ -868,7 +868,7 @@ function App() {
     /** @type {UndoEntry[]} */
     const made = [];
     for (const it of items) {
-      const id = await api.createTask({ title: it.title, parent: t.ref, status: it.done ? "done" : "todo" });
+      const id = await api.createTask({ title: it.title, parent: t.ref, project: t.project ?? undefined, status: it.done ? "done" : "todo" });
       /** @type {UndoEntry} */
       const e = { msg: "", undo: () => {}, write: id };
       byWrite.current.set(id, e);

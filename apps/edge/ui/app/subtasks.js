@@ -93,7 +93,7 @@ export function Subtasks({ t, ctx, body, ro, canLink }) {
     const v = title.trim();
     if (!v) return;
     setTitle("");
-    ctx.create({ title: v, parent: t.ref }, { fresh: false, msg: `Subtask added to ${short(t.title, 26)}: ${short(v, 26)}` });
+    ctx.create({ title: v, parent: t.ref, project: t.project ?? undefined }, { fresh: false, msg: `Subtask added to ${short(t.title, 26)}: ${short(v, 26)}` });
   };
   /** @param {TaskItem} k @param {TaskItem} under @param {number} depth @returns {unknown} */
   const line = (k, under, depth) => {
