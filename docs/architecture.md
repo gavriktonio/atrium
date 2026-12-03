@@ -127,12 +127,15 @@ fields:
   blocking:   { property: "Blocking" }     #   both sides (ADR 0028)
   waiting_on: { property: "Waiting On" }   # optional: text it waits for (ADR 0032)
 passthrough: ["Sprint", "Estimate"]  # shown in UI, not normalised
+pinned: ["Sprint"]                   # optional: shown on every task, even when empty
 ```
 
 Value maps work in both directions, so creating a task with `priority: high`
 writes `P1` into that database. A task also keeps its status option's own
 name, every unmapped property (readable and writable by name), and its
-page body as Markdown ([ADR 0017](adr/0017-rich-tasks.md)). A mapping wizard can introspect a database's
+page body as Markdown ([ADR 0017](adr/0017-rich-tasks.md)). The app shows
+the unmapped properties a task has a value for; `pinned` ones show on every
+task, so they are filled in without looking for them. A mapping wizard can introspect a database's
 schema and let the AI draft the mapping for you to review.
 
 ### Sync engine and store
@@ -183,8 +186,11 @@ with config/UI later.
 
 ### Context and knowledge
 - **Project registry**: discovered automatically from Notion project pages
-  and their child task/calendar databases (ADR 0001), plus overrides in
-  `config/projects.yaml` for aliases, keywords, people, repos. Every project with aliases,
+  and their child task/calendar databases (ADR 0001). A project is named
+  after its page; `project_names` on the Notion account in the hub config
+  renames it by page id without changing Notion (its id follows the new
+  name). Repositories are set on the hub (`atrium projects repo`); overrides in
+  `config/projects.yaml` for aliases, keywords and people are planned. Every project with aliases,
   keywords, people, its Notion task target (database + relation value),
   repos and folders. This matters most for guessing properties well.
 - **People directory**: names, aliases, emails, Notion user ids, Discord ids.

@@ -458,6 +458,8 @@ pub struct TaskMapper {
     /// only the property list marks it (ADR 0032).
     waiting_on: Option<Bound>,
     passthrough: Vec<String>,
+    /// Properties the apps show on every task, even when empty.
+    pinned: Vec<String>,
     /// Properties left out of `Task::properties` and never written by name
     /// (the Atrium key property).
     hidden: Vec<String>,
@@ -567,6 +569,11 @@ impl TaskMapper {
                 warnings.push(format!("passthrough: property {p:?} not found"));
             }
         }
+        for p in &mapping.pinned {
+            if schema.get(p).is_none() {
+                warnings.push(format!("pinned: property {p:?} not found"));
+            }
+        }
         Ok(Self {
             container,
             title,
@@ -582,6 +589,7 @@ impl TaskMapper {
             blocking,
             waiting_on,
             passthrough: mapping.passthrough.clone(),
+            pinned: mapping.pinned.clone(),
             hidden: Vec::new(),
             warnings,
             schema,
@@ -649,6 +657,7 @@ impl TaskMapper {
                 if self.waiting_on.as_ref().is_some_and(|b| b.name() == p.name) {
                     info.field = Some("waiting_on".to_owned());
                 }
+                info.pinned = self.pinned.contains(&p.name);
                 info
             })
             .collect()
@@ -2322,6 +2331,25 @@ fields:
         assert_eq!(get("Sprint").options[0].name, "Sprint 7");
         assert!(!get("Late").writable);
         assert!(!get("Ticket").writable);
+    }
+
+    #[test]
+    fn marks_pinned_properties() {
+        let mut m = mapping();
+        m.pinned = vec!["Sprint".into(), "Gone".into()];
+        let mapper = TaskMapper::new(container(), &m, fixture_schema()).unwrap();
+        let info = mapper.properties_info();
+        let pinned: Vec<&str> = info
+            .iter()
+            .filter(|p| p.pinned)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(pinned, ["Sprint"]);
+        assert!(
+            mapper
+                .warnings()
+                .contains(&"pinned: property \"Gone\" not found".to_owned())
+        );
     }
 
     #[test]

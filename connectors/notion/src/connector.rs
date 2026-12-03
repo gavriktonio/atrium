@@ -115,6 +115,8 @@ struct Account {
     project_roots: Vec<String>,
     /// Writes (create/update) are refused before any request when false.
     writable: bool,
+    /// Project names that replace page titles, by normalised page id.
+    project_names: BTreeMap<String, String>,
 }
 
 type Key = (String, String);
@@ -283,6 +285,7 @@ impl NotionConnector {
                 a.project_roots.clone(),
                 a.writable,
             );
+            c.set_project_names(&a.id, &a.project_names);
         }
         Ok(c)
     }
@@ -313,8 +316,21 @@ impl NotionConnector {
                 client,
                 project_roots,
                 writable,
+                project_names: BTreeMap::new(),
             },
         );
+    }
+
+    /// Names `account`'s projects by page id instead of by their pages'
+    /// titles (`project_names` in the config). Blank names are ignored.
+    pub fn set_project_names(&mut self, account: &str, names: &BTreeMap<String, String>) {
+        if let Some(a) = self.accounts.get_mut(account) {
+            a.project_names = names
+                .iter()
+                .filter(|(_, name)| !name.trim().is_empty())
+                .map(|(page, name)| (normalize_id(page), name.trim().to_owned()))
+                .collect();
+        }
     }
 
     /// Fails unless writes to `account` are allowed.
@@ -504,12 +520,14 @@ impl NotionConnector {
             .accounts
             .get(account)
             .ok_or_else(|| Error::Config(format!("unknown notion account {account:?}")))?;
-        Discoverer {
+        let mut discovery = Discoverer {
             client: &a.client,
             opts: &self.options.classify,
         }
         .discover(&a.project_roots)
-        .await
+        .await?;
+        discovery.rename_projects(&a.project_names);
+        Ok(discovery)
     }
 
     fn key_property<'a>(&self, schema: &'a Schema) -> Option<&'a PropertySchema> {

@@ -23,6 +23,8 @@ fields:
   # tasks it waits for.
   waiting_on: { property: "Waiting On" }
 passthrough: ["Sprint", "Estimate"]
+# Shown on every task in the app, even when empty (optional).
+pinned: ["Sprint"]
 # Optional: the prefix of this database's task keys (VOP-42). 1-6 letters;
 # derived from the database's name when absent (ADR 0015).
 # key_prefix: VOP

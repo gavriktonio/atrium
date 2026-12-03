@@ -22,6 +22,11 @@ notion:
     token_env: ATRIUM_NOTION_WORK_TOKEN
     project_roots: []
     # writable defaults to false: read-only
+    # A project is named after its Notion page. To call it something else
+    # in Atrium without renaming the page, give the page id and a name; the
+    # project id follows the name (here `pixengine`).
+    # project_names:
+    #   00000000-0000-0000-0000-00000000a001: PixEngine
 
 # Google calendars (ADR 0016), through a service account: share a calendar
 # with the account's email address to give Atrium access to it.

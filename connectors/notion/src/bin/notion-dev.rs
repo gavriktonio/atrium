@@ -147,6 +147,13 @@ impl Ctx {
             roots,
             false,
         );
+        if let Some(a) = self
+            .config
+            .as_ref()
+            .and_then(|c| c.notion.iter().find(|a| a.id == account))
+        {
+            c.set_project_names(account, &a.project_names);
+        }
         Ok(c)
     }
 }

@@ -2405,6 +2405,8 @@ export interface components {
             name: string;
             /** @description Options of a select, multi-select or status property. */
             options?: components["schemas"]["StatusOption"][];
+            /** @description Shown on every task, even when empty (the mapping's `pinned`). */
+            pinned?: boolean;
             /**
              * @description The source's type: `rich_text`, `number`, `select`, `multi_select`,
              *     `status`, `date`, `checkbox`, `url`, `email`, `phone_number`,

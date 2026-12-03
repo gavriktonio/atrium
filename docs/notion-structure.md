@@ -3,7 +3,8 @@
 Answers [open question 2](open-questions.md). This summary was produced on
 2026-11-08 with `notion-dev introspect <account>`, using read-only calls
 only. Names are generalised, except the two work projects named in the
-roadmap context (XR-IT, VOPUS), and no page content is included.
+roadmap context (XR-IT, VOPUS) and PixEngine, and no page content is
+included. The Pix workspace was added on 2026-12-03.
 
 ## Personal workspace
 
@@ -76,6 +77,32 @@ Diaries", "Archive"), and inside toggles and columns.
     ranges.
   - A one-off people schedule under the DVP use case.
 - **Other:** credentials, rendering tracking and asset requirements.
+
+## Pix workspace (`pixengine`)
+
+A shared game-engine workspace: Atrium's integration sees everything under
+its one top-level page, `Home`, which holds a `Databases` sub-page and a
+few art reference pages.
+
+- **Tasks** (on `Databases`) is the one task database: `Task name`, a
+  `Status` with Opened / In progress / Done groups, an emoji `Priority`,
+  `Due`, `Assignee`, sub-tasks (`Parent-task` / `Sub-tasks`), dependencies
+  (`Blocked By` / `Is Blocking`) and `Size` (added for Atrium). Its
+  `Project` select (Engine, PixelPlanet, Editor) is an area, not an Atrium
+  project: it stays a property, pinned in the mapping so the app always
+  shows it. Key prefix `PIX`.
+- **Epics** and **Sprints** relate to the tasks. Epics looks like a task
+  database to discovery but has no mapping, so Atrium ignores it.
+- **Pix Calendar** (`Home › Pix Calendar`, made for Atrium) holds
+  `Pix Meetings`, the calendar (same columns as TRL Calendar),
+  `Pix automated meetings`, its recurring series, and the
+  `Pix Calendar connections` database, which sends it to people's Google
+  calendars or as subscribe links
+  ([shared calendars](deploy.md#shared-calendars)).
+- The top page is called `Home`, so `project_names` in the hub config
+  names the project **PixEngine** (`pixengine`).
+- Only one member is in Notion's user list; the owner of this hub is a
+  guest, found through the tasks assigned to them.
 
 ## How consistent is it?
 
