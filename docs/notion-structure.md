@@ -94,8 +94,10 @@ few art reference pages.
 - **Epics** and **Sprints** relate to the tasks. Epics looks like a task
   database to discovery but has no mapping, so Atrium ignores it.
 - **Pix Calendar** (`Home › Pix Calendar`, made for Atrium) holds
-  `Pix Meetings`, the calendar (same columns as TRL Calendar), and
-  `Pix automated meetings`, its recurring series
+  `Pix Meetings`, the calendar (same columns as TRL Calendar),
+  `Pix automated meetings`, its recurring series, and the
+  `Pix Calendar connections` database, which sends it to people's Google
+  calendars or as subscribe links
   ([shared calendars](deploy.md#shared-calendars)).
 - The top page is called `Home`, so `project_names` in the hub config
   names the project **PixEngine** (`pixengine`).
