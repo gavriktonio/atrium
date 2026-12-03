@@ -170,8 +170,8 @@ export function makeModel({ projects, groups, me, today, tasks, focus, mineRule,
     task: (ref) => tasks.find((t) => t.ref === ref),
     /** A meeting is shown when its project is, or, without one, its account. @param {MeetingItem} m */
     meetingShown: (m) => inFocus(m.project, m.account),
-    /** Open tasks per project, for the sidebar. @param {string[]} ids */
-    openIn: (ids) => every.filter((t) => isOpen(t.status) && ids.includes(t.project ?? "")).length,
+    /** Your open tasks per project, for the sidebar and the project filter. @param {string[]} ids */
+    openIn: (ids) => every.filter((t) => isOpen(t.status) && isMine(t) && ids.includes(t.project ?? "")).length,
   };
 }
 
