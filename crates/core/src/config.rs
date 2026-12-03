@@ -1,6 +1,7 @@
 //! Hub configuration (`config/*.yaml`). Secrets are never in config: fields
 //! ending in `_env` name the environment variable that holds the secret.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -73,6 +74,11 @@ pub struct NotionAccount {
     /// account is read-only unless the config says `writable: true`.
     #[serde(default)]
     pub writable: bool,
+    /// What Atrium calls a project instead of its Notion page's title, by
+    /// the page's id (`<page id>: PixEngine`). The project's id follows the
+    /// name (`pixengine`). Notion is not changed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_names: BTreeMap<String, String>,
 }
 
 /// A Google account, reached through a service account the user shared

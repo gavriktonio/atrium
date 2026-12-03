@@ -40,9 +40,9 @@ Suggested tokens:
 
 | Client | Name | Scopes |
 |---|---|---|
-| Claude Code, Codex and T3 on the Mac | `agents-mac` | `tasks:read tasks:write:personal tasks:write:work inbox:add inbox:read search meetings:read meetings:write:personal meetings:write:work` |
+| Claude Code, Codex and T3 on the Mac | `agents-mac` | `tasks:read tasks:write:personal tasks:write:work tasks:write:pixengine inbox:add inbox:read search meetings:read meetings:write:personal meetings:write:work meetings:write:pixengine` |
 | Claude Code / Codex on the PC | `agents-pc` | same |
-| Hermes | `hermes` | same (ADR 0004: Hermes is owner-only, so a normal token) |
+| Hermes | `hermes` | same but the `pixengine` ones (ADR 0004: Hermes is owner-only, so a normal token) |
 | The work Discord bot | `discord-work` | `tasks:read:work tasks:write:work meetings:read:work meetings:write:work search` (ADR 0040: the team can reach it, so work only) |
 | Edge app | (the `hub.api_token_env` token) | `*` |
 | Background jobs that should only propose | e.g. `rules` | `tasks:read inbox:add` |

@@ -3443,6 +3443,10 @@
             },
             "type": "array"
           },
+          "pinned": {
+            "description": "Shown on every task, even when empty (the mapping's `pinned`).",
+            "type": "boolean"
+          },
           "type": {
             "description": "The source's type: `rich_text`, `number`, `select`, `multi_select`,\n`status`, `date`, `checkbox`, `url`, `email`, `phone_number`,\n`people`, `relation`, `formula`, `rollup`, ...",
             "type": "string"

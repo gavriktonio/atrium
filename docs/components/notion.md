@@ -14,7 +14,7 @@ mapping.
 | Code | [`connectors/notion`](../../connectors/notion/) ([module reference](../../connectors/notion/README.md)) |
 | Track | B (M1) |
 | Decisions | [0001](../adr/0001-systems-of-record.md) systems of record, [0017](../adr/0017-rich-tasks.md) rich tasks, [0037](../adr/0037-every-task-has-a-status.md) every task has a status |
-| Accounts | `personal` and `work`, one integration token each (`token_env`) |
+| Accounts | `personal`, `work` and `pixengine` (the Pix workspace), one integration token each (`token_env`) |
 | Status | Discovery, mapping engine, sync and idempotent writes done; AI mapping wizard open |
 | Real workspace layout | [Notion structure](../notion-structure.md) |
 
@@ -41,6 +41,13 @@ flowchart LR
   to the top page, which becomes the project. A row of a projects database
   is a project too, merged with a page of the same title. Archive pages and
   trackers are left out ([details](../notion-structure.md#consequences-for-the-connector)).
+- **Project names.** A project takes its page's title, and its id is a
+  slug of it. `project_names` on an account (`<page id>: <name>`) gives a
+  project another name in Atrium, and so another id, without renaming the
+  page; the Pix workspace's top page is called Home, so its project is
+  named PixEngine this way. Set it before the project is first used: state
+  the hub keeps by project id (its repository, archived) does not follow a
+  later rename.
 - **Mappings** are per data source, because property names differ across
   templates (`Task` vs `Name`, `Assign` vs `Assgined to`). Value maps work
   in both directions, so `priority: high` writes `P1` back. The format is
@@ -51,7 +58,9 @@ flowchart LR
   property no field is mapped to in `properties`, as a simple value that
   can be written back by name (`engine/props.rs`). `statuses()` and
   `properties_info()` describe them for `projects.list` and
-  `databases.get` ([ADR 0017](../adr/0017-rich-tasks.md)). Where the
+  `databases.get` ([ADR 0017](../adr/0017-rich-tasks.md)). The app shows
+  the properties a task has a value for; those listed in the mapping's
+  `pinned` show on every task, empty or not. Where the
   status is mapped and writable (`writes_status`), a new page needs one:
   `draft_properties` refuses a draft without `status` or `status_option`
   rather than leave it to Notion's default

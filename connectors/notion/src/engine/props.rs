@@ -272,6 +272,7 @@ pub(super) fn info(p: &PropertySchema, field: Option<&'static str>) -> PropertyI
         field: field.map(str::to_owned),
         writable: field.is_none() && writable_kind(&p.kind),
         options: options(&p.kind, |_| None),
+        pinned: false,
     }
 }
 

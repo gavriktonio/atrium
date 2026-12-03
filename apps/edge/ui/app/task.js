@@ -1,7 +1,8 @@
 // @ts-check
 // One task: its project and parent task in the crumb, the title, then
 // chips for status, priority, size, date and people (only those set; +
-// adds the rest), its database's other properties as Details, its
+// adds the rest), its database's other properties as Details (those set,
+// and the mapping's pinned ones always), its
 // subtasks (ADR 0022), the tasks it is blocked by and blocking (ADR 0028)
 // and its page body (ADR 0017, 0021), read from the hub when the pane
 // opens. Each change is its own write with an Undo, shown at once and
@@ -76,8 +77,8 @@ export function TaskPane({ task: t, ctx, onClose }) {
   const chain = chainOf(m, t);
   const fresh = t.ref.startsWith("new:");
   const { values, rows, note } = propRows(t, details);
-  const visible = rows.filter((p) => !blank(values[p.name]) || adding.includes(p.name));
-  const addable = ro ? [] : rows.filter((p) => p.writable && EDITORS.includes(p.type) && blank(values[p.name]) && !adding.includes(p.name));
+  const visible = rows.filter((p) => p.pinned || !blank(values[p.name]) || adding.includes(p.name));
+  const addable = ro ? [] : rows.filter((p) => !p.pinned && p.writable && EDITORS.includes(p.type) && blank(values[p.name]) && !adding.includes(p.name));
   /** @param {PropertyInfo} p @returns {(v: unknown) => void} */
   const setter = (p) => (v) => ctx.change(t, { properties: { [p.name]: v } }, `${propLabel(p.name)} changed`);
   /** A detail picked from +: a menu for a choice or a date, a tick, or an empty line to type in. @param {PropertyInfo} p @param {MenuReq["at"]} at */
@@ -167,7 +168,8 @@ function propRows(t, details) {
   const values = { ...(details?.task?.properties ?? {}), ...(t.properties ?? {}) };
   const all = details?.database?.properties ?? [];
   /** @type {PropertyInfo[]} */
-  const rows = all.filter((p) => !p.field && p.name in values);
+  // Pinned ones show on every task, even one that has no value for them yet.
+  const rows = all.filter((p) => !p.field && (p.pinned || p.name in values));
   for (const name of Object.keys(values)) {
     if (!all.some((p) => p.name === name)) rows.push({ name, type: "", writable: false });
   }

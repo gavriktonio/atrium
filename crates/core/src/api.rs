@@ -676,6 +676,9 @@ pub struct PropertyInfo {
     /// Options of a select, multi-select or status property.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<StatusOption>,
+    /// Shown on every task, even when empty (the mapping's `pinned`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

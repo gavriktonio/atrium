@@ -27,6 +27,11 @@ pub struct Mapping {
     /// Source properties kept as-is in `extra` and shown in the UI.
     #[serde(default)]
     pub passthrough: Vec<String>,
+    /// Properties the apps always show on a task, empty or not, so they
+    /// can be filled in without looking for them (`databases.get` marks
+    /// them `pinned`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
     /// The prefix of this database's task keys (`VOP` in `VOP-42`): 1–6
     /// ASCII letters. Derived from the database's name when absent.
     #[serde(default)]

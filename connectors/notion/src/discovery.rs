@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{Block, DataSource, Page, Parent, PropertyKind, PropertyValue, SearchResult};
 use crate::client::{CONNECTOR_ID, NotionClient, NotionError, Query};
-use crate::schema::{Schema, normalize_id};
+use crate::schema::{Schema, normalize_id, same_id};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -305,6 +305,22 @@ impl Discovery {
             .iter()
             .flat_map(|p| p.containers.iter())
             .chain(self.unattached.iter())
+    }
+
+    /// Gives projects the names in `names` (page id → name) in place of
+    /// their pages' titles; a projects-database row matches by its row id
+    /// too. Project ids are derived from the new names.
+    pub fn rename_projects(&mut self, names: &BTreeMap<String, String>) {
+        for p in &mut self.projects {
+            let ids = || std::iter::once(&p.page_id).chain(&p.row_id);
+            let name = names
+                .iter()
+                .find(|(page, _)| ids().any(|id| same_id(id, page)))
+                .map(|(_, name)| name.clone());
+            if let Some(name) = name {
+                p.title = name;
+            }
+        }
     }
 
     /// Task data sources linked to a projects registry: they belong to every
@@ -1012,6 +1028,18 @@ mod tests {
         let projects = d.to_projects("work");
         assert_eq!(projects[0].id, "apollo");
         assert_eq!(projects[0].task_containers[0].container_id, ds);
+        assert_eq!(projects[0].page.as_ref().unwrap().external_id, proj);
+
+        // A configured name replaces the title, matched by page id in any
+        // spelling; the id follows the name and the page stays the same.
+        let mut d = d;
+        let names = BTreeMap::from([(proj.replace('-', "").to_uppercase(), "Zeus".to_owned())]);
+        d.rename_projects(&names);
+        let projects = d.to_projects("work");
+        assert_eq!(
+            (projects[0].id.as_str(), projects[0].name.as_str()),
+            ("zeus", "Zeus")
+        );
         assert_eq!(projects[0].page.as_ref().unwrap().external_id, proj);
     }
 
