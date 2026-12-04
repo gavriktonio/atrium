@@ -187,6 +187,7 @@ Atrium's own bot in the team's server ([ADR 0040](adr/0040-work-discord-bot.md),
 - [x] Work-only token `discord-work`; per-person hourly limit, two answers at a time; runs and tool calls logged per Discord user
 - [x] Set up on the VPS: the Discord application, the token, Codex signed in, the service ([runbook](deploy.md#discord-bot)); live since 2026-11-18
 - [x] "Add to the next meeting" by asking the bot: `meetings.body` allowed, a rule to add a short point under Agenda (TAS-364, [ADR 0041](adr/0041-meeting-bodies.md))
+- [x] The owner's DM reaches every account with an optional `discord-owner` token; the server stays work-only ([ADR 0043](adr/0043-owner-dm-access.md))
 - [ ] "Add to meeting" message command with a menu of upcoming meetings (TAS-364); the hub side is done
 - [ ] Slash commands, task cards with buttons; the person who asked in the hub's audit log
 

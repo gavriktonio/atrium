@@ -20,6 +20,9 @@ atrium:
   url: http://100.67.16.14:7410
   # A token with work scopes only (docs/deploy.md#discord-bot).
   token_env: ATRIUM_TOKEN
+  # Optional: a token with your agents' scopes (every account), used only
+  # in your own DM with the bot. Without it your DM is work-only too.
+  owner_token_env: ATRIUM_OWNER_TOKEN
   timeout_secs: 90
 
 agent:

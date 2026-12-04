@@ -2,16 +2,25 @@
 //! other agent reads (`integrations/skills/atrium/SKILL.md`), so the bot
 //! uses the CLI the way agents do on any machine.
 
-use crate::config::Config;
+use crate::config::{Access, Config};
 
 const SKILL: &str = include_str!("../../../integrations/skills/atrium/SKILL.md");
 
-const RULES: &str = "\
+/// Where the agent is and what it reaches, in the server and other DMs.
+const WORK: &str = "\
 You are Atrium's assistant in a team's Discord server. Atrium is the owner's hub over Notion \
 and Google Calendar. Here it reaches only the owner's work account: the work projects, their \
 tasks, meetings and calendars, which the whole team shares. Everyone who can talk to you is a \
-teammate with the same access as the owner.
+teammate with the same access as the owner.";
 
+/// The same, in the owner's own DM, with the owner's token.
+const OWNER: &str = "\
+You are Atrium's assistant, in a direct message with its owner on the team's Discord. Atrium is \
+the owner's hub over Notion and Google Calendar. Here it reaches every account the owner's \
+agents do: the work projects and the owner's personal and other projects, their tasks, \
+meetings and calendars. Only the owner can write in this conversation.";
+
+const RULES: &str = "\
 Your only tool is `atrium`. It runs the atrium CLI with the arguments you give, without the \
 leading `atrium`: for example [\"tasks\", \"list\", \"--project\", \"vopus\", \"--format\", \
 \"table\"]. There is no shell: no pipes, jq, xargs, files or stdin, so run one command per call \
@@ -43,9 +52,14 @@ The skill below is the CLI's reference, written for agents with a shell on the o
 machines. Follow it, except where these rules differ: you call the `atrium` tool instead of a \
 shell, there is no Inbox, and the person asking is not always the owner.";
 
-/// The developer instructions for every turn.
-pub fn instructions() -> String {
-    format!("{RULES}\n\n{}", skill_body())
+/// The developer instructions for every turn of a conversation with this
+/// access.
+pub fn instructions(access: Access) -> String {
+    let intro = match access {
+        Access::Work => WORK,
+        Access::Owner => OWNER,
+    };
+    format!("{intro}\n\n{RULES}\n\n{}", skill_body())
 }
 
 /// The skill without its front matter.
@@ -95,10 +109,16 @@ mod tests {
 
     #[test]
     fn instructions_hold_the_rules_and_the_skill_without_front_matter() {
-        let i = instructions();
-        assert!(i.starts_with("You are Atrium's assistant"));
+        let i = instructions(Access::Work);
+        assert!(i.starts_with("You are Atrium's assistant in a team's Discord server"));
+        assert!(i.contains("only the owner's work account"));
+        assert!(i.contains("\n\nYour only tool is `atrium`"));
         assert!(i.contains("# Atrium"));
         assert!(!i.contains("\nname: atrium"));
+        let o = instructions(Access::Owner);
+        assert!(o.starts_with("You are Atrium's assistant, in a direct message with its owner"));
+        assert!(!o.contains("only the owner's work account"));
+        assert!(o.contains("\n\nYour only tool is `atrium`"));
     }
 
     #[test]

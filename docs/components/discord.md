@@ -5,7 +5,9 @@ work tasks, projects and meetings, and change them, in plain words. It is
 an agent on the owner's ChatGPT subscription (a Codex app-server, with none
 of Codex's own tools) whose one tool, `atrium`, the bot runs: the `atrium`
 CLI with a hub token that reaches only the work account
-([ADR 0040](../adr/0040-work-discord-bot.md)).
+([ADR 0040](../adr/0040-work-discord-bot.md)). In the owner's own DM, and
+only there, it uses a second token that reaches every account
+([ADR 0043](../adr/0043-owner-dm-access.md)).
 
 ## At a glance
 
@@ -13,9 +15,9 @@ CLI with a hub token that reaches only the work account
 |---|---|
 | Code | [`apps/discord`](../../apps/discord/) (`atrium-discord`) |
 | Track | Surfaces (later work, after M4) |
-| Decisions | [0004](../adr/0004-hermes-and-external-surfaces.md) outside-facing surfaces, [0008](../adr/0008-subscription-fallback-and-portable-embeddings.md) Codex on the subscription, [0012](../adr/0012-connection-layer-and-code-mode.md) agents use the CLI, [0040](../adr/0040-work-discord-bot.md) the work Discord bot |
+| Decisions | [0004](../adr/0004-hermes-and-external-surfaces.md) outside-facing surfaces, [0008](../adr/0008-subscription-fallback-and-portable-embeddings.md) Codex on the subscription, [0012](../adr/0012-connection-layer-and-code-mode.md) agents use the CLI, [0040](../adr/0040-work-discord-bot.md) the work Discord bot, [0043](../adr/0043-owner-dm-access.md) the owner's DM reaches every account |
 | Runs at | the VPS, `atrium-discord.service`, as the user `atrium-discord`; outbound only |
-| Reaches | the work account: `tasks:read:work`, `tasks:write:work`, `meetings:read:work`, `meetings:write:work`, `search` (token `discord-work`) |
+| Reaches | the work account: `tasks:read:work`, `tasks:write:work`, `meetings:read:work`, `meetings:write:work`, `search` (token `discord-work`); in the owner's DM, every account (token `discord-owner`, optional) |
 | Status | Live on the VPS since 2026-11-18 ([runbook](../deploy.md#discord-bot)) |
 
 ## Using it
@@ -33,6 +35,11 @@ CLI with a hub token that reaches only the work account
 - While it works it reacts 👀 and shows "typing"; ✅ or ❌ when it is done.
 - Everyone has the same access as the owner, to the work account only.
   It has no Inbox: what someone asks for is done.
+- **The owner's DM reaches every account**: personal and PixEngine as well
+  as work, when `atrium.owner_token_env` is set
+  ([ADR 0043](../adr/0043-owner-dm-access.md)). Only the owner writes
+  there. In the server the owner is work-only like everyone else, because
+  teammates share those conversations.
 - **Deletes wait for a button.** When the agent wants to delete a task or a
   calendar entry, the bot posts the command with **Delete** and **Cancel**;
   only the person who asked (or the owner) can click them, once.
@@ -86,7 +93,9 @@ sequenceDiagram
    resumed from disk.
 4. When the model calls `atrium`, Codex asks the bot (`item/tool/call`).
    The bot checks the call ([`tool.rs`](../../apps/discord/src/tool.rs))
-   and runs the CLI with the arguments as given, no shell. It refuses
+   and runs the CLI with the arguments as given, no shell, and one hub
+   token: `discord-owner` for a turn of the owner's in their DM (when
+   configured), `discord-work` for every other. It refuses
    `inbox`, `handoff`, `events`, `suggest`, `projects archive|restore|repo`,
    `call` of any operation outside its list (`projects.update` among them),
    and any option that picks another hub or token or reads a file (`--url`,
@@ -128,14 +137,16 @@ sequenceDiagram
 - `deletes`: each delete the agent asked for, who confirmed or cancelled
   it, and the result.
 
-The hub's audit log records each write with the principal `discord-work`.
+The hub's audit log records each write with the principal `discord-work`,
+or `discord-owner` for writes from the owner's DM.
 
 ## Commands
 
 ```sh
 atrium-discord run                         # the service
 atrium-discord check                       # config, secrets, Codex login, the model's tools
-atrium-discord ask "what's due this week?" # one turn as the owner, without Discord
+atrium-discord ask "what's due this week?" # one turn as the owner in a DM, without Discord
+atrium-discord ask --server "..."          # the same as the owner in the server (work token)
 atrium-discord dm list                     # who may DM it
 atrium-discord dm approve <user id>        # or deny
 ```

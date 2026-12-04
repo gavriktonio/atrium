@@ -4,7 +4,7 @@
 //! Discord.
 
 use crate::codex::{Codex, Tools};
-use crate::config::Config;
+use crate::config::{Access, Config};
 use crate::tool::{self, Verdict};
 
 /// One CLI call the agent asked for.
@@ -34,6 +34,7 @@ pub struct Run {
 /// The bot's side of the `atrium` tool.
 struct Cli<'a> {
     config: &'a Config,
+    access: Access,
     calls: Vec<Call>,
     confirms: Vec<Vec<String>>,
 }
@@ -41,7 +42,7 @@ struct Cli<'a> {
 impl Tools for Cli<'_> {
     async fn call(&mut self, args: Vec<String>) -> (bool, String) {
         let (outcome, ok, text) = match tool::check(&args) {
-            Verdict::Run => match tool::run_cli(self.config, &args).await {
+            Verdict::Run => match tool::run_cli(self.config, self.access, &args).await {
                 (true, text) => ("ran", true, text),
                 (false, text) => ("failed", false, text),
             },
@@ -62,11 +63,13 @@ impl Tools for Cli<'_> {
     }
 }
 
-/// Answers one message in a conversation (`session`, if it has one).
-/// `ephemeral` threads are not kept (for checks).
+/// Answers one message in a conversation (`session`, if it has one), its
+/// CLI calls run with the hub token for `access`. `ephemeral` threads are
+/// not kept (for checks).
 pub async fn answer(
     codex: &Codex,
     config: &Config,
+    access: Access,
     instructions: &str,
     session: Option<&str>,
     prompt: &str,
@@ -74,6 +77,7 @@ pub async fn answer(
 ) -> Run {
     let mut cli = Cli {
         config,
+        access,
         calls: Vec::new(),
         confirms: Vec::new(),
     };

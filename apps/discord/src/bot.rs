@@ -26,7 +26,7 @@ use tokio::sync::Semaphore;
 
 use crate::agent::{self, Run};
 use crate::codex::Codex;
-use crate::config::Config;
+use crate::config::{Access, Config};
 use crate::prompt::{self, Speaker};
 use crate::store::{DmAccess, RunEnd, Store};
 use crate::text;
@@ -101,7 +101,10 @@ pub struct Handler {
     config: Config,
     codex: Codex,
     store: Store,
+    /// The developer instructions with the work token, and with the
+    /// owner's in the owner's DM.
     instructions: String,
+    owner_instructions: String,
     runs: Semaphore,
     /// One turn at a time per conversation, in the order they got the lock.
     locks: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<()>>>>,
@@ -115,7 +118,8 @@ impl Handler {
             codex: Codex::new(config.clone()),
             config,
             store,
-            instructions: prompt::instructions(),
+            instructions: prompt::instructions(Access::Work),
+            owner_instructions: prompt::instructions(Access::Owner),
             runs,
             locks: Mutex::default(),
             bot_id: AtomicU64::new(0),
@@ -378,7 +382,10 @@ impl Handler {
         let _ = c
             .create_response(&ctx.http, CreateInteractionResponse::Acknowledge)
             .await;
-        let (ok, output) = tool::run_cli(&self.config, &pending.args).await;
+        // A delete asked for in the owner's DM runs with the owner's token;
+        // only the owner can click there.
+        let access = self.config.access(pending.requester, c.guild_id.is_none());
+        let (ok, output) = tool::run_cli(&self.config, access, &pending.args).await;
         let _ = self.store.finish_delete(id, ok, &output);
         tracing::info!(delete = id, by = c.user.id.get(), ok, "delete confirmed");
         let result = if ok {
@@ -451,11 +458,19 @@ impl Handler {
             return;
         };
         let typing = channel.start_typing(&ctx.http);
+        let dm = msg.guild_id.is_none();
         let speaker = Speaker {
             user_id: user,
             username: &msg.author.name,
             display_name: &display_name(msg),
-            dm: msg.guild_id.is_none(),
+            dm,
+        };
+        // The owner's token only in the owner's own DM: nobody else writes
+        // in that conversation, so nothing it reads reaches anyone else.
+        let access = self.config.access(user, dm);
+        let instructions = match access {
+            Access::Work => &self.instructions,
+            Access::Owner => &self.owner_instructions,
         };
         let prompt = prompt::turn(&self.config, &speaker, &text);
         let session = self
@@ -467,7 +482,8 @@ impl Handler {
         let run = agent::answer(
             &self.codex,
             &self.config,
-            &self.instructions,
+            access,
+            instructions,
             session.as_deref(),
             &prompt,
             false,

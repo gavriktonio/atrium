@@ -1,6 +1,6 @@
 # 0040: The work Discord bot
 
-Status: Accepted (2026-11-18). Builds on [0004](0004-hermes-and-external-surfaces.md),
+Status: Accepted (2026-11-18), amended by [0043](0043-owner-dm-access.md). Builds on [0004](0004-hermes-and-external-surfaces.md),
 [0008](0008-subscription-fallback-and-portable-embeddings.md),
 [0010](0010-api-access-and-mcp.md) and [0012](0012-connection-layer-and-code-mode.md).
 

@@ -1,12 +1,13 @@
 //! `atrium-discord`: the work Discord bot (ADR 0040). An agent on the
 //! owner's ChatGPT subscription (a Codex app-server, with none of Codex's
 //! own tools) whose one tool, `atrium`, the bot runs: the atrium CLI with a
-//! hub token that reaches only the work account.
+//! hub token that reaches only the work account (and, in the owner's own DM,
+//! with the owner's wider token when one is configured).
 //!
 //! ```text
 //! atrium-discord run              connect to Discord and answer (the service)
 //! atrium-discord check            check the config, the secrets, Codex's login and the model's tools
-//! atrium-discord ask <text>       one turn as the owner, without Discord (to check a setup)
+//! atrium-discord ask <text>       one turn as the owner in a DM, without Discord (to check a setup)
 //! atrium-discord dm list|approve|deny <user id>
 //! ```
 
@@ -25,7 +26,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use serenity::Client;
 
-use crate::config::Config;
+use crate::config::{Access, Config};
 use crate::store::{DmAccess, Store};
 
 #[derive(Parser)]
@@ -48,10 +49,16 @@ enum Command {
     Run,
     /// Check the config, the secrets, Codex's login and the model's tools.
     Check,
-    /// Ask the agent once, as the owner, and print the reply and its CLI
-    /// calls: checks the whole path (Codex, the CLI, the hub) without
-    /// Discord. Deletes are listed, not run.
-    Ask { text: String },
+    /// Ask the agent once, as the owner in a DM (with the owner's token
+    /// when one is configured), and print the reply and its CLI calls:
+    /// checks the whole path (Codex, the CLI, the hub) without Discord.
+    /// Deletes are listed, not run.
+    Ask {
+        text: String,
+        /// Ask as the owner in the server instead: the work token.
+        #[arg(long)]
+        server: bool,
+    },
     /// Who may DM the bot.
     #[command(subcommand)]
     Dm(DmCommand),
@@ -84,7 +91,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Run => run(config).await,
         Command::Check => check(config).await,
-        Command::Ask { text } => ask(config, &text).await,
+        Command::Ask { text, server } => ask(config, &text, server).await,
         Command::Dm(c) => dm(&config, c),
     }
 }
@@ -109,6 +116,7 @@ async fn check(config: Config) -> anyhow::Result<()> {
     let run = agent::answer(
         &codex,
         &config,
+        Access::Work,
         "You are being checked by your operator. Answer plainly.",
         None,
         "List the exact name of every tool or function you can call, one per line, and nothing \
@@ -166,20 +174,29 @@ async fn run(config: Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn ask(config: Config, text: &str) -> anyhow::Result<()> {
+async fn ask(config: Config, text: &str, server: bool) -> anyhow::Result<()> {
     prepare(&config)?;
     let speaker = prompt::Speaker {
         user_id: config.discord.owner,
         username: "owner",
         display_name: "Owner",
-        dm: true,
+        dm: !server,
     };
+    let access = config.access(speaker.user_id, speaker.dm);
+    eprintln!(
+        "# access: {}",
+        match access {
+            Access::Work => "the work token",
+            Access::Owner => "the owner's token",
+        }
+    );
     let prompt = prompt::turn(&config, &speaker, text);
     let codex = codex::Codex::new(config.clone());
     let run = agent::answer(
         &codex,
         &config,
-        &prompt::instructions(),
+        access,
+        &prompt::instructions(access),
         None,
         &prompt,
         true,

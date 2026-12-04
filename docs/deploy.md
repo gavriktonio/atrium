@@ -619,6 +619,15 @@ through Codex, and to the hub on the tailnet IP.
      --scope tasks:read:work --scope tasks:write:work \
      --scope meetings:read:work --scope meetings:write:work --scope search
    ```
+   Optionally, a second token for your own DM with the bot, which then
+   reaches every account ([ADR 0043](adr/0043-owner-dm-access.md)):
+   ```sh
+   atrium-hub --config /etc/atrium/hub.yaml token create discord-owner \
+     --scope tasks:read --scope tasks:write:personal --scope tasks:write:work \
+     --scope tasks:write:pixengine --scope meetings:read \
+     --scope meetings:write:personal --scope meetings:write:work \
+     --scope meetings:write:pixengine --scope search
+   ```
 3. **The user and folders:**
    ```sh
    sudo useradd --system --home-dir /var/lib/atrium-discord --create-home \
@@ -680,7 +689,10 @@ through Codex, and to the hub on the tailnet IP.
    ```sh
    ATRIUM_DISCORD_TOKEN=<the bot token from step 1>
    ATRIUM_TOKEN=<the discord-work token from step 2>
+   ATRIUM_OWNER_TOKEN=<the discord-owner token from step 2, if you made one>
    ```
+   Without the owner token, remove `atrium.owner_token_env` from the
+   config, or `check` fails on the missing variable.
 7. **Check**, as the service would run:
    ```sh
    sudo systemd-run --pty --quiet --collect -p User=atrium-discord \
@@ -692,7 +704,8 @@ through Codex, and to the hub on the tailnet IP.
    ```
    `check` starts Codex with the patched catalog and the permission
    profile, and asks the model which tools it has. `ask` runs one answer
-   as you, without Discord, and prints every CLI call it made (deletes are
+   as you in a DM (with the owner token, if set; `ask --server` uses the
+   work token), without Discord, and prints every CLI call it made (deletes are
    listed, never run). Both run without the service's sandbox, so they
    check Codex, the CLI and the hub, not the unit: step 8 does that. If
    Codex fails to start with the permission profile on Linux, set
@@ -713,7 +726,8 @@ Who may DM it: `atrium-discord dm list`, `dm approve <user id>`,
 sends you. To update, repeat step 5 and `sudo systemctl restart
 atrium-discord`; to roll back, point `current` at an older folder in
 `releases/` and restart. To stop it reaching the hub, revoke
-`discord-work`.
+`discord-work` (and `discord-owner`); revoking only `discord-owner` cuts
+your DM back to nothing but leaves the server working.
 
 ## Troubleshooting
 

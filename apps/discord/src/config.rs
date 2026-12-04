@@ -47,9 +47,25 @@ pub struct AtriumConfig {
     /// The env var holding the bot's hub token (work scopes only).
     #[serde(default = "default_atrium_token_env")]
     pub token_env: String,
+    /// The env var holding a second hub token with the owner's wider
+    /// scopes (every account), used only in the owner's own DM with the
+    /// bot. Unset: the owner's DM reaches only the work account too.
+    #[serde(default)]
+    pub owner_token_env: Option<String>,
     /// Seconds one CLI call may take.
     #[serde(default = "default_cli_timeout")]
     pub timeout_secs: u64,
+}
+
+/// Which hub token a turn runs the CLI with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// The work token (`atrium.token_env`): everyone, in the server and in
+    /// DMs.
+    Work,
+    /// The owner's token (`atrium.owner_token_env`): only in the owner's
+    /// own DM, which nobody else can write in.
+    Owner,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,6 +171,11 @@ impl Config {
                 bail!("discord.people: {id} has an empty person id");
             }
         }
+        if let Some(owner) = &self.atrium.owner_token_env
+            && (owner.trim().is_empty() || *owner == self.atrium.token_env)
+        {
+            bail!("atrium.owner_token_env must name its own env var, not atrium.token_env");
+        }
         if !self.atrium.url.starts_with("http://") && !self.atrium.url.starts_with("https://") {
             bail!("atrium.url must be an http(s) URL");
         }
@@ -181,12 +202,35 @@ impl Config {
 
     /// Checks that the secrets are set, for `--check-config` and start-up.
     pub fn check_env(&self) -> anyhow::Result<()> {
-        for name in [&self.discord.token_env, &self.atrium.token_env] {
+        let owner = self.atrium.owner_token_env.iter();
+        for name in [&self.discord.token_env, &self.atrium.token_env]
+            .into_iter()
+            .chain(owner)
+        {
             if std::env::var(name).map_or(true, |v| v.trim().is_empty()) {
                 bail!("{name} is not set");
             }
         }
         Ok(())
+    }
+
+    /// The access for a turn by `user`: the owner's token only in the
+    /// owner's own DM (`dm`), when one is configured; the work token
+    /// everywhere else, the owner's turns in the server included.
+    pub fn access(&self, user: u64, dm: bool) -> Access {
+        if dm && user == self.discord.owner && self.atrium.owner_token_env.is_some() {
+            Access::Owner
+        } else {
+            Access::Work
+        }
+    }
+
+    /// The env var holding the hub token for `access`.
+    pub fn token_env(&self, access: Access) -> &str {
+        match (access, &self.atrium.owner_token_env) {
+            (Access::Owner, Some(env)) => env,
+            _ => &self.atrium.token_env,
+        }
     }
 
     /// The Atrium person id for a Discord user, when configured.
@@ -251,6 +295,27 @@ mod tests {
                 v["discord"]["people"] = serde_yaml_ng::from_str("{ivan: ivan-sakal}").unwrap()
             })
             .contains("not a Discord user id")
+        );
+    }
+
+    #[test]
+    fn only_the_owners_dm_gets_the_owners_token() {
+        let mut c: Config = serde_yaml_ng::from_str(EXAMPLE).unwrap();
+        let owner = c.discord.owner;
+        assert_eq!(c.access(owner, true), Access::Owner);
+        assert_eq!(c.token_env(Access::Owner), "ATRIUM_OWNER_TOKEN");
+        assert_eq!(c.access(owner, false), Access::Work);
+        assert_eq!(c.access(5, true), Access::Work);
+        assert_eq!(c.token_env(Access::Work), "ATRIUM_TOKEN");
+        c.atrium.owner_token_env = None;
+        assert_eq!(c.access(owner, true), Access::Work);
+        assert_eq!(c.token_env(Access::Owner), "ATRIUM_TOKEN");
+        c.atrium.owner_token_env = Some("ATRIUM_TOKEN".into());
+        assert!(
+            c.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("owner_token_env")
         );
     }
 

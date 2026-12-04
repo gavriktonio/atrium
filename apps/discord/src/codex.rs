@@ -133,8 +133,8 @@ fn tool_spec() -> Value {
     json!({
         "type": "function",
         "name": TOOL,
-        "description": "Run the atrium CLI (Atrium: the team's work tasks, projects, meetings and \
-            calendars in Notion). Prints the hub's JSON, or tab-separated lines with --format \
+        "description": "Run the atrium CLI (Atrium: tasks, projects, meetings and calendars in \
+            Notion). Prints the hub's JSON, or tab-separated lines with --format \
             table. Exit code 0 ok, 1 bad usage, 2 the hub refused (the reason follows), 3 the \
             hub is unreachable.",
         "inputSchema": {

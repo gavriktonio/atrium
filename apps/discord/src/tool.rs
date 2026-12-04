@@ -3,8 +3,9 @@
 //! ([`crate::agent`]).
 //!
 //! There is no shell: the arguments go to the CLI as they are, and the CLI
-//! runs with a cleared environment that holds only the hub URL and the
-//! bot's work token. [`check`] allows the commands and operations the bot
+//! runs with a cleared environment that holds only the hub URL and one hub
+//! token: the bot's work token, or the owner's in the owner's own DM
+//! ([`Access`]). [`check`] allows the commands and operations the bot
 //! serves, refuses anything that could read local files, send the token
 //! elsewhere or change the hub's settings, and holds deletes until the
 //! person confirms them in Discord.
@@ -15,7 +16,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-use crate::config::Config;
+use crate::config::{Access, Config};
 
 /// The CLI's commands the bot may run. The others need scopes the bot's
 /// token lacks (`inbox`, `suggest`, `suggestions`, `handoff`) or never end
@@ -127,10 +128,11 @@ pub fn check(args: &[String]) -> Verdict {
     }
 }
 
-/// Runs the CLI (after [`check`]) and returns whether it succeeded and
-/// what it printed, with the exit code when it failed.
-pub async fn run_cli(config: &Config, args: &[String]) -> (bool, String) {
-    let token = std::env::var(&config.atrium.token_env).unwrap_or_default();
+/// Runs the CLI (after [`check`]) with the hub token for `access` and
+/// returns whether it succeeded and what it printed, with the exit code
+/// when it failed.
+pub async fn run_cli(config: &Config, access: Access, args: &[String]) -> (bool, String) {
+    let token = std::env::var(config.token_env(access)).unwrap_or_default();
     let child = Command::new(&config.atrium.cli)
         .args(args)
         .env_clear()
