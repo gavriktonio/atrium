@@ -6,6 +6,7 @@
 
 - [Architecture](architecture.md)
 - [Roadmap](roadmap.md)
+- [Safe refactoring plan](refactoring.md)
 - [Glossary](glossary.md)
 
 # Components
