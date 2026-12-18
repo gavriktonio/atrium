@@ -184,8 +184,14 @@ The server is stateless (no MCP sessions) and answers with JSON. Its
 instructions tell agents what Atrium is, that `today` gives today's date
 and time zone, and that some accounts are read-only. Each tool wraps one
 operation of the hub's catalog and names it in its `_meta`
-(`atrium/operation`). The tools cover the common operations; the CLI and
-REST reach all of them.
+(`atrium/operation`). The [named tools](adr/0012-connection-layer-and-code-mode.md#mcp-discovery-review)
+cover common operations. For the full catalog, use `atrium ops` or
+`GET /v1/openapi.json`. The `search_context` tool searches the knowledge base.
+
+Every authenticated client gets the same `tools/list`, including write tools
+for a read-only token. The hub checks the caller's scopes and the target
+account on each call. For example, `tasks:read:work` alone lets you list
+work tasks but cannot authorize `update_task`.
 
 | Tool | Scope | Arguments | What it does |
 |---|---|---|---|

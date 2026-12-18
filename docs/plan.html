@@ -271,7 +271,7 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
       <span class="s">Web dashboard (PWA, phone too)</span>
       <span class="s">Mac capture app</span>
       <span class="s">T3 / Claude / Codex via the <code>atrium</code> CLI or MCP</span>
-      <span class="s">Hermes via MCP (or the CLI)</span>
+      <span class="s">Hermes via the CLI (MCP optional)</span>
       <span class="s">Scripts and Shortcuts via REST or the CLI</span>
       <span class="s">Raycast (later)</span>
       <span class="s">Widgets (later)</span>
@@ -314,8 +314,8 @@ footer { padding-block: 2.5rem 4rem; border-top: 1px solid var(--line); color: v
         <p>Every operation is listed once, in <code>apps/hub/src/ops.rs</code>, as <code>&lt;resource&gt;.&lt;verb&gt;</code> with its scope, effect and types. The router mounts exactly these, <code>/v1/openapi.json</code> is generated from them, and each MCP tool names the operation it wraps. A test keeps the copy in <code>docs/api/openapi.json</code> current, so an API change shows up in review.</p>
         <h3>Code Mode through the shell</h3>
         <p>Cloudflare found agents do better writing code against a typed API than calling many tools. Claude Code, Codex and T3 already have a sandbox: their shell. So the <code>atrium</code> CLI prints the hub's JSON for <code>jq</code>, <code>atrium ops</code> discovers operations from the live OpenAPI document, and <code>atrium call &lt;id&gt;</code> calls any of them. MCP stays for agents without a shell.</p>
-        <h3>Not yet</h3>
-        <p>An MCP cut down to <code>search</code> + <code>call</code> (at about 30 operations), and running agent-written code on the hub (only if an agent without a shell needs to chain calls).</p>
+        <h3>Keep named MCP tools</h3>
+        <p>At the ADR 0012 review, MCP exposed 25 of the 59 catalog operations. Keep their input schemas and read-only or destructive hints. Revisit <code>search</code> + <code>call</code> if a client runs into discovery limits. Chaining stays off the hub.</p>
         <div class="entry-points">
           <span class="chip plain">tasks.*</span>
           <span class="chip plain">projects.*</span>
@@ -562,7 +562,7 @@ tasks.update   PATCH /v1/tasks/{ref}   tasks:write external
         <div class="id">M4</div>
         <div class="body">
           <div class="title"><h3>API, MCP, T3 and Hermes</h3><span class="chip info">Mostly done · client setup open</span></div>
-          <ul><li>REST + live updates with scoped tokens</li><li>MCP tools: today, tasks, search, suggestions</li><li>Registered in Claude Code / Codex on the Mac and PC</li><li>Hermes connects as an MCP client</li></ul>
+          <ul><li>REST + live updates with scoped tokens</li><li>MCP tools: today, tasks, search, suggestions</li><li>Registered in Claude Code / Codex on the Mac and PC</li><li>Hermes uses the CLI and skill</li></ul>
         </div>
       </div>
       <div class="ms">

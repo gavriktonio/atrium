@@ -94,7 +94,7 @@ Decisions in [ADR 0010](adr/0010-api-access-and-mcp.md); setup in [clients.md](c
 - [x] MCP server at `/mcp` (Streamable HTTP): `today`, `list_tasks`, `review_tasks`, `get_task`, `get_task_body`, `get_database`, `list_projects`, `create_task`, `update_task`, `create_suggestion`, `search_context`
 - [x] T3 skill (`integrations/skills/atrium`)
 - [ ] Register it in Claude Code / Codex on the Mac and PC (needs port 7410 in the tailnet policy, and a token per client)
-- [ ] Hermes `mcp_servers` entry pointing at Atrium
+- [ ] Optional [MCP registration for Hermes](clients.md#hermes)
 - [x] `upcoming_events`: as `meetings.list` and the MCP tool `list_meetings` (ADR 0016)
 
 ## M4b: Connection layer and code mode
@@ -108,10 +108,10 @@ its operation catalog is the contract ([ADR 0012](adr/0012-connection-layer-and-
 - [x] Skill: agents with a shell use the CLI, MCP otherwise
 - [x] CLI and skill on the Mac for Claude Code and Codex (token `agents-mac`, in the keychain)
 - [ ] CLI and skill on the PC
-- [ ] Hermes: the CLI on the VPS if it has a terminal tool, MCP otherwise
+- [x] [CLI and skill for Hermes](clients.md#hermes-cli-and-skill) in the owner's terminal sandboxes
 - [x] `meetings.*` and `calendar.status` in the catalog (ADR 0016)
 - [ ] New domains as catalog resources: `time_entries.*` (M7); `messages.*` (M8) done
-- [ ] Revisit an MCP cut down to `search` + `call` at about 30 operations, and a server-side code sandbox only if an agent without a shell needs to chain calls (ADR 0012)
+- [x] Reassess MCP `search` + `call` after passing 30 operations (TAS-233). [Keep named tools](adr/0012-connection-layer-and-code-mode.md#mcp-discovery-review) for common calls and use the CLI for chaining. No hub sandbox.
 
 ## M5: Meetings
 Calendars are in ([ADR 0016](adr/0016-calendars-and-google-projection.md),
