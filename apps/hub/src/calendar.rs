@@ -358,20 +358,25 @@ impl Calendars {
         }
         let directory = crate::sync::directory_fingerprint(&self.registry());
         for c in containers {
-            match self.sync_notion_one(&c, &directory, now).await {
-                Ok(true) => report.changed.push(c),
-                Ok(false) => {}
-                Err(e) => {
-                    if matches!(
-                        e.downcast_ref::<atrium_core::Error>(),
-                        Some(atrium_core::Error::Mapping(_))
-                    ) {
-                        self.notion.connector().invalidate_schema(&c);
-                    }
-                    let (cache, cc, msg) = (self.cache.clone(), c.clone(), format!("{e:#}"));
-                    let _ = db::blocking(move || cache.record_error(&cc, &msg, now)).await;
-                    report.errors.push((Some(c), format!("{e:#}")));
+            // Each page commits separately. Even if a later page fails, readers
+            // need to hear about those changes: a retry may be a no-op.
+            let mut changed = 0;
+            let result = self
+                .sync_notion_one(&c, &directory, now, &mut changed)
+                .await;
+            if changed > 0 {
+                report.changed.push(c.clone());
+            }
+            if let Err(e) = result {
+                if matches!(
+                    e.downcast_ref::<atrium_core::Error>(),
+                    Some(atrium_core::Error::Mapping(_))
+                ) {
+                    self.notion.connector().invalidate_schema(&c);
                 }
+                let (cache, cc, msg) = (self.cache.clone(), c.clone(), format!("{e:#}"));
+                let _ = db::blocking(move || cache.record_error(&cc, &msg, now)).await;
+                report.errors.push((Some(c), format!("{e:#}")));
             }
         }
         report
@@ -382,7 +387,8 @@ impl Calendars {
         c: &ContainerRef,
         directory: &str,
         now: DateTime<Utc>,
-    ) -> anyhow::Result<bool> {
+        changed: &mut usize,
+    ) -> anyhow::Result<()> {
         self.refresh_notion_info(c).await?;
         let (cache, cc) = (self.cache.clone(), c.clone());
         let (state, mark) =
@@ -394,10 +400,9 @@ impl Calendars {
                 s.directory.as_deref() != Some(directory)
                     || s.last_full_sync_at.is_none_or(|t| now - t >= FULL_RESYNC)
             });
-        let mut changed = 0;
         let cache = &self.cache;
         let mut on_batch = |batch: EventChanges| {
-            changed += db::in_place(|| cache.apply(c, &batch, mark))
+            *changed += db::in_place(|| cache.apply(c, &batch, mark))
                 .map_err(|e| atrium_core::Error::Unavailable(format!("meeting cache: {e:#}")))?;
             Ok(())
         };
@@ -408,11 +413,11 @@ impl Calendars {
             .await?;
         let (cache, cc, dir) = (self.cache.clone(), c.clone(), directory.to_owned());
         if full {
-            changed += db::blocking(move || cache.finish_full(&cc, mark, &dir, now)).await?;
+            *changed += db::blocking(move || cache.finish_full(&cc, mark, &dir, now)).await?;
         } else {
             db::blocking(move || cache.finish_incremental(&cc, now)).await?;
         }
-        Ok(changed > 0)
+        Ok(())
     }
 
     /// Reads every shown Google calendar.
@@ -491,6 +496,10 @@ impl Calendars {
             single_events: true,
             ..EventQuery::default()
         };
+        // A write cached while the listing is in flight may be absent from
+        // Google's snapshot. Only sweep rows that predate the request.
+        let cache = self.cache.clone();
+        let mark = db::blocking(move || cache.mark()).await?;
         let (items, role) = g.client.list_events_role(&s.calendar, &q).await?;
         // Google may share the calendar read-only though the config says
         // writable: then Atrium offers no edits it would refuse with a 403.
@@ -515,7 +524,6 @@ impl Calendars {
             .collect();
         let (cache, cc) = (self.cache.clone(), c.clone());
         db::blocking(move || -> anyhow::Result<bool> {
-            let mark = cache.mark()?;
             let batch = EventChanges {
                 upserted,
                 removed: Vec::new(),

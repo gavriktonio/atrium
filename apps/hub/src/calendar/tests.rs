@@ -28,6 +28,8 @@ use crate::api::{Api, routes};
 use crate::registry::Registry;
 use crate::tokens::Scope;
 
+mod scheduled;
+
 const CAL: &str = "e0000000-0000-4000-8000-000000000001";
 const STANDUP: &str = "a0000000-0000-4000-8000-0000000000a1";
 const HOLIDAY: &str = "a0000000-0000-4000-8000-0000000000a2";
