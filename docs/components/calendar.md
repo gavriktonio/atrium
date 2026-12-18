@@ -78,6 +78,12 @@ flowchart LR
   real pages in its calendar, some weeks ahead; from there they are
   entries like any other.
 
+If a Notion read fails partway through, the hub keeps changes from the
+pages it received and sends `meetings.changed` for them. It removes
+entries missing from a full pass only once that pass succeeds. For Google,
+the hub waits for every page before updating the cache. An entry saved
+during the read survives even if Google's snapshot missed it.
+
 ## Notion calendars
 
 A calendar database needs a mapping file, like a task database, marked
