@@ -638,7 +638,14 @@ fn people_from_users(users: &[(String, atrium_notion::api::User)]) -> Vec<Person
             .iter_mut()
             .find(|p| p.name.eq_ignore_ascii_case(name))
         {
-            if !p.identities.iter().any(|i| i.account == *account) {
+            // The same name is the same person, also with a second user
+            // in one workspace (a guest account beside the member one):
+            // both read as them, and writes use the first, the member.
+            if !p
+                .identities
+                .iter()
+                .any(|i| i.account == *account && same_id(&i.external_id, &u.id))
+            {
                 p.identities.push(identity);
             }
             continue;
@@ -689,6 +696,24 @@ mod tests {
         let ids: Vec<_> = people.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["anton-gavrilov", "marco", "marco-2"]);
         assert_eq!(people[0].identities.len(), 2);
+    }
+
+    #[test]
+    fn a_second_user_with_the_same_name_reads_as_the_same_person() {
+        let users = vec![
+            ("work".to_owned(), user("u1", "Zak", "person")),
+            // A guest account of the same person, seen on a meeting.
+            ("work".to_owned(), user("g1", "Zak", "person")),
+            ("work".to_owned(), user("u1", "Zak", "person")),
+        ];
+        let people = people_from_users(&users);
+        assert_eq!(people.len(), 1);
+        let ids: Vec<_> = people[0]
+            .identities
+            .iter()
+            .map(|i| i.external_id.as_str())
+            .collect();
+        assert_eq!(ids, ["u1", "g1"], "the member first, each user once");
     }
 
     fn mapper(container: &ContainerRef, assignee: Option<&str>) -> Arc<TaskMapper> {
